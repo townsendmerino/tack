@@ -130,6 +130,9 @@ type Options struct {
 	FindRelated bool
 	// CompactAtCliff makes the loop react when stuck (loop.Config.CompactAtCliff; calibration §16.2).
 	CompactAtCliff bool
+	// Handoff is the explore-then-edit handoff (loop.Config.Handoff): it adds the findings tool to every session and
+	// re-reads named symbols through the session's symbol index, else OpenSpans's.
+	Handoff bool
 	// WidenRepeats widens a repeated whole read or grep (loop.Config.WidenRepeats).
 	WidenRepeats bool
 	// OpenSpans opens a symbol index over a workspace root for CurrentSymbol alone: it adds no tool. The Core opens one per
@@ -965,11 +968,15 @@ func (c *Core) build(id proto.SessionID, log *store.Log, ws *tools.Workspace, cr
 	}
 	symbols, _ := searcher.(tools.Symbols)
 	ro := tools.Options{Searcher: searcher, Symbols: symbols, LeanResults: c.opt.LeanResults, RecentlyChanged: c.opt.RecentlyChanged,
-		FindRelated: c.opt.FindRelated}
+		FindRelated: c.opt.FindRelated, Findings: c.opt.Handoff}
 	to := ro // the session's tools; auto mode widens them
 	cfg := loop.Config{Source: src, Tools: tools.New(ro), ReadLines: ro.WholeReadLines(), WS: ws, Log: log,
 		Blobs: c.opt.Store.Blobs, Budget: c.opt.Budget, Sampling: c.opt.Sampling, Emit: bind.emitTurn, Record: bind.recordTurn, FitWindow: c.opt.FitWindow, StopRepeats: c.opt.StopRepeats, MaskObservations: c.opt.MaskObservations, Summarize: c.opt.Summarize, SummaryRetrieve: c.opt.SummaryRetrieve, Searcher: retrieve, CompactAtCliff: c.opt.CompactAtCliff, WidenRepeats: c.opt.WidenRepeats, ResultNotes: c.opt.ResultNotes,
-		VerifyDone: c.opt.VerifyDone, RestateTask: c.opt.RestateTask, TripwireLimit: c.opt.TripwireThreshold}
+		VerifyDone: c.opt.VerifyDone, RestateTask: c.opt.RestateTask, TripwireLimit: c.opt.TripwireThreshold,
+		Handoff: c.opt.Handoff}
+	if c.opt.Handoff {
+		cfg.Symbols = c.spanIndex(ws.Root(), symbols)
+	}
 	cfg.Approve = approver{bind} // questions wait for permission/respond while a privileged client watches
 	// Every mode but plan gets the edit tools, the shell and the permission engine; the engine decides per mode what asks
 	// (perms.Engine.Decide). Plan is read-only, with neither.
@@ -986,7 +993,7 @@ func (c *Core) build(id proto.SessionID, log *store.Log, ws *tools.Workspace, cr
 		to = tools.Options{Searcher: searcher, Symbols: symbols, Write: true, Shell: kit.Shell, Done: c.opt.EditTask,
 			EditMessages: c.opt.EditMessages, RefuseDuplicateEdits: c.opt.RefuseDuplicateEdits, LineEdits: c.opt.EditLines,
 			CurrentSymbol: c.currentSymbol(ws.Root(), symbols), EditTolerances: c.opt.EditTolerances, LeanResults: c.opt.LeanResults,
-			RecentlyChanged: c.opt.RecentlyChanged, FindRelated: c.opt.FindRelated}
+			RecentlyChanged: c.opt.RecentlyChanged, FindRelated: c.opt.FindRelated, Findings: c.opt.Handoff}
 		cfg.Tools = tools.New(to)
 		if kit.Engine != nil {
 			kit.Engine.EnvExtra = repoEnv // the extra variables the owner trusted the repository to add to its commands
@@ -1604,9 +1611,16 @@ func readInstructionFileScanned(root string) (name, content, notice string) {
 // currentSymbol is the index an auto-mode session's current-symbol note reads (Options.CurrentSymbol): symbols when the
 // session has one, else the root's lazily opened OpenSpans index, else nil, which turns the note off.
 func (c *Core) currentSymbol(root string, symbols tools.Symbols) tools.Symbols {
-	switch {
-	case !c.opt.CurrentSymbol:
+	if !c.opt.CurrentSymbol {
 		return nil
+	}
+	return c.spanIndex(root, symbols)
+}
+
+// spanIndex is symbols when the session has an index, else the root's lazily opened OpenSpans index, shared by that
+// root's sessions, else nil.
+func (c *Core) spanIndex(root string, symbols tools.Symbols) tools.Symbols {
+	switch {
 	case symbols != nil:
 		return symbols
 	case c.opt.OpenSpans == nil:

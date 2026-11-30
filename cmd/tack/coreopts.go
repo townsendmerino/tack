@@ -39,6 +39,7 @@ func coreOptions(cfg *config.Config, name, stateDir string, st *store.Store, hc 
 		EditTolerances:       cfg.Run.EditTolerances,
 		LeanResults:          cfg.Run.LeanResults,
 		CompactAtCliff:       cfg.Run.CompactAtCliff,
+		Handoff:              cfg.Run.Handoff,
 		WidenRepeats:         cfg.Run.WidenRepeats,
 		InjectContext:        cfg.Run.InjectContext,
 		RepoMap:              cfg.Run.RepoMap,
@@ -61,8 +62,9 @@ func coreOptions(cfg *config.Config, name, stateDir string, st *store.Store, hc 
 			return kensearch.Open(ctx, root, kensearch.Options{Mode: k.Mode, ModelDir: k.ModelDir, Snapshot: true, Log: stderr})
 		}
 	}
-	if cfg.Run.CurrentSymbol && cfg.Ken == nil {
-		// The spans alone, for current_symbol: bm25 needs no model, and no snapshot leaves the workspace as it was.
+	if (cfg.Run.CurrentSymbol || cfg.Run.Handoff) && cfg.Ken == nil {
+		// The spans alone, for current_symbol and the handoff's re-read: bm25 needs no model, and no snapshot leaves the
+		// workspace as it was.
 		opts.OpenSpans = func(ctx context.Context, root string) (tools.Symbols, error) {
 			start := time.Now()
 			s, err := kensearch.Open(ctx, root, kensearch.Options{Mode: "bm25", Log: stderr})

@@ -113,6 +113,9 @@ type Options struct {
 	FindRelated bool
 	// Subagent, when set, adds task, which runs it (task.go). Give it only to a parent session: a child gets none.
 	Subagent Subagent
+	// Findings adds findings, which the handoff asks for (loop.Config.Handoff; findings.go). Set it only with the
+	// handoff on, so every other session's tool list, and its cached prefix, is unchanged.
+	Findings bool
 }
 
 // NewSet builds the read-only set. searcher may be nil; with one, the search tool is included.
@@ -154,6 +157,9 @@ func New(o Options) *Set {
 	}
 	if o.Done {
 		ts = append(ts, doneTool{})
+	}
+	if o.Findings {
+		ts = append(ts, findingsTool{})
 	}
 	if o.Subagent != nil {
 		ts = append(ts, taskTool{run: o.Subagent})

@@ -132,3 +132,34 @@ func TestTheTaskToolFitsTheBudget(t *testing.T) {
 	}
 	t.Logf("fixed prompt with task: about %d tokens of %d", n+len(spec)/3, FixedPromptBudget(DesignWindow))
 }
+
+// TestTheFindingsToolFitsTheBudget: with the handoff on, the fixed prompt gains findings' schema, and with subagents
+// also on, task's. As for task, the schemas are added to the recorded count at 3 bytes a token, and the sum must stay
+// within the budget.
+func TestTheFindingsToolFitsTheBudget(t *testing.T) {
+	cs, err := cassette.Load(filepath.Join("testdata", "fixed-prompt.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep := cassette.NewReplayer(cs)
+	c := goinfer.New("goinfer@count", "http://cassette.invalid", "", rep.Client())
+	n, err := c.CountTokens(context.Background(), fixedPromptRequest("qwen2.5-coder-0.5b-instruct-q4_k_m"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	set := tools.New(tools.Options{Findings: true, Subagent: func(context.Context, string) (tools.SubagentAnswer, error) { return tools.SubagentAnswer{}, nil }})
+	extra := 0
+	for _, s := range set.Specs() {
+		if s.Name == tools.FindingsTool || s.Name == "task" {
+			b, _ := json.Marshal(s)
+			extra += len(b)
+		}
+	}
+	if _, ok := set.Get(tools.FindingsTool); !ok {
+		t.Fatal("no findings tool in a set with Findings")
+	}
+	if err := checkBudget(n + extra/3); err != nil {
+		t.Errorf("with findings and task (%d bytes of schema): %v", extra, err)
+	}
+	t.Logf("fixed prompt with findings and task: about %d tokens of %d", n+extra/3, FixedPromptBudget(DesignWindow))
+}

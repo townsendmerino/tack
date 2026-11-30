@@ -84,6 +84,7 @@ var RunSettings = map[string]bool{
 	"widen_repeats":          true, // §16.2's widening, split out (Francis 2026-11-01 18:00): its own later screen
 	"summarize":              true, // §18, C12's summarizing compaction
 	"summary_retrieve":       true, // §18, C12's re-retrieval after a summary (needs summarize)
+	"handoff":                true, // the explore-then-edit handoff (e1-handoff-gate0-2026-11-30.md, gate 0b), its registration next
 }
 
 // runLines is the config lines that switch settings on, under the [run] table tackConfig ends with.

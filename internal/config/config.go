@@ -240,6 +240,12 @@ type Run struct {
 	// CompactAtCliff makes the loop react when stuck: it compacts at fit_window's nearly-full note and when a repeat loop
 	// meets it, and widens a repeated whole read or grep (loop.Config.CompactAtCliff; calibration §16.2). Default off.
 	CompactAtCliff bool `toml:"compact_at_cliff"`
+	// Handoff is the explore-then-edit handoff: while a turn has changed no file, the third unchanged repeat of a call makes
+	// tack ask for the model's findings and replace the history with them, the task and the current code of the symbols
+	// they name, once a turn (loop.Config.Handoff; proposal-design-review-2026-11-09.md §2, gate 0b in
+	// e1-handoff-gate0-2026-11-30.md). It adds the findings tool. Without [ken], tack opens ken's index in bm25 mode to
+	// re-read the symbols, at the first handoff. Default off.
+	Handoff bool `toml:"handoff"`
 	// WidenRepeats shows a whole read or a grep again with a wider cap when it is asked for again unchanged (3 times, then all
 	// of a file or 10 times a grep's cap; loop.Config.WidenRepeats). Default off; separate from compact_at_cliff and not yet screened.
 	WidenRepeats bool `toml:"widen_repeats"`

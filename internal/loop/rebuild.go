@@ -86,6 +86,23 @@ func rebuild(evs []proto.Event, workspaceRoot string, base server.Conversation) 
 			if p.Summary == "" && len(p.Summarized) > 0 {
 				return nil, st, fmt.Errorf("rebuild: seq %d: a compaction lists %d summarized events but no summary", ev.Seq, len(p.Summarized))
 			}
+			if p.Trigger == HandoffTrigger {
+				// A handoff replaces every message (Session.handoff), and covers every event before it.
+				n := len(conv.Messages())
+				err := error(nil)
+				if len(p.Summarized) == 0 || slices.Max(p.Summarized) < slices.Max(append([]int64{0}, made...)) {
+					err = fmt.Errorf("a handoff that does not cover every message before it")
+				}
+				if err == nil {
+					err = conv.Restart(p.Summary)
+				}
+				if err != nil {
+					return nil, st, fmt.Errorf("rebuild: seq %d: %w", ev.Seq, err)
+				}
+				cuts.summarized(n)
+				st.to, st.body = slices.Max(p.Summarized), ""
+				continue
+			}
 			if p.Summary != "" {
 				keep, at, err := cuts.cut(p.Summarized)
 				if err == nil {

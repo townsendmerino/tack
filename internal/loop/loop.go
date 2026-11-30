@@ -115,6 +115,14 @@ type Config struct {
 	//   - when StopRepeats would end the turn on a call answered with that note, it compacts the same way and goes on,
 	//     at most stuckMax times a turn.
 	CompactAtCliff bool
+	// Handoff is the explore-then-edit handoff (handoff.go): while the turn has changed no file, the HandoffRepeats-th
+	// unchanged repeat of a call makes it ask for findings and replace the history with them, the task and the current
+	// code of the symbols they name, once a turn. It needs the findings tool in Tools (tools.Options.Findings) to ask;
+	// without it the handoff uses the anchors. Its repeats are counted whether StopRepeats is on or not.
+	Handoff bool
+	// Symbols is the symbol index the handoff re-reads named symbols through: ken's, or one opened for this alone; nil
+	// leaves the anchors in their place.
+	Symbols tools.Symbols
 	// WidenRepeats is progressive widening: a whole read or grep whose base-cap result was shown, and is asked for
 	// again unchanged, is shown with 3 times its cap, then all of a file or 10 times a grep's cap (tools.WithWiden; shownChain). A result replaced by the
 	// nearly-full note, or cut, was not shown whole and freezes the chain. Repeats are counted on what was shown. It is
@@ -181,12 +189,13 @@ type Session struct {
 	// winPrompt is the last response's prompt tokens that the server reported (over 0), and winBytes its request's JSON
 	// bytes: what overWindow estimates the next request from. Unlike lastPrompt, Resume restores them from the log.
 	winPrompt, winBytes int
-	compacted           bool       // a compaction has run
-	maskFloor           int        // the prompt of the first response after the last compaction; 0 until it arrives
-	cliffNote           bool       // a result got fit_window's nearly-full note since the last request (Config.CompactAtCliff)
-	cliffDone           bool       // a cliff compaction masked something this turn
-	stuckDone           int        // stuck compactions this turn (stuckMax)
-	shown               shownChain // this turn's progressive widening (Config.CompactAtCliff)
+	compacted           bool         // a compaction has run
+	maskFloor           int          // the prompt of the first response after the last compaction; 0 until it arrives
+	cliffNote           bool         // a result got fit_window's nearly-full note since the last request (Config.CompactAtCliff)
+	cliffDone           bool         // a cliff compaction masked something this turn
+	ho                  handoffState // the turn's handoff (Config.Handoff)
+	stuckDone           int          // stuck compactions this turn (stuckMax)
+	shown               shownChain   // this turn's progressive widening (Config.CompactAtCliff)
 	// What summarizing reads (Config.Summarize, summarize_live.go): where the assistant messages are, the last seq a
 	// summary covered and that summary's body; freed is what this request's masking freed, in bytes; sumFloor is the
 	// prompt at the last summary attempt that changed nothing, 0 if none (summarizeDue backs off from it). It is not
@@ -366,6 +375,7 @@ func (s *Session) Run(ctx context.Context) (string, error) {
 	stopAway := false                                       // a call of this response reached RepeatLimit away from the cliff
 	s.cliffNote, s.cliffDone, s.stuckDone = false, false, 0 // Config.CompactAtCliff's per-turn arming
 	s.sumFloor = 0                                          // a new turn may summarize again (summarizeDue)
+	s.ho = handoffState{}                                   // and hand off once (Config.Handoff)
 	s.shown = shownChain{}                                  // and its widening
 	var verify verifyState                                  // the turn's changes and verifications (Config.VerifyDone)
 	// The snapshot reset on every other way out, an error's too.
@@ -395,9 +405,22 @@ func (s *Session) Run(ctx context.Context) (string, error) {
 		requests++
 		s.requests++
 		n := s.requests
-		summarize := s.cfg.Summarize && s.due(s.cfg.Source.Window()) // read before masking moves the floor
+		// The handoff replaces the whole history, so this request neither masks nor summarizes.
+		handedOff := false
+		if s.cfg.Handoff && s.ho.ready() {
+			spent, err := s.handoff(ctx, srv, n, cause)
+			tokens += spent
+			if err != nil {
+				return proto.StopError, err
+			}
+			if ctx.Err() != nil { // halted or cancelled during the findings call: no request goes out
+				return stopped()
+			}
+			repeats, handedOff = RepeatGuard{}, true // the calls before it are gone from the context
+		}
+		summarize := !handedOff && s.cfg.Summarize && s.due(s.cfg.Source.Window()) // read before masking moves the floor
 		s.freed = 0
-		if s.cfg.MaskObservations || s.cfg.CompactAtCliff {
+		if !handedOff && (s.cfg.MaskObservations || s.cfg.CompactAtCliff) {
 			if err := s.compact(n, cause); err != nil {
 				return proto.StopError, err
 			}
@@ -648,6 +671,7 @@ func (s *Session) Run(ctx context.Context) (string, error) {
 				}
 				s.endSnapshot()
 				verify.observe(calls, b.Name, b.Input, ran, s.cfg.Perms)
+				s.ho.observe(b.Name, b.Input, ran)
 				// ADR-004's ordering rule: the blob, directory entry included, is durable before the event naming it is
 				// recorded, so it is durable before any sync that makes that event durable.
 				if full != nil {
@@ -658,8 +682,11 @@ func (s *Session) Run(ctx context.Context) (string, error) {
 			}
 			// The repeat count is taken on the result before any note, so a note's own count cannot make a repeat
 			// look changed; a replay recovers that result with StripNotes.
-			if s.cfg.StopRepeats || s.cfg.ResultNotes {
+			if s.cfg.StopRepeats || s.cfg.ResultNotes || s.cfg.Handoff {
 				n, stop := repeats.Observe(key, RepeatResult(fin.Result, ran.State))
+				if s.cfg.Handoff {
+					s.ho.repeat(n)
+				}
 				repeatLoop = repeatLoop || (s.cfg.StopRepeats && stop)
 				if s.cfg.StopRepeats && stop {
 					if strings.HasPrefix(fin.Result, nearlyFullOpen) {
