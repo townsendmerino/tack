@@ -8,7 +8,7 @@
 //
 // Gold is pilot.FixGold's symbol-widened spans, scored by pilot.ScoreContext as replaycontext scores them. An applied
 // edit is an `edit` or `write` call that finished ok, or, under -shell-edits (the default), a finished `bash` call whose
-// command writes a file in the workspace (shellWrites). -shell-edits=false reproduces the first reading, which counted
+// command writes a file in the workspace (loop.ShellWrites). -shell-edits=false reproduces the first reading, which counted
 // only `edit` and `write`.
 //
 //	go run ./tools/replayhandoff -mirrors DIR [-window 16384] [-budget 0.5] [-shell-edits=true] [-dump FILE] JOB/results.jsonl...
@@ -427,7 +427,7 @@ func applied(c proto.ToolCall, outcome string, shellEdits bool) bool {
 			Command string `json:"command"`
 		}
 		_ = json.Unmarshal(c.Input, &in)
-		return shellWrites(in.Command)
+		return loop.ShellWrites(in.Command)
 	}
 	return false
 }

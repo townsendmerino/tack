@@ -1,4 +1,4 @@
-package main
+package loop
 
 import (
 	"path"
@@ -9,11 +9,12 @@ import (
 	"mvdan.cc/sh/v3/syntax"
 )
 
-// shellWrites reports whether a shell command changes a file in the workspace: a redirect that writes to a path, or a
+// ShellWrites reports whether a shell command changes a file in the workspace: a redirect that writes to a path, or a
 // program that rewrites files in place. It reads the command's text, not its effect, so it counts a write a command
-// would have made even if the command then failed. A command that does not parse counts as a write, so the replay
-// errs toward an edit rather than against one. Writes under /dev and /tmp are outside the workspace and do not count.
-func shellWrites(cmd string) bool {
+// would have made even if the command then failed. A command that does not parse counts as a write, so a reader
+// errs toward a change rather than against one. Config.Handoff and tools/replayhandoff both use it, so the replay
+// measures the rule that runs. Writes under /dev and /tmp are outside the workspace and do not count.
+func ShellWrites(cmd string) bool {
 	if strings.TrimSpace(cmd) == "" {
 		return false
 	}
@@ -151,7 +152,7 @@ func callWrites(words []string) bool {
 	return false
 }
 
-// literal is a word's text when it is made only of literals and quotes; any expansion makes it "".
+// shellWord is a word's text when it is made only of literals and quotes; any expansion makes it "".
 func literal(w *syntax.Word) string {
 	if w == nil {
 		return ""
