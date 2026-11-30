@@ -296,7 +296,7 @@ func (s *Session) Run(ctx context.Context) (string, error) {
 	cause := s.userSeq
 	first := s.turns == 0
 	s.turns++
-	start := s.cfg.Now()
+	var start time.Time // set once the turn's checks are done: the wall budget is the turn's own
 	// turn.end is the turn's last act: once it is emitted the session may start the next turn (core's emitTurn), so
 	// nothing of this one may write shared state after it. ended keeps the deferred snapshot reset off that path.
 	ended := false
@@ -355,7 +355,7 @@ func (s *Session) Run(ctx context.Context) (string, error) {
 	if ctx.Err() != nil { // halted or cancelled while the check ran
 		return stopped()
 	}
-	start = s.cfg.Now() // the wall budget is the turn's own, without the check
+	start = s.cfg.Now()
 	bud := s.cfg.Budget
 	if err := bud.check(); err != nil {
 		return fail("internal", err)
