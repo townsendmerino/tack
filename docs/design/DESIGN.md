@@ -1,6 +1,6 @@
 # tack — design
 
-> **Status, 2026-11-09: P0 is built and P1 is in progress; §16.1 says what is built, what is behind a setting and what
+> **Status, 2026-11-30: P0 is built and P1 is in progress; §16.1 says what is built, what is behind a setting and what
 > is planned.** First drafted 2026-10-16 for the owner's review, before anything was built; sections without an "as
 > built" note still describe the plan. Scope: a Go daemon with a CLI and TUI, then a
 > native macOS app. A Qt Linux app follows later and is designed for here, not built. One consolidated doc by request:
@@ -2111,26 +2111,26 @@ Through P5 that is roughly 23–32 weeks. **Worktree-parallel sessions** — eac
 back through the Changes tab, as the Codex app does — sit in P5 but can move earlier if one writing session per workspace
 chafes. On one local model, parallel sessions share one decoder, so worktrees buy isolation more than speed.
 
-### 16.1 Where the build stands (2026-11-09)
+### 16.1 Where the build stands (2026-11-30)
 
-Read from the tree at main after PR #138; the protocol row and the CLI and TUI row were read again at `e0a7801` on
-2026-11-21. "Behind a setting" means built, off by default in `config.toml`'s `[run]`,
+Read from the tree at main `24b2074` on 2026-11-30, row by row (the earlier readings were at PR #138, 2026-11-09, and at
+`e0a7801`, 2026-11-21). "Behind a setting" means built, off by default in `config.toml`'s `[run]`,
 and not adopted by a screen unless the row says so. `docs/design/p1-notes.md` has each step's detail.
 
 | area | built | behind a setting | not built |
 |---|---|---|---|
-| protocol, store (§6.2, §9) | event log, blobs, JSON-RPC types, Swift generator, fixtures; `session/new`, `session/subscribe`, `session/prompt`, `session/cancel`, `session/fork`, `session/setMode`, `session/release`, `permission/respond`, `workspace/complete`, `workspace/trust`, `daemon/status`, `daemon/shutdown`, `usage/summary` | — | `session/list` (the last of `proposal-tui-protocol.md`'s five, in review); the rest of §9.2's methods |
-| daemon (§6.1) | lock, socket, peer check, client token, auto-spawn, crash recovery, drain | — | LaunchAgent install; `tack doctor` |
-| model servers (§6.4, §8) | goinfer client and supervised child, admission by `fit` (G2) and a memory-pressure check before a load, the OpenAI-compatible adapter, nobara on demand (shape awaiting the owner) | — | the run-time memory guard (unload at *critical*); the model registry; roles beyond `main` and the summarizer's alias |
-| loop (§6.3) | turns, the four modes, budgets, halt, the `done` report on tests | the bundle (adopted, §12.25 of the calibration pre-registration): `fit_window`, `stop_repeats`, `result_notes`, `instructions_head`, `refuse_duplicate_edits`, `verify_done`, `edit_tolerances`; also `subagents`, `best_of`, `build_after_edit`, `restate_task` | steering; `session/cancel` |
-| tools (§6.5) | `read`, `glob`, `grep`, `edit`, `write`, `bash`, `read_output`, `search`, `symbol`, `todo`, `ask_user`, `done`; `task` with `subagents` | `edit_lines`, `current_symbol`, `recently_changed`, `find_related`, `lean_results` | `web_fetch`, MCP tools (P5) |
-| permissions and sandbox (§6.6) | modes, rules on parsed commands, `tackd shell` with its run-time check, the Seatbelt profile with escape tests, the read allowlist, the always-ask guard, redaction, the control-character escape, the short environment for commands, the prompt-text scan, repo trust for `.tack/config.toml` | — | one-spawn grants and the network proxy (P5); trusted hooks and MCP servers (P5) |
+| protocol, store (§6.2, §9) | event log, blobs, JSON-RPC types, Swift generator, fixtures; `session/new`, `session/subscribe`, `session/prompt`, `session/cancel`, `session/fork`, `session/setMode`, `session/release`, `session/rewind`, `session/list`, `permission/respond`, `workspace/complete`, `workspace/trust`, `daemon/status`, `daemon/shutdown`, `usage/summary` | — | the rest of §9.2's methods |
+| daemon (§6.1) | lock, socket, peer check, client token, auto-spawn, crash recovery, drain | — | LaunchAgent install; `tack doctor` (planned, with a session-start probe: `docs/tasks/task-design-review-build-2026-11.md`, Track P) |
+| model servers (§6.4, §8) | goinfer client and supervised child, admission by `fit` (G2) and a memory-pressure check before a load, the run-time memory guard (the model unloads at *critical* pressure), the OpenAI-compatible adapter, nobara on demand (shape awaiting the owner) | — | the model registry; roles beyond `main` and the summarizer's alias |
+| loop (§6.3) | turns, the four modes, budgets, halt, the `done` report on tests, the pre-send window check (a request the server counts as over the window is not sent) | the bundle (adopted, §12.25 of the calibration pre-registration): `fit_window`, `stop_repeats`, `result_notes`, `instructions_head`, `refuse_duplicate_edits`, `verify_done`, `edit_tolerances`; also `subagents`, `best_of`, `build_after_edit`, `restate_task`, `edit_messages`, `no_instructions` | steering; named profiles, `[run] handoff` and `tack fix` (planned: the build task above) |
+| tools (§6.5) | `read`, `glob`, `grep`, `edit`, `write`, `bash`, `read_output`, `search`, `symbol`, `todo`, `ask_user`, `done`; `task` with `subagents` | `edit_lines`, `current_symbol`, `recently_changed`, `find_related`, `lean_results` | `web_fetch`, MCP tools (P5); a verification command that is not Go's (planned) |
+| permissions and sandbox (§6.6) | modes, rules on parsed commands, `tackd shell` with its run-time check, the Seatbelt profile with escape tests, the read allowlist, the always-ask guard, redaction, the control-character escape, the short environment for commands, the prompt-text scan, the tripwire (`[guard] tripwire_threshold`), repo trust for `.tack/config.toml` | — | one-spawn grants and the network proxy (P5); trusted hooks and MCP servers (P5) |
 | checkpoints (§6.8) | shadow-repository snapshots before `bash`, edit and write pre-images, `tack rewind` restoring files and forking the conversation | `snapshots` (on by default) | — |
 | instructions (§6.7) | head and sections of instruction files | `knowledge` (ADR-007), `section_search` | memory pins on code hashes; dreaming; skills, hooks, slash commands |
 | context (§7) | — | turn-1 injection (`inject_context`), the repo map (`repo_map`), masking (`mask_observations`, `compact_at_cliff`, `widen_repeats`), summarizing and re-retrieval (`summarize`, `summary_retrieve`) | the ledger and inspector; staleness (ken K3 is open); auto-context's modes; pinning what faults; the dead-weight trigger |
-| CLI and TUI (§10) | `tack run`, `daemon`, `serve`, `halt`, `resume`, `rewind`, `usage`, `eval`; the TUI: screen model and terminal layer (`internal/tui`, `tack` on a terminal) with inline approvals (a, s, d, and e to edit the rule), Esc to cancel, `@` path completion, Shift+Tab to change mode (auto asks first), a multi-line composer, `/` commands (`/help`, `/cancel`, `/release`, `/quit`, and one per pane), and the todos, changes and inspector panes; `tack trust` | — | the TUI's start picker (it needs `session/list`); `sessions`, `ctx`, `models`, `servers`, `doctor`, `acp` |
+| CLI and TUI (§10) | `tack run`, `daemon`, `serve`, `halt`, `resume`, `rewind`, `usage`, `eval`; the TUI: screen model and terminal layer (`internal/tui`, `tack` on a terminal) with inline approvals (a, s, d, and e to edit the rule), Esc to cancel, `@` path completion, Shift+Tab to change mode (auto asks first), a multi-line composer, `/` commands (`/help`, `/cancel`, `/release`, `/quit`, and one per pane), and the todos, changes and inspector panes; `tack trust` | — | the TUI's start picker (`session/list` is built; the picker is not); `sessions`, `ctx`, `models`, `servers`, `doctor`, `acp` |
 | clients (§9.4, §11) | generated Swift protocol types | — | `internal/render`, `internal/acp`, the macOS app |
-| evaluation (§15) | E0, the E1 pilot and calibration runners, the task miner, `calreport` and the replay tools | — | the P1 screen (registered, amended 2026-11-18) |
+| evaluation (§15) | E0, the E1 pilot and calibration runners (the pilot's `-screen` runs the P1 screen's two arms on one server), the task miner, `calreport`, the replay tools, `tools/p1screen` (the screen's read, as registered) | — | the P1 screen's record. The screen is registered (`docs/measurements/e1-full-run-p1-rule-registration-2026-11-16.md`, amended 2026-11-18, 2026-11-21 and 2026-11-22) and **ran on 2026-11-29 (night)**; its results are in `~/tack-runs/e1/p1-screen-2026-11-25/runs/results.jsonl` on the Mac. The record and the read are not written; this table states no verdict |
 
 **What the measurements have changed since the draft** (the records are in `docs/measurements/`; §0, §2.3 and §8.4 are
 not yet rewritten for them, and `proposal-design-review-2026-11-09.md` proposes how):
