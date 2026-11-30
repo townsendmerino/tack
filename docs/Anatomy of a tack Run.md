@@ -1,4 +1,4 @@
-> **As of 2026-10-20: Qwen3-8B at 16k, before the bundle was adopted; every number is that morning's.** The loop has changed since; the table at the end of step 9 says what became of each change it lists.
+> **As of 2026-10-20: Qwen3-8B at 16k, before the bundle was adopted; every number is that morning's.** The loop has changed since; the table near the end says what became of each change it lists.
 
 1. [0The loop](#overview)
 2. [1The request](#request)
