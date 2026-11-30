@@ -3,6 +3,7 @@ package pilot
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -227,16 +228,22 @@ func TestSummarizeTackReadsTheTestReport(t *testing.T) {
 func TestArmsResolveAsRegistered(t *testing.T) {
 	srv := Server{BaseURL: "http://127.0.0.1:1", Model: "qwen"}
 	all := slices.Sorted(maps.Keys(RunSettings))
-	arms := map[string][]string{"none": nil, "every setting at once": all, "bundle-v1": config.Profiles["bundle-v1"]}
+	// §12.25's B, written out from the registration (e1-calibration-preregistration-2026-10-18.md §12.25), not read from
+	// config.Profiles: an edit of the profile must not move this arm with it.
+	bundle := []string{"fit_window", "stop_repeats", "result_notes", "instructions_head", "refuse_duplicate_edits", "verify_done",
+		"edit_tolerances"}
+	arms := map[string][]string{"none": nil, "every setting at once": all, "§12.25 B": bundle}
 	for _, name := range all {
 		arms[name] = []string{name}
 	}
 	arms["summary_retrieve"] = []string{"summarize", "summary_retrieve"} // it needs summarize
 	for name, settings := range arms {
 		out := t.TempDir()
-		os.WriteFile(filepath.Join(out, "token"), []byte("k\n"), 0o600)
 		p := filepath.Join(out, "config.toml")
-		os.WriteFile(p, []byte(tackConfig(srv, out, settings...)), 0o600)
+		if err := errors.Join(os.WriteFile(filepath.Join(out, "token"), []byte("k\n"), 0o600),
+			os.WriteFile(p, []byte(tackConfig(srv, out, settings...)), 0o600)); err != nil {
+			t.Fatal(err)
+		}
 		c, err := config.Load(p)
 		if err != nil {
 			t.Fatalf("arm %q: %v", name, err)

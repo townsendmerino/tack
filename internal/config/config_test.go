@@ -415,8 +415,8 @@ func TestProfiles(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
 		}
-		if c.Run.Profile != tc.profile {
-			t.Errorf("%s: profile %q, want %q", tc.name, c.Run.Profile, tc.profile)
+		if c.Run.AppliedProfile() != tc.profile {
+			t.Errorf("%s: profile %q, want %q", tc.name, c.Run.AppliedProfile(), tc.profile)
 		}
 		if got, want := c.Run.On(), slices.Sorted(slices.Values(tc.on)); !slices.Equal(got, want) {
 			t.Errorf("%s: on %v, want %v", tc.name, got, want)
@@ -424,6 +424,18 @@ func TestProfiles(t *testing.T) {
 		if !*c.Run.Snapshots {
 			t.Errorf("%s: snapshots off; it is its own setting, on by default", tc.name)
 		}
+	}
+	// Load leaves Profile as the file wrote it, and says which settings came from the profile rather than the file.
+	c, err := load(t, server+"[run]\nverify_done = true\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Run.Profile != "" || !c.Run.FromProfile("fit_window") || c.Run.FromProfile("verify_done") || c.Run.FromProfile("mask_observations") {
+		t.Errorf("unset: Profile %q, from the profile: fit_window %v, verify_done %v, mask_observations %v", c.Run.Profile,
+			c.Run.FromProfile("fit_window"), c.Run.FromProfile("verify_done"), c.Run.FromProfile("mask_observations"))
+	}
+	if c, err := load(t, server+"[run]\nprofile = \"none\"\n"); err != nil || c.Run.FromProfile("fit_window") {
+		t.Errorf("none: %v, %v", c, err)
 	}
 	if _, err := load(t, server+"[run]\nprofile = \"bundle-v2\"\n"); err == nil || !strings.Contains(err.Error(), "not a profile") {
 		t.Errorf("unknown profile: %v", err)

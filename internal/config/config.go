@@ -4,6 +4,7 @@
 package config
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"maps"
@@ -146,12 +147,14 @@ type Ken struct {
 	ModelDir string `toml:"model_dir"` // the Model2Vec directory; required for every mode but bm25
 }
 
-// Run holds a turn's budgets for `tack run` (DESIGN §6.3).
+// Run holds a turn's budgets for `tack run` (DESIGN §6.3) and the loop's settings. Every plain bool field is an
+// on-or-off switch: Run.On lists the ones that are on, and the E1 arm checks compare that list, so a new plain bool here
+// is a switch those checks see. A setting that is not a switch takes another type (Snapshots is a *bool).
 type Run struct {
-	// Profile names a measured combination of the loop's on-or-off settings (Profiles). Unset means DefaultProfile, so what
-	// ships is the loop that was measured; "none" is every such setting off. A setting the file gives explicitly overrides
-	// its profile's value. After Load it holds the profile that was applied. A setting below marked "In bundle-v1" is
-	// therefore on unless the file sets it to false or names another profile.
+	// Profile is the profile the file names (Profiles), empty when it names none. Load applies it, or DefaultProfile
+	// when it is empty, and leaves this field as the file wrote it: the profile applied is AppliedProfile. A setting the
+	// file gives explicitly overrides its profile's value, so a setting below marked "In bundle-v1" is on unless the file
+	// sets it to false or names another profile.
 	Profile      string   `toml:"profile"`
 	MaxRequests  int      `toml:"max_requests"`   // model requests per turn (default 40)
 	MaxToolCalls int      `toml:"max_tool_calls"` // tool calls per turn (default 100)
@@ -267,9 +270,14 @@ type Run struct {
 	// passes the changed packages' own tests (cmd/tack/bestof.go; calibration §15.3). 0 or 1 is one attempt, the default.
 	// It needs a clean git workspace: between attempts tack restores the tree to where it started.
 	BestOf int `toml:"best_of"`
+
+	// applied is the profile Load applied; fromProfile is the settings it turned on that the file did not set.
+	applied     string
+	fromProfile map[string]bool
 }
 
-// DefaultProfile is the profile a config with no [run] profile gets.
+// DefaultProfile is the profile a config with no [run] profile gets: the measured bundle of loop changes, under the E1
+// calibration conditions (Profiles).
 const DefaultProfile = "bundle-v1"
 
 // Profiles are the named profiles, each the [run] settings it turns on; a setting it does not list stays as the file
@@ -304,19 +312,26 @@ func (r *Run) On() []string {
 	return on
 }
 
+// AppliedProfile is the profile Load applied: the file's, or DefaultProfile when it names none.
+func (r *Run) AppliedProfile() string { return r.applied }
+
+// FromProfile reports whether the [run] setting key is on because the applied profile turned it on, not because the file
+// set it. An explicit command-line flag beats such a setting (cmd/tack: --instructions whole over instructions_head).
+func (r *Run) FromProfile(key string) bool { return r.fromProfile[key] }
+
 // applyProfile turns on the settings of r's profile that the file did not set itself (defined reports that).
 func (r *Run) applyProfile(defined func(key string) bool) error {
-	if r.Profile == "" {
-		r.Profile = DefaultProfile
-	}
-	on, ok := Profiles[r.Profile]
+	r.applied = cmp.Or(r.Profile, DefaultProfile)
+	on, ok := Profiles[r.applied]
 	if !ok {
-		return fmt.Errorf("run.profile = %q is not a profile (%s)", r.Profile, strings.Join(slices.Sorted(maps.Keys(Profiles)), ", "))
+		return fmt.Errorf("run.profile = %q is not a profile (%s)", r.applied, strings.Join(slices.Sorted(maps.Keys(Profiles)), ", "))
 	}
+	r.fromProfile = map[string]bool{}
 	fields := r.profileFields()
 	for _, k := range on {
 		if !defined(k) {
 			*fields[k] = true
+			r.fromProfile[k] = true
 		}
 	}
 	return nil

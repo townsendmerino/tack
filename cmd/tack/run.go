@@ -159,6 +159,9 @@ func runCmd(args []string, stdout, stderr io.Writer) int {
 	defer stop()
 	opts := coreOptions(cfg, name, stateDir, st, hc, stderr)
 	opts.WholeInstructions = *instructions == "whole" && !cfg.Run.NoInstructions
+	if opts.WholeInstructions && cfg.Run.FromProfile("instructions_head") {
+		opts.InstructionsHead = false // the flag asks for the whole file; it beats a head the profile turned on, not one the file sets
+	}
 	opts.SectionInstructions = *instructions == "sections" && !cfg.Run.NoInstructions
 	opts.Knowledge = cfg.Run.Knowledge && !cfg.Run.NoInstructions
 	opts.SectionSearch = cfg.Run.SectionSearch

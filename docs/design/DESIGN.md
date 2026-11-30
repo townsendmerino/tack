@@ -487,8 +487,11 @@ Around the turn:
 - **Profiles.** `[run] profile` names a measured combination of the loop's on-or-off settings
   (`internal/config/config.go:Profiles`). `bundle-v1` is the bundle as calibration §12.25 adopted it: `fit_window`,
   `stop_repeats`, `result_notes`, `instructions_head`, `refuse_duplicate_edits`, `verify_done` and `edit_tolerances`.
-  A config with no profile gets `bundle-v1`, so what ships is the loop that was measured; `none` turns all seven off.
-  A setting the file gives overrides its profile's value. `snapshots` is its own setting, on by default; every other
+  A config with no profile gets `bundle-v1`: the measured bundle of loop changes, under the E1 calibration conditions
+  (Qwen3-8B at 16k, Go edit tasks, the pilot's budgets and sampling); `none` turns all seven off. A setting the file
+  gives overrides its profile's value, and an explicit command-line flag beats a setting the profile turned on:
+  `tack run --instructions whole` loads the whole file even though `bundle-v1` turns on `instructions_head`, while an
+  `instructions_head` the file sets still wins, as in the registered arms. `snapshots` is its own setting, on by default; every other
   switch stays off unless set. A measured profile is never edited; a changed combination gets a new name. The E1
   runners pin `none` and name each arm's settings, so a re-run of a registered arm builds the request it did
   (design review §5.6; Francis, 2026-11-30).

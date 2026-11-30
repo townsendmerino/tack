@@ -545,13 +545,61 @@ func TestWriteConfigPinsNoProfile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Run.Profile != "none" || len(c.Run.On()) != 0 {
-		t.Fatalf("profile %q, on %v; want none and nothing on", c.Run.Profile, c.Run.On())
+	if c.Run.AppliedProfile() != "none" || len(c.Run.On()) != 0 {
+		t.Fatalf("profile %q, on %v; want none and nothing on", c.Run.AppliedProfile(), c.Run.On())
 	}
-	f, _ := os.OpenFile(cfg, os.O_APPEND|os.O_WRONLY, 0)
-	f.WriteString("verify_done = true\n")
+	f, err := os.OpenFile(cfg, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString("verify_done = true\n"); err != nil {
+		t.Fatal(err)
+	}
 	f.Close()
 	if c, err = config.Load(cfg); err != nil || !slices.Equal(c.Run.On(), []string{"verify_done"}) {
 		t.Fatalf("an appended key: %v, %v", c, err)
+	}
+}
+
+// TestRunUnderTheDefaultProfile: tack run with a config that names no profile, so bundle-v1 applies. An explicit
+// --instructions whole loads the whole file even though the profile turns on instructions_head; an instructions_head the
+// file sets still gives the head, as in the registered arms; and an old config with no_instructions = true still loads
+// and keeps the file out, over the profile's head.
+func TestRunUnderTheDefaultProfile(t *testing.T) {
+	ws := t.TempDir()
+	if err := os.WriteFile(filepath.Join(ws, "CLAUDE.md"), []byte("# notes\n\n## Rules\n\nStage explicit paths.\n\n## Tests\n\nRun the canary.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	first := func(run string) string {
+		t.Helper()
+		ts := httptest.NewServer(goinfertest.NewScripted("m", 16384, goinfertest.Says("ok")))
+		defer ts.Close()
+		dir := t.TempDir()
+		cfg := filepath.Join(dir, "config.toml")
+		body := "state_dir = \"" + filepath.Join(dir, "state") + "\"\n[servers.local]\nkind = \"goinfer-remote\"\nurl = \"" + ts.URL + "\"\n" + run
+		if err := os.WriteFile(cfg, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		c, err := config.Load(cfg)
+		if err != nil {
+			t.Fatalf("%q: %v", run, err)
+		}
+		if c.Run.AppliedProfile() != config.DefaultProfile || c.Run.Profile != "" {
+			t.Fatalf("%q: applied %q, file's %q", run, c.Run.AppliedProfile(), c.Run.Profile)
+		}
+		var stdout, stderr bytes.Buffer
+		if code := dispatch([]string{"run", "--json", "--instructions", "whole", "--config", cfg, "--workspace", ws, "hi"}, &stdout, &stderr); code != exitOK {
+			t.Fatalf("%q: exit %d: %s", run, code, stderr.String())
+		}
+		return userMessageLine(stdout.String())
+	}
+	if l := first(""); !strings.Contains(l, "Stage explicit paths.") || !strings.Contains(l, "Run the canary.") {
+		t.Errorf("--instructions whole under bundle-v1: not the whole file: %s", l)
+	}
+	if l := first("[run]\ninstructions_head = true\n"); !strings.Contains(l, "Stage explicit paths.") || strings.Contains(l, "Run the canary.") {
+		t.Errorf("instructions_head set in the file: not the head: %s", l)
+	}
+	if l := first("[run]\nno_instructions = true\n"); strings.Contains(l, "Stage explicit paths.") || strings.Contains(l, "## Tests") {
+		t.Errorf("no_instructions: the first message carries CLAUDE.md: %s", l)
 	}
 }

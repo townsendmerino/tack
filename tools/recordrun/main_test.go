@@ -39,17 +39,21 @@ func TestJudgeIsTheRealModelExitTest(t *testing.T) {
 func TestConfigsPinNoProfile(t *testing.T) {
 	dir := t.TempDir()
 	tok := filepath.Join(dir, "token")
-	os.WriteFile(tok, []byte("k\n"), 0o600)
+	if err := os.WriteFile(tok, []byte("k\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	record, replay := configs(dir, "http://127.0.0.1:1", tok)
 	for name, body := range map[string]string{"record": record, "replay": replay} {
 		p := filepath.Join(dir, name+".toml")
-		os.WriteFile(p, []byte(body), 0o600)
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
 		c, err := config.Load(p)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		if c.Run.Profile != "none" || len(c.Run.On()) != 0 {
-			t.Errorf("%s: profile %q, on %v; want none and nothing on", name, c.Run.Profile, c.Run.On())
+		if c.Run.AppliedProfile() != "none" || len(c.Run.On()) != 0 {
+			t.Errorf("%s: profile %q, on %v; want none and nothing on", name, c.Run.AppliedProfile(), c.Run.On())
 		}
 	}
 }
