@@ -162,3 +162,37 @@ func TestVerifyNothingOnlyGoTest(t *testing.T) {
 		}
 	}
 }
+
+// TestBuiltinsOnlyOutsideGo: the built-in list beside Go's counts only in a workspace with no go.mod at its root. In a Go
+// workspace only Go's commands and the declared ones count, as before the list existed, so a registered arm (a Go
+// repository) reads as it did.
+func TestBuiltinsOnlyOutsideGo(t *testing.T) {
+	bin := fakeTools(t, "make", "pytest", "just")
+	path := bin + string(os.PathListSeparator) + os.Getenv("PATH")
+	goRoot, otherRoot := t.TempDir(), t.TempDir()
+	os.WriteFile(filepath.Join(goRoot, "go.mod"), []byte("module m\n"), 0o644)
+	declared := []string{"just verify"}
+	for _, c := range []struct {
+		root string
+		cmd  string
+		want bool
+	}{
+		{goRoot, "make test", false},
+		{goRoot, "pytest", false},
+		{goRoot, "go test ./...", true},
+		{goRoot, "just verify", true},
+		{otherRoot, "make test", true},
+		{otherRoot, "pytest", true},
+		{otherRoot, "just verify", true},
+	} {
+		eng := &perms.Engine{Root: c.root, Sandboxed: true, Path: path}
+		if got := IsVerification(eng, declared, c.cmd); got != c.want {
+			t.Errorf("%q with go.mod %v: %v, want %v", c.cmd, c.root == goRoot, got, c.want)
+		}
+	}
+	// "Ran nothing" in a Go workspace is Go's, a make test beside it not counting.
+	eng := &perms.Engine{Root: goRoot, Sandboxed: true, Path: path}
+	if !readableGoTest(eng, nil, "go test ./... && make test") {
+		t.Error("in a Go workspace, make test beside go test hid what the test run said")
+	}
+}

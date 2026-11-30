@@ -2,7 +2,10 @@ package loop
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -16,8 +19,8 @@ import (
 // The done-verification rule (Config.VerifyDone; e1-calibration-preregistration-2026-10-18.md §4.2): after an edit or
 // write succeeds, an edit task's done is refused until a verification has run since, at most VerifyRefusals times in a
 // turn. A verification is a bash call whose parsed command line (perms.Engine.Analyze) runs go build, go vet or go
-// test, one of a short list of other toolchains' builds and tests (otherVerification), or one of the workspace's own
-// verification commands (Config.VerifyCommands); it need not pass.
+// test, one of a short list of other toolchains' builds and tests (otherVerification) outside a Go workspace, or one of
+// the workspace's own verification commands (Config.VerifyCommands); it need not pass.
 
 // VerifyRefusals is how many times a turn refuses done for want of a verification; the next done ends the turn.
 const VerifyRefusals = 3
@@ -140,16 +143,16 @@ func (v *verifyState) finish() string {
 }
 
 // IsVerification reports whether command, as eng parses it, runs a verification in one of its simple commands: go build,
-// go vet or go test, another toolchain's build or test (otherVerification), or one of declared, the workspace's own
-// verification command lines (declaredVerification). Text that only names them (echo go test) does not; without an
-// engine nothing does.
+// go vet or go test; another toolchain's build or test (otherVerification), in a workspace with no go.mod (othersCount);
+// or one of declared, the workspace's own verification command lines (declaredVerification). Text that only names them
+// (echo go test) does not; without an engine nothing does.
 func IsVerification(eng *perms.Engine, declared []string, command string) bool {
 	if eng == nil {
 		return false
 	}
-	ds := declaredSimples(eng, declared)
+	ds, others := declaredSimples(eng, declared), othersCount(eng)
 	for _, s := range eng.Analyze(command) {
-		if isGoVerification(s) || otherVerification(s) || declaredVerification(s, ds) {
+		if isGoVerification(s) || others && otherVerification(s) || declaredVerification(s, ds) {
 			return true
 		}
 	}
@@ -189,6 +192,14 @@ func declaredVerification(s perms.Simple, ds []perms.Simple) bool {
 		}
 	}
 	return false
+}
+
+// othersCount reports whether otherVerification's list counts in eng's workspace: only when it has no go.mod at its
+// root. In a Go workspace a verification is Go's or a declared one, as it was before the list, so a registered arm (a
+// Go repository) reads as it did.
+func othersCount(eng *perms.Engine) bool {
+	_, err := os.Stat(filepath.Join(eng.Root, "go.mod"))
+	return errors.Is(err, fs.ErrNotExist)
 }
 
 // pythonName matches a Python interpreter's name: python, python3, python3.12.
@@ -273,12 +284,12 @@ func readableGoTest(eng *perms.Engine, declared []string, command string) bool {
 	if perms.HasPipe(command) {
 		return false
 	}
-	ds := declaredSimples(eng, declared)
+	ds, others := declaredSimples(eng, declared), othersCount(eng)
 	for _, s := range eng.Analyze(command) {
 		if sub, _ := goSubcommand(s); sub == "build" || sub == "vet" {
 			return false
 		}
-		if sub, _ := goSubcommand(s); sub != "test" && (otherVerification(s) || declaredVerification(s, ds)) {
+		if sub, _ := goSubcommand(s); sub != "test" && (others && otherVerification(s) || declaredVerification(s, ds)) {
 			return false
 		}
 	}
