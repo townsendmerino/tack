@@ -2133,7 +2133,7 @@ and not adopted by a screen unless the row says so. `docs/design/p1-notes.md` ha
 | evaluation (§15) | E0, the E1 pilot and calibration runners (the pilot's `-screen` runs the P1 screen's two arms on one server), the task miner, `calreport`, the replay tools, `tools/p1screen` (the screen's read, as registered) | — | the P1 screen's record. The screen is registered (`docs/measurements/e1-full-run-p1-rule-registration-2026-11-16.md`, amended 2026-11-18, 2026-11-21 and 2026-11-22) and **ran on 2026-11-29 (night)**; its results are in `~/tack-runs/e1/p1-screen-2026-11-25/runs/results.jsonl` on the Mac. The record and the read are not written; this table states no verdict |
 
 **What the measurements have changed since the draft** (the records are in `docs/measurements/`; §0, §2.3 and §8.4 are
-not yet rewritten for them, and `proposal-design-review-2026-11-09.md` proposes how):
+not yet rewritten for them; `proposal-design-review-2026-11-09.md` proposes how, and the next ADR, written after the handoff's screen reads, will carry the decision):
 - Qwen2.5-7B, the draft's one working configuration, passed 0 of 20 pilot runs (R13).
 - Qwen3-8B at 16k passes 9 of 168 calibration runs without the bundle and 26 of 168 with it.
 - Qwen3.6-35B-A3B at 16k on nobara passes 12 of 36 with the bundle, and 13 of 36 at 32k. It is the model the C8 to C12
