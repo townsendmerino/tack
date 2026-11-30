@@ -27,6 +27,7 @@ import (
 
 	"github.com/townsendmerino/tack/internal/eval/mine"
 	"github.com/townsendmerino/tack/internal/eval/pilot"
+	"github.com/townsendmerino/tack/internal/loop"
 	"github.com/townsendmerino/tack/internal/proto"
 	"github.com/townsendmerino/tack/tools/gate"
 )
@@ -37,11 +38,14 @@ const (
 )
 
 // step is one conversation request: its prompt in tokens (0 when the server never reported one, as for a request
-// refused as too long) and whether a tool result it produced applied an edit.
+// refused as too long), whether a tool result it produced applied an edit, how many tool calls finished in its results,
+// and the highest unchanged-repeat count (loop.RepeatGuard) a result in them reached.
 type step struct {
 	request int
 	prompt  int
 	edited  bool
+	calls   int
+	repeats int
 }
 
 // readSteps returns a run's conversation requests in order. With shellEdits, a finished bash call whose command writes a
@@ -56,6 +60,7 @@ func readSteps(eventsPath string, shellEdits bool) ([]step, error) {
 	var steps []step
 	prompts := map[int]int{}
 	calls := map[string]proto.ToolCall{}
+	var guard loop.RepeatGuard
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 1<<20), 1<<26)
 	for sc.Scan() {
@@ -78,9 +83,21 @@ func readSteps(eventsPath string, shellEdits bool) ([]step, error) {
 			}
 		case proto.ToolCall:
 			calls[p.ID] = p
+		case proto.UserMessage:
+			guard = loop.RepeatGuard{}
 		case proto.ToolFinished:
-			if len(steps) > 0 && applied(calls[p.ID], p.Outcome, shellEdits) {
-				steps[len(steps)-1].edited = true
+			if len(steps) == 0 {
+				continue
+			}
+			cur := &steps[len(steps)-1]
+			c := calls[p.ID]
+			cur.calls++
+			// An edit's file state (loop.RepeatResult) is not in the log; it matters only after an applied edit, where
+			// the handoff no longer fires.
+			n, _ := guard.Observe(loop.CallKey(c.Name, c.Input), loop.RepeatResult(loop.StripNotes(p.Result), ""))
+			cur.repeats = max(cur.repeats, n)
+			if applied(c, p.Outcome, shellEdits) {
+				cur.edited = true
 			}
 		}
 	}
@@ -203,6 +220,7 @@ func run(args []string, stdout io.Writer) int {
 	dump := fs.String("dump", "", "write one JSON line per run here")
 	tasksFile := fs.String("tasks", "eval/e1/calibration.jsonl", "task JSONL whose test_files are left out of gold")
 	shellEdits := fs.Bool("shell-edits", true, "count a bash call that writes a file as an applied edit")
+	trigFlag := fs.String("trigger", "", "comma-separated stuck triggers (R<k>, G<k>) to read gate 0b for, in place of the budget")
 	if err := fs.Parse(args); err != nil {
 		fmt.Fprintln(stdout, gate.Verdict(gate.Inconclusive, "replayhandoff: "+err.Error()))
 		return 2
@@ -212,6 +230,18 @@ func run(args []string, stdout io.Writer) int {
 		return 2
 	}
 	budgetTokens := int(*budget * float64(*window))
+	var trigs []trigger
+	var trigTallies []*trigTally
+	if *trigFlag != "" {
+		var err error
+		if trigs, err = parseTriggers(*trigFlag); err != nil {
+			fmt.Fprintln(stdout, gate.Verdict(gate.Inconclusive, "replayhandoff: "+err.Error()))
+			return 2
+		}
+		for range trigs {
+			trigTallies = append(trigTallies, &trigTally{})
+		}
+	}
 
 	dumpW := io.Discard
 	if *dump != "" {
@@ -289,6 +319,16 @@ func run(args []string, stdout io.Writer) int {
 				continue
 			}
 			h := place(steps, budgetTokens)
+			for i, tr := range trigs {
+				f := tr.fire(steps, m.GoldSeenByReq, true)
+				trigTallies[i].add(rec.Pass, f, tr.fire(steps, m.GoldSeenByReq, false), h.FirstEdit, goldBy(m.GoldSeenByReq, f))
+				d := trigDump{Job: jobName(res), Task: rec.Task, Arm: rec.Run.Arm, Rep: rec.Rep, Pass: rec.Pass, Trigger: tr.name, Fire: f, FirstEdit: h.FirstEdit, Requests: len(steps)}
+				b, _ := json.Marshal(d)
+				fmt.Fprintln(dumpW, string(b))
+			}
+			if len(trigs) > 0 {
+				continue
+			}
 			g := goldBy(m.GoldSeenByReq, h.Fire)
 			all.add(rec.Pass, h, g)
 			job := jobName(res)
@@ -310,6 +350,9 @@ func run(args []string, stdout io.Writer) int {
 		f.Close()
 	}
 
+	if len(trigs) > 0 {
+		return reportTriggers(stdout, trigs, trigTallies, missing, unknownTasks, *tasksFile)
+	}
 	fmt.Fprintf(stdout, "budget %.0f%% of %d = %d tokens; shell edits counted: %v\n\n", *budget*100, *window, budgetTokens, *shellEdits)
 	fmt.Fprintln(stdout, "job | pass | pass edited before budget | pass fired | fail | fail gold by budget | fail fired | fail fired with gold")
 	for _, j := range jobs {

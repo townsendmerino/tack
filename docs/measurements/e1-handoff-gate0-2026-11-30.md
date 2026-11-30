@@ -145,3 +145,33 @@ the lower mean fire request over the failing runs where it fired. If none passes
 
 **Also reported, never used for the pick:** each candidate's fires on passing runs after their first edit, if the
 explore-phase condition were dropped. This shows what that condition protects.
+
+### Gate 0b's read (15:25 PST): R3 passes and is picked
+
+`go run ./tools/replayhandoff -mirrors ~/tack-runs/e1/mirrors -trigger R3,R5,G4,G6 <the same 7 results files>`, with
+output `replayhandoff-gate0b.txt` and per-run dump `runs-gate0b.jsonl` in the same directory. It scored all 396 runs
+with none missing.
+
+| trigger | (a) passing runs where it never fired (≥ 80%) | (b) failing runs where it fired, gold seen first (≥ 70%) | (c) failing runs where it fired (≥ 50%) | mean fire request, failing | passing runs it would hit after their first edit, if not explore-only | all three |
+|---|---|---|---|---|---|---|
+| R3 | 152/155 = 98.1% | 148/159 = 93.1% | 159/241 = 66.0% | 18.5 | 8 | **pass** |
+| R5 | 153/155 = 98.7% | 141/152 = 92.8% | 152/241 = 63.1% | 20.7 | 8 | pass |
+| G4 | 110/155 = 71.0% | 228/228 = 100% | 228/241 = 94.6% | 8.1 | 95 | fail (a) |
+| G6 | 117/155 = 75.5% | 227/227 = 100% | 227/241 = 94.2% | 10.1 | 60 | fail (a) |
+
+**The pick is R3,** the higher coverage of the two that pass. (b) is 100% for G4 and G6 by construction: they fire only
+after gold has been seen.
+
+**When R3 fires, the window is nearly full.** This was measured after the pick and is not part of the gate. Over the 162
+runs where R3 fires (159 failing, 3 passing), the prompt of the request before the fire has a median of 14,485 tokens
+(p25 14,230, p75 14,902, max 16,219), about 88% of 16,384. This has two consequences:
+
+- **R3 fires at the cliff, not before it.** The C10 record shows the failures repeat once the window's results come back
+  as "window nearly full" notes. R3 mostly detects that state, about where `compact_at_cliff` acts (C10, d = +1, not
+  shown). The handoff differs in what it puts in place of the history: the model's own findings and a re-read of the
+  named symbols, instead of a compacted transcript.
+- **The findings request has little room.** At the median, about 1.9k tokens remain for the findings call. At p75 about
+  1.5k remain, and at the maximum there are none. The build must bound the findings output and use the
+  mechanical-anchor fallback when the request cannot fit.
+
+Failing runs where R3 fires, by task: 1: 13, 2: 23, 3: 15, 4: 12, 5: 17, 6: 24, 7: 18, 8: 10, 9: 26, 10: 1.

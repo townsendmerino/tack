@@ -107,8 +107,8 @@ func TestReadSteps(t *testing.T) {
 		shell bool
 		want  []step
 	}{
-		{true, []step{{request: 1, prompt: 1500}, {request: 2, prompt: 6000, edited: true}, {request: 3, prompt: 7000, edited: true}, {request: 4}}},
-		{false, []step{{request: 1, prompt: 1500}, {request: 2, prompt: 6000}, {request: 3, prompt: 7000, edited: true}, {request: 4}}},
+		{true, []step{{request: 1, prompt: 1500, calls: 2}, {request: 2, prompt: 6000, edited: true, calls: 1}, {request: 3, prompt: 7000, edited: true, calls: 1}, {request: 4}}},
+		{false, []step{{request: 1, prompt: 1500, calls: 2}, {request: 2, prompt: 6000, calls: 1}, {request: 3, prompt: 7000, edited: true, calls: 1}, {request: 4}}},
 	} {
 		got, err := readSteps(path, c.shell)
 		if err != nil {
