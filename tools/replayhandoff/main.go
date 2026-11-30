@@ -233,6 +233,10 @@ func run(args []string, stdout io.Writer) int {
 	tasksFile := fs.String("tasks", "eval/e1/calibration.jsonl", "task JSONL whose test_files are left out of gold")
 	shellEdits := fs.Bool("shell-edits", true, "count a bash call that writes a file as an applied edit")
 	trigFlag := fs.String("trigger", "", "comma-separated stuck triggers (R<k>, G<k>) to read gate 0b for, in place of the budget")
+	tier1Flag := fs.Bool("tier1", false, "read C14 §20.2's tier-1 criterion for each run (the handoff fired with findings, re-read gold, then edited gold)")
+	var t1Names []string
+	var t1Runs []tier1Run
+	var t1Pass []bool
 	if err := fs.Parse(args); err != nil {
 		fmt.Fprintln(stdout, gate.Verdict(gate.Inconclusive, "replayhandoff: "+err.Error()))
 		return 2
@@ -320,6 +324,16 @@ func run(args []string, stdout io.Writer) int {
 				name = fmt.Sprintf("%s-%d", rec.Run.Arm, rec.Rep)
 			}
 			events := filepath.Join(filepath.Dir(res), fmt.Sprintf("task-%02d", rec.Task), name, "events.jsonl")
+			if *tier1Flag {
+				r, err := readTier1(events, base, sym)
+				if err != nil {
+					missing++
+					fmt.Fprintf(stdout, "MISSING tier 1 for %s: %v\n", events, err)
+					continue
+				}
+				t1Names, t1Runs, t1Pass = append(t1Names, fmt.Sprintf("task %d %s", rec.Task, name)), append(t1Runs, r), append(t1Pass, rec.Pass)
+				continue
+			}
 			m, err := pilot.ScoreContext(events, base, sym, false)
 			if err != nil {
 				missing++
@@ -377,6 +391,20 @@ func run(args []string, stdout io.Writer) int {
 		f.Close()
 	}
 
+	if *tier1Flag {
+		met := reportTier1(stdout, t1Names, t1Runs, t1Pass)
+		sum := fmt.Sprintf("replayhandoff: tier 1: %d of %d runs meet the criterion", met, len(t1Runs))
+		switch {
+		case missing > 0 || len(t1Runs) == 0:
+			fmt.Fprintln(stdout, gate.Verdict(gate.Inconclusive, fmt.Sprintf("%s; %d missing", sum, missing)))
+			return 2
+		case met >= 2:
+			fmt.Fprintln(stdout, gate.Verdict(gate.OK, sum))
+			return 0
+		}
+		fmt.Fprintln(stdout, gate.Verdict(gate.Fail, sum))
+		return 1
+	}
 	fmt.Fprintf(stdout, "shell commands: %d, of which write a file (ShellWrites): %d\n", st.shells, st.shellWrites)
 	if len(trigs) > 0 {
 		for i, tr := range trigs {
