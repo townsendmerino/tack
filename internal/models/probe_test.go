@@ -16,7 +16,11 @@ import (
 // an on-demand server that is idle or down is left so (no /tack/start, no start command), and a child is not run.
 func TestProbe(t *testing.T) {
 	ctx := context.Background()
-	dir := t.TempDir()
+	dir, err := os.MkdirTemp("/tmp", "tkprobe") // short: a child's admin socket path must fit in 103 bytes
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
 	tok := filepath.Join(dir, "token")
 	os.WriteFile(tok, []byte("k\n"), 0o600)
 
