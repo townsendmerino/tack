@@ -533,6 +533,20 @@ screen's runs stay what they were. A run counts as having run nothing only when 
 X` reports `[no tests to run]` for the packages without `X` beside the ones that ran it, and a build or vet in the same
 command line is a verification whatever the tests did.
 
+**What counts as a verification** (`internal/loop/verify.go:IsVerification`): a bash call whose command line, parsed by
+the permission engine's own parser, runs one of
+- `go build`, `go vet` or `go test`;
+- a short built-in list beside Go's: `pytest` (and `python -m pytest`), `npm test` and `pnpm test` (and `run test`),
+  `cargo build` and `cargo test`, `make test`;
+- one of the workspace's own verification commands, which only the owner declares, in his `config.toml`: `[[verify]]`
+  with `workspace` and `commands` (a call counts when it runs the same program with at least the declared arguments). A
+  repository's `.tack/config.toml` cannot name any, so an untrusted repository can't declare its own check. A refusal of
+  `done` in that workspace asks for the first command instead of `go build`.
+
+Counting a command decides nothing else: whether the call may run, and in what sandbox, is the permission engine's
+decision as for any call. A workspace with no declared commands gets Go's refusal text byte for byte, and a Go command
+line counts as it did.
+
 The report reads the shell's own record of what ran and each file's net change over the turn, so a test added and removed again, a scratch
 test written and deleted, and a narrower `-run` followed by a full run say nothing. It is a report and not a boundary: what a
 script does when the command only names it, a `find -delete`, or a program under a wrapper (`env rm`) are not in it.

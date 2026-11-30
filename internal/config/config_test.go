@@ -390,3 +390,49 @@ func TestTheTripwireThresholdIsTheOwnersAndDefaultsToThree(t *testing.T) {
 		}
 	}
 }
+
+// TestVerifyCommands: [[verify]] declares a workspace's own verification commands in the owner's config; a session's
+// workspace gets them when it is that directory, through a symlink too, and no other gets any. A relative workspace, a
+// blank or multi-line command, an entry with none and a workspace named twice are refused.
+func TestVerifyCommands(t *testing.T) {
+	base := "[servers.a]\nkind = \"goinfer-remote\"\nurl = \"u\"\n"
+	ws := t.TempDir()
+	link := filepath.Join(t.TempDir(), "ws")
+	os.Symlink(ws, link)
+	c, err := load(t, base+"[[verify]]\nworkspace = "+strconv.Quote(link)+"\ncommands = [\"make check\", \"./scripts/test.sh\"]\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := c.VerifyCommands(ws); len(got) != 2 || got[0] != "make check" {
+		t.Errorf("the workspace: %q", got)
+	}
+	if got := c.VerifyCommands(link); len(got) != 2 {
+		t.Errorf("through its symlink: %q", got)
+	}
+	if got := c.VerifyCommands(filepath.Join(ws, "sub")); got != nil {
+		t.Errorf("a directory under it: %q", got)
+	}
+	if got := c.VerifyCommands(t.TempDir()); got != nil {
+		t.Errorf("another workspace: %q", got)
+	}
+	if c, err := load(t, base); err != nil || c.VerifyCommands(ws) != nil {
+		t.Errorf("no [[verify]]: %v", err)
+	}
+	home, _ := os.UserHomeDir()
+	if c, err := load(t, base+"[[verify]]\nworkspace = \"~/src/x\"\ncommands = [\"make\"]\n"); err != nil || c.Verify[0].Workspace != filepath.Join(home, "src", "x") {
+		t.Errorf("~/: %+v, %v", c, err)
+	}
+	for name, body := range map[string]string{
+		"a relative workspace": "[[verify]]\nworkspace = \"src/x\"\ncommands = [\"make\"]\n",
+		"no workspace":         "[[verify]]\ncommands = [\"make\"]\n",
+		"no commands":          "[[verify]]\nworkspace = \"/x\"\n",
+		"a blank command":      "[[verify]]\nworkspace = \"/x\"\ncommands = [\" \"]\n",
+		"two lines":            "[[verify]]\nworkspace = \"/x\"\ncommands = [\"make\\nrm -rf /\"]\n",
+		"a workspace twice":    "[[verify]]\nworkspace = \"/x\"\ncommands = [\"a\"]\n[[verify]]\nworkspace = \"/x/\"\ncommands = [\"b\"]\n",
+		"a typo":               "[[verify]]\nworkspace = \"/x\"\ncommand = [\"make\"]\n",
+	} {
+		if _, err := load(t, base+body); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
