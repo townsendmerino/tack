@@ -83,10 +83,11 @@ doc comments say what each will hold.
 ## Working in the tree
 
 - **Never `git add -A` or `git add .`.** Stage explicit paths.
-- **`internal/perms/destroy.go` is frozen** (owner, 2026-11-30; DESIGN §6.6). The always-ask guard is not the boundary, the
-  sandbox is, and ten review rounds each found more forms. No further review rounds on it that only polish. A new form
-  found by looking is not hunted for; a reported bypass is still fixed, whether or not a real run met it, with a test
-  from the command that bypassed it.
+- **`internal/perms/destroy.go` is frozen** (owner, 2026-11-30; DESIGN §6.6). The always-ask guard is not the boundary
+  where the sandbox runs (macOS; elsewhere shell-running modes are unavailable, DESIGN §6.6 and R6), and ten review rounds
+  each found more forms. A concrete command that gets past the guard, reported by anyone, is still fixed, with a test from
+  that command. What stops is open-ended searching for new forms and refactors that change nothing the guard catches. The
+  2026-11-02 rule is untouched: when the parse cannot see what will run, it asks.
 - **`main` moves under you.** More than one session merges to it, so `git fetch` and rebase onto `origin/main` before
   every push. If a file you are editing has changes you did not make, they are someone else's in-flight work: commit
   your hunks and leave theirs.

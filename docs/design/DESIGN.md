@@ -780,11 +780,13 @@ tool-use smoke set compares this merged set against the split one before it is f
       else asks, inside the workspace or out.
     - The parse looks through what runs another program (`env`, `nice`, `timeout`, `xargs`, `sudo`, `find -exec`, `npx`), and
       reads paths after a `cd` with a fixed target.
-  - **Frozen (owner, 2026-11-30): no further review rounds on `internal/perms/destroy.go`.** The always-ask guard is a
-    convenience that catches the common destructive forms, not a boundary (the sandbox is, above); ten review rounds each
-    found more forms, and the file is the largest in the product. What stops is review rounds that only polish: hardening
-    for its own sake, and a review of the file for forms nobody has met. A reported bypass is still fixed, whether or not
-    a real run met it, and the fix carries a test from the command that bypassed the guard.
+  - **Frozen (owner, 2026-11-30): no further review rounds on `internal/perms/destroy.go`.** The guard is a convenience
+    that catches the common destructive forms, not a boundary where the sandbox runs (macOS; without it every mode but
+    `plan` is unavailable, "As built" above, and R6's designed fallback is that every shell command asks). Ten review
+    rounds each found more forms, and the file is the largest in the product.
+    - **Still fixed:** a concrete command that gets past the guard, reported by anyone, with a test from that command.
+    - **What stops:** open-ended searching for new forms, and refactors that change nothing the guard catches.
+    - **Not touched:** the rule of 2026-11-02 below, that when the parse cannot see exactly what will run, it asks.
   - **The rule (2026-11-02): when the parse cannot see exactly what will run, it asks, in every mode.** It does not read
     code inside text, or guess. These all ask:
     - `eval`, `trap`, `source` and `.`, and a program name that expands;
