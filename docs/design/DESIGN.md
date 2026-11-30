@@ -488,9 +488,10 @@ Around the turn:
   build check (`internal/tools/buildcheck.go:BuildCheck`, the one `tack doctor` runs) runs once in the session's own
   sandboxed shell. Its result is a `preflight` event in the log and never enters the conversation, so the model's
   requests are the same bytes with it on or off (`internal/loop/preflight_test.go`); it is therefore not an eval arm
-  setting. A failure the environment caused (`internal/shell/envfail.go:EnvironmentFailure`: the sandbox, a missing
-  toolchain, the network, its 2-minute cap) ends the turn `environment` before any request, so it is never charged to
-  the model, and `tack run` exits 8. A failure the code caused is recorded and the turn goes on.
+  setting. A failure the environment caused (`internal/shell/envfail.go:EnvironmentFailure`: a missing program, or
+  the Go toolchain's own report of a sandbox refusal or a network fetch) ends the turn `environment` before any
+  request, so it is never charged to the model, and `tack run` exits 8. A failure the code caused, a hang to the cap
+  included, is recorded and the turn goes on.
 - **No request past the window.** Before each request, its prompt is estimated from the last reported prompt and
   the bytes added since, taken at 2 bytes a token so dense output errs toward counting; a resumed session restores
   that mark from its log. Past 90% of the served window it is counted with the server's `count_tokens`, and a request
@@ -787,6 +788,13 @@ tool-use smoke set compares this merged set against the split one before it is f
       else asks, inside the workspace or out.
     - The parse looks through what runs another program (`env`, `nice`, `timeout`, `xargs`, `sudo`, `find -exec`, `npx`), and
       reads paths after a `cd` with a fixed target.
+  - **Frozen (owner, 2026-11-30): no further review rounds on `internal/perms/destroy.go`.** The guard is a convenience
+    that catches the common destructive forms, not a boundary where the sandbox runs (macOS; without it every mode but
+    `plan` is unavailable, "As built" above, and R6's designed fallback is that every shell command asks). Ten review
+    rounds each found more forms, and the file is the largest in the product.
+    - **Still fixed:** a concrete command that gets past the guard, reported by anyone, with a test from that command.
+    - **What stops:** open-ended searching for new forms, and refactors that change nothing the guard catches.
+    - **Not touched:** the rule of 2026-11-02 below, that when the parse cannot see exactly what will run, it asks.
   - **The rule (2026-11-02): when the parse cannot see exactly what will run, it asks, in every mode.** It does not read
     code inside text, or guess. These all ask:
     - `eval`, `trap`, `source` and `.`, and a program name that expands;
@@ -1640,10 +1648,13 @@ and small, because tack's session model was drawn close to ACP's.
 - `tack models list|load|unload`, `tack servers add|list`.
 - `tack halt`, `tack resume`, `tack daemon start|stop|status|install|uninstall|logs`.
 - `tack doctor` — one line each, ok, FAIL or n/a: the config, the halt file, the daemon, each configured server
-  (answering and serving its model; never started, and a child's model loaded only under `-load`, which prints
-  goinfer's own fit line), ken's index for the workspace, the sandbox, and the workspace's build check run in the
-  sandbox within `-cap`. A failed build check says whether the environment or the code caused it
-  (`internal/shell/envfail.go:EnvironmentFailure`). Built (`cmd/tack/doctor.go`); instruction files and their token
+  (answering and serving its model; an on-demand server counts as "not started yet" only when nothing listens;
+  never started, and a child's model loaded only under `-load`, which prints goinfer's own fit line, runs the child
+  from a directory of its own and refuses while a daemon is up), ken's index for the workspace, the sandbox, and the
+  workspace's build check run in the sandbox within `-cap`. The build check is `go build -o /dev/null ./...`, so it
+  writes nothing into the workspace. A failed build check says whether the environment caused it
+  (`internal/shell/envfail.go:EnvironmentFailure`: only a missing program or the Go toolchain's own unindented `go:`
+  line), it ran to the cap, or the code caused it. Built (`cmd/tack/doctor.go`); instruction files and their token
   sizes against the window are not reported yet. ken's `doctor` and goinfer's `serve check` are the models.
 - `tack acp`, `tack eval …` (§15), `tack eval models` (E0).
 

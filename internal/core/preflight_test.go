@@ -62,10 +62,10 @@ func TestPreflightThroughTheCore(t *testing.T) {
 			t.Errorf("%s: stop %q, requested %v; want %q, %v", c.name, stop, requested, c.stop, c.requested)
 		}
 		switch {
-		case c.outcome == "" && (len(got) != 0 || slices.Contains(ran, "go build ./...")):
+		case c.outcome == "" && (len(got) != 0 || slices.Contains(ran, "go build -o /dev/null ./...")):
 			t.Errorf("%s: preflight ran: %+v, %q", c.name, got, ran)
-		case c.outcome != "" && (len(got) != 1 || got[0].Outcome != c.outcome || got[0].Command != "go build ./..." ||
-			len(ran) == 0 || ran[0] != "go build ./..."):
+		case c.outcome != "" && (len(got) != 1 || got[0].Outcome != c.outcome || got[0].Command != "go build -o /dev/null ./..." ||
+			len(ran) == 0 || ran[0] != "go build -o /dev/null ./..."):
 			t.Errorf("%s: recorded %+v, ran %q; want one %s check run first", c.name, got, ran, c.outcome)
 		}
 	}

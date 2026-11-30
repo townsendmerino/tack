@@ -10,8 +10,8 @@ import (
 	"github.com/townsendmerino/tack/internal/tools"
 )
 
-// PreflightCap is the most time [run] preflight's build check may take before it is killed, which counts as the
-// environment's failure.
+// PreflightCap is the most time [run] preflight's build check may take before it is killed. A check killed at the cap
+// is the code's failure, not the environment's (shell.EnvironmentFailure).
 const PreflightCap = 2 * time.Minute
 
 // preflightCheck is loop.Config.Preflight for a session in root: its build check (tools.BuildCheck) run once through the
