@@ -111,7 +111,7 @@ open are the owner's:
 - whether C12's 75% summarizing, which this read places near the 80th percentile of first edits, should go ahead as
   drafted.
 
-## Gate 0b: a trigger keyed on stuck behavior (fixed 2026-11-30 15:30 PST, before any reading)
+## Gate 0b: a trigger keyed on stuck behavior (fixed 2026-11-30 15:22 PST, commit a0d76a2, before any reading)
 
 After the stop above, the owner chose to try a trigger keyed on stuck behavior (15:21), over the same 396 runs with
 the same tool. The candidates, gates and pick rule came from the owner through the coordinator. The precise readings
