@@ -15,13 +15,17 @@ import (
 func TestDoctorBuildsInTheSandbox(t *testing.T) {
 	cfg := writeConfig(t, "http://127.0.0.1:1")
 	ws, _ := filepath.EvalSymlinks(t.TempDir())
-	os.WriteFile(filepath.Join(ws, "go.mod"), []byte("module example.com/w\n\ngo 1.22\n"), 0o644)
+	if err := os.WriteFile(filepath.Join(ws, "go.mod"), []byte("module example.com/w\n\ngo 1.22\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	src := filepath.Join(ws, "w.go")
 	for _, c := range []struct{ body, want string }{
-		{"package w\n\nfunc Add(a, b int) int { return a + b }\n", "ok    build check: go build ./... passed in the sandbox"},
-		{"package w\n\nfunc Add(a, b int) int { return a + c }\n", "FAIL  build check: go build ./...: the workspace does not build (exit 1)"},
+		{"package w\n\nfunc Add(a, b int) int { return a + b }\n", "ok    build check: go build -o /dev/null ./... passed in the sandbox"},
+		{"package w\n\nfunc Add(a, b int) int { return a + c }\n", "FAIL  build check: go build -o /dev/null ./...: the workspace does not build (exit 1): ./w.go:3:37: undefined: c"},
 	} {
-		os.WriteFile(src, []byte(c.body), 0o644)
+		if err := os.WriteFile(src, []byte(c.body), 0o644); err != nil {
+			t.Fatal(err)
+		}
 		var stdout, stderr bytes.Buffer
 		dispatch([]string{"doctor", "-config", cfg, "-workspace", ws}, &stdout, &stderr)
 		if out := stdout.String(); !strings.Contains(out, c.want) || !strings.Contains(out, "ok    sandbox: a command runs in it") {

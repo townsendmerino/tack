@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/townsendmerino/tack/internal/config"
 	"github.com/townsendmerino/tack/internal/core"
@@ -51,7 +52,12 @@ func doctorCmd(args []string, stdout, stderr io.Writer) int {
 	}
 	ws := *wsFlag
 	if ws == "" {
-		ws = gitRoot()
+		ws = gitRoot() // the current directory outside a repository, never ""
+	}
+	ws, err := filepath.Abs(ws) // one absolute root for ken, the sandbox and the build check alike
+	if err != nil {
+		fmt.Fprintln(stderr, "tack doctor:", err)
+		return exitError
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
@@ -87,10 +93,10 @@ func doctorChecks(cfg *config.Config, configDir, stateDir, ws string, load bool,
 	names := slices.Sorted(maps.Keys(cfg.Servers))
 	for _, name := range names {
 		checks = append(checks, doctorCheck{"server " + name, func(ctx context.Context) (string, error) {
-			if !load { // a model load may take minutes; an interrupt still stops it
-				var cancel context.CancelFunc
-				ctx, cancel = context.WithTimeout(ctx, 30*time.Second)
-				defer cancel()
+			if load && cfg.Servers[name].Kind == config.KindChild {
+				if why := daemonUp(stateDir); why != "" { // its child may hold the model, and a second load would clash with it
+					return "", fmt.Errorf("-load starts no model beside a daemon's: %s; stop it (tack daemon stop) or drop -load", why)
+				}
 			}
 			return models.Probe(ctx, cfg, name, stateDir, load, nil)
 		}})
@@ -137,13 +143,64 @@ func runDoctor(ctx context.Context, checks []doctorCheck, w io.Writer) int {
 	return exitOK
 }
 
-// oneLine is s with its whitespace runs, newlines included, made single spaces, cut at 300 bytes.
+// oneLine is s with its whitespace runs, newlines included, made single spaces, cut to at most 300 bytes at a rune
+// boundary.
 func oneLine(s string) string {
 	s = strings.Join(strings.Fields(s), " ")
-	if len(s) > 300 {
-		s = s[:300] + "…"
+	if len(s) <= 300 {
+		return s
 	}
-	return s
+	cut := 300
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + "…"
+}
+
+// fromFirstError is a command's output from its first line that reports something: the "# package" headers go build
+// prints before a package's errors are dropped, so the line oneLine keeps is the first error, not a heading.
+func fromFirstError(out string) string {
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	for i, l := range lines {
+		if t := strings.TrimSpace(l); t != "" && !strings.HasPrefix(t, "# ") {
+			return strings.Join(lines[i:], "\n")
+		}
+	}
+	return out
+}
+
+// buildCheck is the command that checks ws builds, or "" when tack knows none for it: Go's build where there is a
+// go.mod at the root. It writes nothing into ws: -o /dev/null discards what a main package would otherwise leave there.
+func buildCheck(ws string) string {
+	if _, err := os.Stat(filepath.Join(ws, "go.mod")); err == nil {
+		return "go build -o /dev/null ./..."
+	}
+	return ""
+}
+
+// doctorBuild runs ws's build check in the sandbox within limit. A failure says whether it is the environment's
+// (shell.EnvironmentFailure), a command that ran to the cap, or the code's.
+func doctorBuild(ctx context.Context, edit func(string, sandbox.Target) (core.EditKit, error), ws string, limit time.Duration) (string, error) {
+	cmd := buildCheck(ws)
+	if cmd == "" {
+		return "", fmt.Errorf("tack knows no build check for %s: %w", ws, errNA)
+	}
+	start := time.Now()
+	res, err := sandboxRun(ctx, edit, ws, cmd, limit)
+	out := fromFirstError(res.Output)
+	switch {
+	case err != nil:
+		return "", fmt.Errorf("%s: %w", cmd, err)
+	case res.Exit == 0 && res.Stopped == "":
+		return fmt.Sprintf("%s passed in the sandbox in %s", cmd, time.Since(start).Round(100*time.Millisecond)), nil
+	}
+	if why := shell.EnvironmentFailure(res); why != "" {
+		return "", fmt.Errorf("%s: the environment: %s: %s", cmd, why, out)
+	}
+	if res.Stopped != "" {
+		return "", fmt.Errorf("%s did not finish within %s (-cap): %s", cmd, limit, out)
+	}
+	return "", fmt.Errorf("%s: the workspace does not build (exit %d): %s", cmd, res.Exit, out)
 }
 
 // doctorDaemon reports the daemon without starting one. None running is fine: a client starts it when it needs one.
@@ -193,32 +250,18 @@ func doctorKen(ctx context.Context, k *config.Ken, ws string, limit time.Duratio
 	return fmt.Sprintf("%s over %s: %d chunks in %s", k.Mode, ws, s.Chunks(), time.Since(start).Round(100*time.Millisecond)), nil
 }
 
-// buildCheck is the command that checks ws builds, or "" when tack knows none for it: Go's build where there is a
-// go.mod at the root.
-func buildCheck(ws string) string {
-	if _, err := os.Stat(filepath.Join(ws, "go.mod")); err == nil {
-		return "go build ./..."
+// daemonUp says why a daemon counts as up for -load, or "" when none is: one serving, or one holding the lock while it
+// starts or drains.
+func daemonUp(stateDir string) string {
+	if c, err := daemon.Dial(stateDir, cliClient, nil, 0); err == nil {
+		c.Close()
+		return "a daemon is running"
+	}
+	if h, held := lockHolder(stateDir); held {
+		if h.PID != 0 {
+			return holderLine(h)
+		}
+		return "a daemon holds the lock"
 	}
 	return ""
-}
-
-// doctorBuild runs ws's build check in the sandbox within limit. A failure says whether it is the environment's
-// (shell.EnvironmentFailure) or the code's.
-func doctorBuild(ctx context.Context, edit func(string, sandbox.Target) (core.EditKit, error), ws string, limit time.Duration) (string, error) {
-	cmd := buildCheck(ws)
-	if cmd == "" {
-		return "", fmt.Errorf("tack knows no build check for %s: %w", ws, errNA)
-	}
-	start := time.Now()
-	res, err := sandboxRun(ctx, edit, ws, cmd, limit)
-	switch {
-	case err != nil:
-		return "", fmt.Errorf("%s: %w", cmd, err)
-	case res.Exit == 0 && res.Stopped == "":
-		return fmt.Sprintf("%s passed in the sandbox in %s", cmd, time.Since(start).Round(100*time.Millisecond)), nil
-	}
-	if why := shell.EnvironmentFailure(res); why != "" {
-		return "", fmt.Errorf("%s: the environment: %s: %s", cmd, why, res.Output)
-	}
-	return "", fmt.Errorf("%s: the workspace does not build (exit %d): %s", cmd, res.Exit, res.Output)
 }

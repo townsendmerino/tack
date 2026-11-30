@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
+	"time"
 
 	"github.com/townsendmerino/tack/internal/config"
 )
@@ -19,15 +21,24 @@ import (
 //   - a goinfer-child's binary must pass the version check and its model file must exist. With load, the child is
 //     started and the model loaded, and the line is goinfer's own fit line and decode path; the child is stopped after.
 //
-// A load takes the machine's memory for as long as it lasts: it is the owner's choice, never the default.
+// A load takes the machine's memory for as long as it lasts: it is the owner's choice, never the default, and the caller
+// must first make sure no daemon is running, whose own child would hold the model too (`tack doctor -load` refuses then).
+// The load's child runs from a directory of its own. Each probe is bounded by ProbeTimeout.
 func Probe(ctx context.Context, cfg *config.Config, name, stateDir string, load bool, hc *http.Client) (string, error) {
 	s, ok := cfg.Servers[name]
 	if !ok {
 		return "", fmt.Errorf("no server %q", name)
 	}
+	ctx, cancel := context.WithTimeout(ctx, ProbeTimeout(s.Kind, load))
+	defer cancel()
 	switch s.Kind {
 	case config.KindChild:
-		return probeChild(ctx, s, filepath.Join(stateDir, "goinfer", name), load, hc)
+		// A load gets a directory of its own, so its pidfile, socket and stale-child sweep never touch the daemon's child.
+		dir := filepath.Join(stateDir, "goinfer", name)
+		if load {
+			dir += "-doctor"
+		}
+		return probeChild(ctx, s, dir, load, hc)
 	case config.KindRemote, config.KindOpenAI:
 		tok := ""
 		if s.TokenFile != "" {
@@ -48,10 +59,12 @@ func Probe(ctx context.Context, cfg *config.Config, name, stateDir string, load 
 			return "", fmt.Errorf("%s refused the token (token_file must match tack serve's [serve] key_file): %w", name, err)
 		}
 		switch {
-		case err != nil && len(s.Start) > 0:
+		case errors.Is(err, syscall.ECONNREFUSED) && len(s.Start) > 0: // nothing listens: not started yet, which its start command does
 			return fmt.Sprintf("on demand, not running; starts at first use (%s)", strings.Join(s.Start, " ")), nil
-		case err != nil:
-			return "", fmt.Errorf("on demand with no start command, and %s does not answer: %w", s.URL, err)
+		case errors.Is(err, syscall.ECONNREFUSED):
+			return "", fmt.Errorf("on demand with no start command, and nothing answers at %s: %w", s.URL, err)
+		case err != nil: // up but broken, the wrong URL, TLS, a timeout: not a server waiting to be started
+			return "", fmt.Errorf("on demand: %s: %w", s.URL, err)
 		case st.State == "ready":
 			return probeRemote(ctx, o.Remote)
 		case st.State == "idle" || st.State == "loading" || st.State == "busy":
@@ -65,6 +78,15 @@ func Probe(ctx context.Context, cfg *config.Config, name, stateDir string, load 
 		}
 	}
 	return "", fmt.Errorf("server %q has kind %q", name, s.Kind)
+}
+
+// ProbeTimeout bounds one server's probe: a model load (a goinfer-child under load) gets 10 minutes, every other probe,
+// a load or not, 30 seconds.
+func ProbeTimeout(kind string, load bool) time.Duration {
+	if load && kind == config.KindChild {
+		return 10 * time.Minute
+	}
+	return 30 * time.Second
 }
 
 func probeRemote(ctx context.Context, r *Remote) (string, error) {
