@@ -1,0 +1,358 @@
+// Command replayhandoff reads the explore-then-edit handoff's gate 0 (docs/design/proposal-design-review-2026-11-09.md
+// §2.4) off captured E1 runs, with no model. For each run it finds the request at which the handoff would fire (the
+// first request whose prompt reaches the explore budget while no edit has been applied) and reports two shares:
+//
+//   - of passing runs, those whose first applied edit came before the handoff would fire (gate: at least 80%);
+//   - of failing runs, those that had seen a line of the gold symbol in a tool result before the handoff would fire,
+//     or by the run's end when it never fires (gate: at least 70%).
+//
+// Gold is pilot.FixGold's symbol-widened spans, scored by pilot.ScoreContext as replaycontext scores them. An applied
+// edit is an `edit` or `write` call that finished ok; shell writes do not count, as they do not for the handoff itself.
+//
+//	go run ./tools/replayhandoff -mirrors DIR [-window 16384] [-budget 0.5] [-dump FILE] JOB/results.jsonl...
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/townsendmerino/tack/internal/eval/mine"
+	"github.com/townsendmerino/tack/internal/eval/pilot"
+	"github.com/townsendmerino/tack/internal/proto"
+	"github.com/townsendmerino/tack/tools/gate"
+)
+
+const (
+	passShareGate = 0.80
+	failShareGate = 0.70
+)
+
+// step is one conversation request: its prompt in tokens (0 when the server never reported one, as for a request
+// refused as too long) and whether a tool result it produced applied an edit.
+type step struct {
+	request int
+	prompt  int
+	edited  bool
+}
+
+// readSteps returns a run's conversation requests in order. Request 0 (a compaction's summarizer) is not a step,
+// matching pilot.ScoreContext, so steps[i] lines up with ContextMetrics.GoldSeenByReq[i].
+func readSteps(eventsPath string) ([]step, error) {
+	f, err := os.Open(eventsPath)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	var steps []step
+	prompts := map[int]int{}
+	calls := map[string]string{}
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 1<<20), 1<<26)
+	for sc.Scan() {
+		var ev proto.Event
+		if json.Unmarshal(sc.Bytes(), &ev) != nil {
+			continue
+		}
+		v, err := ev.Decode()
+		if err != nil {
+			continue
+		}
+		switch p := v.(type) {
+		case proto.RequestSent:
+			if p.Request != 0 {
+				steps = append(steps, step{request: p.Request})
+			}
+		case proto.Usage:
+			if p.Request != 0 {
+				prompts[p.Request] = p.Prompt
+			}
+		case proto.ToolCall:
+			calls[p.ID] = p.Name
+		case proto.ToolFinished:
+			name := calls[p.ID]
+			if (name == "edit" || name == "write") && p.Outcome == proto.OutcomeOK && len(steps) > 0 {
+				steps[len(steps)-1].edited = true
+			}
+		}
+	}
+	if err := sc.Err(); err != nil {
+		return nil, err
+	}
+	for i := range steps {
+		steps[i].prompt = prompts[steps[i].request]
+	}
+	return steps, nil
+}
+
+// handoff is where the handoff would fire in one run. Fire is the 1-based index of the request it would replace
+// (0: never fires); FirstEdit is the 1-based request whose results applied the run's first edit (0: none).
+type handoff struct {
+	Fire      int `json:"fire"`
+	FirstEdit int `json:"first_edit"`
+	// Unreported is set when the request it fires at had no prompt from the server.
+	Unreported bool `json:"unreported,omitempty"`
+}
+
+// place finds the handoff for a run: before request i is sent, it fires when that request's prompt is at the budget
+// and no earlier request's results applied an edit. FirstEdit is the run's own first edit, whether or not the handoff
+// would have come first. A request whose prompt the server never reported counts as at the budget (a request refused
+// for exceeding the window has none); Unreported marks those fires so the record can count them.
+func place(steps []step, budgetTokens int) handoff {
+	var h handoff
+	for i, s := range steps {
+		if s.edited {
+			h.FirstEdit = i + 1
+			break
+		}
+	}
+	for i, s := range steps {
+		if h.FirstEdit != 0 && i >= h.FirstEdit {
+			break
+		}
+		if s.prompt == 0 || s.prompt >= budgetTokens {
+			h.Fire, h.Unreported = i+1, s.prompt == 0
+			break
+		}
+	}
+	return h
+}
+
+// goldBy reports whether the run had seen gold before request fire (1-based), or by its end when fire is 0.
+func goldBy(goldSeenByReq []int, fire int) bool {
+	n := len(goldSeenByReq)
+	if fire > 0 {
+		n = fire - 1
+	}
+	return n > 0 && n <= len(goldSeenByReq) && goldSeenByReq[n-1] > 0
+}
+
+type tally struct {
+	pass, passEditedFirst      int
+	fail, failGold             int
+	failFired, failFiredGold   int
+	passFired, passNeverEdited int
+}
+
+func (t *tally) add(pass bool, h handoff, gold bool) {
+	if pass {
+		t.pass++
+		if h.Fire == 0 && h.FirstEdit > 0 {
+			t.passEditedFirst++
+		}
+		if h.Fire > 0 {
+			t.passFired++
+		}
+		if h.FirstEdit == 0 {
+			t.passNeverEdited++
+		}
+		return
+	}
+	t.fail++
+	if gold {
+		t.failGold++
+	}
+	if h.Fire > 0 {
+		t.failFired++
+		if gold {
+			t.failFiredGold++
+		}
+	}
+}
+
+func share(n, d int) float64 {
+	if d == 0 {
+		return 0
+	}
+	return float64(n) / float64(d)
+}
+
+type dumpRecord struct {
+	Job    string `json:"job"`
+	Task   int    `json:"task"`
+	Arm    string `json:"arm"`
+	Rep    int    `json:"rep,omitempty"`
+	Pass   bool   `json:"pass"`
+	Reqs   int    `json:"requests"`
+	Gold   bool   `json:"gold_by_fire"`
+	Prompt int    `json:"prompt_at_fire,omitempty"`
+	// PeakToEdit is the largest prompt up to and including the request whose results applied the first edit: the
+	// least budget at which the handoff would not have fired before it. 0 when the run never edited.
+	PeakToEdit int `json:"peak_to_edit,omitempty"`
+	handoff
+}
+
+func main() {
+	os.Exit(run(os.Args[1:], os.Stdout))
+}
+
+func run(args []string, stdout io.Writer) int {
+	fs := flag.NewFlagSet("replayhandoff", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	mirrors := fs.String("mirrors", "", "directory of bare mirrors, <repo>.git")
+	window := fs.Int("window", 16384, "served window in tokens")
+	budget := fs.Float64("budget", 0.5, "explore budget as a share of the window")
+	dump := fs.String("dump", "", "write one JSON line per run here")
+	tasksFile := fs.String("tasks", "eval/e1/calibration.jsonl", "task JSONL whose test_files are left out of gold")
+	if err := fs.Parse(args); err != nil {
+		fmt.Fprintln(stdout, gate.Verdict(gate.Inconclusive, "replayhandoff: "+err.Error()))
+		return 2
+	}
+	if *mirrors == "" || fs.NArg() == 0 || *budget <= 0 || *budget >= 1 || *window <= 0 {
+		fmt.Fprintln(stdout, gate.Verdict(gate.Inconclusive, "replayhandoff: usage: -mirrors DIR [-window N] [-budget F] JOB/results.jsonl..."))
+		return 2
+	}
+	budgetTokens := int(*budget * float64(*window))
+
+	dumpW := io.Discard
+	if *dump != "" {
+		f, err := os.Create(*dump)
+		if err != nil {
+			fmt.Fprintln(stdout, gate.Verdict(gate.Inconclusive, "replayhandoff: "+err.Error()))
+			return 2
+		}
+		defer f.Close()
+		dumpW = f
+	}
+
+	testFiles, err := loadTestFiles(*tasksFile)
+	if err != nil {
+		fmt.Fprintln(stdout, gate.Verdict(gate.Inconclusive, "replayhandoff: "+err.Error()))
+		return 2
+	}
+	ctx := context.Background()
+	gold := map[string][]pilot.LineSpan{}
+	var all tally
+	perJob := map[string]*tally{}
+	var jobs []string
+	missing := 0
+
+	for _, res := range fs.Args() {
+		f, err := os.Open(res)
+		if err != nil {
+			fmt.Fprintln(stdout, gate.Verdict(gate.Inconclusive, "replayhandoff: "+err.Error()))
+			return 2
+		}
+		sc := bufio.NewScanner(f)
+		sc.Buffer(make([]byte, 1<<20), 1<<26)
+		for sc.Scan() {
+			var rec pilot.Record
+			if json.Unmarshal(sc.Bytes(), &rec) != nil || rec.Run.Void != "" {
+				continue
+			}
+			base, err := pilot.BaseTree(*mirrors, rec.Repo, rec.Base)
+			if err != nil {
+				missing++
+				fmt.Fprintf(stdout, "MISSING base tree for %s@%s: %v\n", rec.Repo, rec.Base, err)
+				continue
+			}
+			gk := rec.Repo + "@" + rec.Base + ".." + rec.Commit
+			sym, ok := gold[gk]
+			if !ok {
+				_, sym, err = pilot.FixGold(ctx, *mirrors, rec.Repo, rec.Base, rec.Commit, testFiles[rec.Repo+"@"+rec.Commit])
+				if err != nil {
+					missing++
+					fmt.Fprintf(stdout, "MISSING fix gold for %s: %v\n", gk, err)
+					continue
+				}
+				gold[gk] = sym
+			}
+			name := rec.Run.Arm
+			if rec.Rep > 0 {
+				name = fmt.Sprintf("%s-%d", rec.Run.Arm, rec.Rep)
+			}
+			events := filepath.Join(filepath.Dir(res), fmt.Sprintf("task-%02d", rec.Task), name, "events.jsonl")
+			m, err := pilot.ScoreContext(events, base, sym, false)
+			if err != nil {
+				missing++
+				fmt.Fprintf(stdout, "MISSING %s: %v\n", events, err)
+				continue
+			}
+			steps, err := readSteps(events)
+			if err != nil || len(steps) != len(m.GoldSeenByReq) {
+				missing++
+				fmt.Fprintf(stdout, "MISSING steps for %s: %d steps against %d scored (%v)\n", events, len(steps), len(m.GoldSeenByReq), err)
+				continue
+			}
+			h := place(steps, budgetTokens)
+			g := goldBy(m.GoldSeenByReq, h.Fire)
+			all.add(rec.Pass, h, g)
+			job := jobName(res)
+			if perJob[job] == nil {
+				perJob[job] = &tally{}
+				jobs = append(jobs, job)
+			}
+			perJob[job].add(rec.Pass, h, g)
+			d := dumpRecord{Job: job, Task: rec.Task, Arm: rec.Run.Arm, Rep: rec.Rep, Pass: rec.Pass, Reqs: len(steps), Gold: g, handoff: h}
+			if h.Fire > 0 {
+				d.Prompt = steps[h.Fire-1].prompt
+			}
+			for _, s := range steps[:h.FirstEdit] {
+				d.PeakToEdit = max(d.PeakToEdit, s.prompt)
+			}
+			b, _ := json.Marshal(d)
+			fmt.Fprintln(dumpW, string(b))
+		}
+		f.Close()
+	}
+
+	fmt.Fprintf(stdout, "budget %.0f%% of %d = %d tokens\n\n", *budget*100, *window, budgetTokens)
+	fmt.Fprintln(stdout, "job | pass | pass edited before budget | pass fired | fail | fail gold by budget | fail fired | fail fired with gold")
+	for _, j := range jobs {
+		printRow(stdout, j, perJob[j])
+	}
+	printRow(stdout, "ALL", &all)
+	fmt.Fprintln(stdout)
+
+	ps, fsh := share(all.passEditedFirst, all.pass), share(all.failGold, all.fail)
+	fmt.Fprintf(stdout, "passing runs edited before the budget: %d of %d = %.1f%% (gate >= %.0f%%)\n", all.passEditedFirst, all.pass, 100*ps, 100*passShareGate)
+	fmt.Fprintf(stdout, "failing runs with gold seen by the budget: %d of %d = %.1f%% (gate >= %.0f%%)\n", all.failGold, all.fail, 100*fsh, 100*failShareGate)
+
+	sum := fmt.Sprintf("replayhandoff: budget %.2f: pass share %d/%d, fail share %d/%d", *budget, all.passEditedFirst, all.pass, all.failGold, all.fail)
+	switch {
+	case missing > 0 || all.pass == 0 || all.fail == 0:
+		fmt.Fprintln(stdout, gate.Verdict(gate.Inconclusive, fmt.Sprintf("%s; %d missing", sum, missing)))
+		return 2
+	case ps >= passShareGate && fsh >= failShareGate:
+		fmt.Fprintln(stdout, gate.Verdict(gate.OK, sum))
+		return 0
+	default:
+		fmt.Fprintln(stdout, gate.Verdict(gate.Fail, sum))
+		return 1
+	}
+}
+
+func printRow(w io.Writer, job string, t *tally) {
+	fmt.Fprintf(w, "%s | %d | %d | %d | %d | %d | %d | %d\n", job, t.pass, t.passEditedFirst, t.passFired, t.fail, t.failGold, t.failFired, t.failFiredGold)
+}
+
+// jobName is a results file's directory relative to the e1 runs root, for the per-job rows.
+func jobName(res string) string {
+	dir := filepath.ToSlash(filepath.Dir(res))
+	if _, after, ok := strings.Cut(dir, "/e1/"); ok {
+		return after
+	}
+	return dir
+}
+
+// loadTestFiles maps repo@commit to the task's test files, which FixGold leaves out of gold.
+func loadTestFiles(path string) (map[string][]string, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string][]string{}
+	for line := range strings.SplitSeq(string(b), "\n") {
+		var c mine.Candidate
+		if json.Unmarshal([]byte(line), &c) == nil && c.Repo != "" && c.Commit != "" {
+			out[c.Repo+"@"+c.Commit] = c.TestFiles
+		}
+	}
+	return out, nil
+}
