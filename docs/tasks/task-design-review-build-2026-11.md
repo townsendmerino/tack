@@ -6,7 +6,7 @@
 > | # | decision | now |
 > |---|---|---|
 > | 1 | explore-then-edit handoff (§2) | **yes, now.** The P1 screen it was to wait for ran on 2026-11-29 (night); its results file is `~/tack-runs/e1/p1-screen-2026-11-25/runs/results.jsonl` on the Mac |
-> | 6 | ADR-008 (center on the 35B, state the Mac tiers) | yes, written **after** the handoff's screen reads; not in this task. ADR-008 is now the repository-visibility record, so this one takes the next free number |
+> | 6 | ADR-008 (center on the 35B, state the Mac tiers) | yes, written **after** the handoff's screen reads, on purpose: the P1 screen already gave the opencode comparison; not in this task. ADR-008 is now the repository-visibility record, so this one takes the next free number |
 > | 9 | freeze the always-ask guard (§5.4) | yes, now (Track D, item 2) |
 > | 10 | named profiles (§5.6) | yes, now |
 > | 11 | `tack fix <test>` | yes, **pulled ahead of P1's exit**; the run autopsy stays after P1's exit |
@@ -49,7 +49,8 @@ Spec: proposal §2.1 to §2.4. In order:
    turn. System prompt and tool list stay byte-identical across the handoff. Tier-0 and cassette tests.
 3. **Registration:** the screen in §2.4, written as the pre-registration file's next amendment, committed before any
    tier-1 run. It says what proposal §3 means for the read (the old 12-task set has little room; five screens in a row
-   parked or not shown). A is the bundle (or the `bundle-v1` profile once Track P's item 1 lands); B is A plus `handoff`.
+   parked or not shown). A is the bundle, named by its explicit list of settings, fixed at registration; B is A plus `handoff`. If the `bundle-v1`
+   profile lands before the night run, the launcher checks that A's resolved `[run]` is identical to that list.
 4. **Tier 1 (about 30 minutes, by day, on nobara when it is free):** tasks 1, 3 and 5, one run each. Pass: in at least 2
    of 3 the findings name the gold symbol and the edit phase edits inside it. A fail stops the track: write it up and
    report.
@@ -67,21 +68,26 @@ In this order, one pull request each:
    `bundle-v1`**, so what ships is the measured loop. `snapshots` stays its own setting (on). **Keep every measured run
    reproducible:** the eval and pilot runners pin a profile (`none` for an arm that had no bundle) so a re-run of any
    registered arm builds the same request it did; add a test that each registered arm's resolved `[run]` is unchanged by
-   this change. No switch is removed (`mask_observations`, `compact_at_cliff`, `best_of` stay). Update DESIGN §6.3's
+   this change, over every path that resolves `[run]`: the eval and pilot runners, the replay tools (`tools/replay*`),
+   cassettes and any arm config file, not only the runners. No switch is removed (`mask_observations`, `compact_at_cliff`, `best_of` stay). Update DESIGN §6.3's
    budgets paragraph and the README's "What works today" if it names settings.
 2. **A verification command that is not Go-only.** Today `verify_done` and the `done` report count only `go build`,
    `go vet` and `go test`. Add: a workspace's own verification commands, declared in tack's config (a `[verify]` table, or
    wherever tack's config already keeps per-workspace settings), always count; and a short built-in list beside Go's
    (`pytest`, `npm test` and `pnpm test`, `cargo build` and `cargo test`, `make test`), parsed through
    `perms.Engine.Analyze` as Go's are. Go's behavior and the refusal text stay byte-identical, so registered screens are
-   unchanged (test it).
+   unchanged (test it). Counting a command as a verification never changes a permission or sandbox decision, and only
+   tack's own config (the user's) may declare verification commands: a file inside the workspace may not.
 3. **Startup check: `tack doctor`, then a session-start probe.** `tack doctor` reports, one line each with a pass or
    fail: the daemon, each configured server reachable and its model's fit, ken's index for the workspace, the sandbox
    starting, and the workspace's verification command (item 2) building inside the sandbox within a short time cap. Then
    a `preflight` setting, off by default and not an eval arm setting: at session start, run the build check once in the
    sandbox; when it fails for an environment reason (sandbox denial, missing toolchain), tell the user and record it in
-   the log as an environment failure, so it is never charged to the model. (October's run lost its tests to the sandbox
-   refusing loopback. ADR-005 chose a fix, but it is held and not on main: Seatbelt cannot restrict listening to 127.0.0.1, `e1-calibration-c6-43-held-2026-10-21.md`. So a test that starts a local server still fails in the sandbox, and `preflight` must report that as an environment failure.)
+   the log as an environment failure, so it is never charged to the model. The model's request bytes are identical with `preflight` on or off; if they cannot
+   be, it is an arm setting and says so. (October's run lost its tests to the sandbox
+   refusing loopback. ADR-005 chose a fix, but it is held and not on main: Seatbelt cannot restrict listening to
+   127.0.0.1 (`e1-calibration-c6-43-held-2026-10-21.md`). So a test that starts a local server still fails in the
+   sandbox, and `preflight` must report that as an environment failure.)
 4. **`tack fix <test>` (proposal §6 feature 2; DESIGN §17.1 candidate 1).** Runs the named test in the sandbox first; if
    it already passes, says so and stops. Otherwise the first message carries the task, the failing output (assertion,
    trace; trimmed to a share of the window) and ken's top hits for the failure. The named test is the `done` check:
@@ -96,7 +102,7 @@ Tracks H and P both touch `internal/loop` and `internal/config`: merge main ofte
 1. **This task doc,** and the proposal's §8 marked: decisions 1, 6, 9, 10 and 11 decided (Francis, 2026-11-30) with
    these leans, and the "Since" line extended.
 2. **Freeze the guard:** a CLAUDE.md rule and a line in DESIGN §6.6: no further review rounds on
-   `internal/perms/destroy.go`; a new form is fixed only when a real run meets it.
+   `internal/perms/destroy.go` that only polish. A reported bypass is still fixed, whether or not a real run met it.
 3. **DESIGN §16.1 refresh** from the tree at main (dated): what is built, what is behind a setting, what is not built.
    It notes that the P1 screen ran on 2026-11-29 and cites its results file, and does not state its verdict (the record
    is not written and the read is the owner's). §0, §2.3 and §8.4 are left for ADR-008's successor.
