@@ -84,8 +84,9 @@ doc comments say what each will hold.
 
 - **Never `git add -A` or `git add .`.** Stage explicit paths.
 - **`internal/perms/destroy.go` is frozen** (owner, 2026-11-30; DESIGN §6.6). The always-ask guard is not the boundary, the
-  sandbox is, and ten review rounds each found more forms. No further review rounds on it. A new form is fixed only when
-  a real run meets it, with a test from the command that run issued.
+  sandbox is, and ten review rounds each found more forms. No further review rounds on it that only polish. A new form
+  found by looking is not hunted for; a reported bypass is still fixed, whether or not a real run met it, with a test
+  from the command that bypassed it.
 - **`main` moves under you.** More than one session merges to it, so `git fetch` and rebase onto `origin/main` before
   every push. If a file you are editing has changes you did not make, they are someone else's in-flight work: commit
   your hunks and leave theirs.
