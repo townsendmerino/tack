@@ -2198,6 +2198,15 @@ calibration pre-registration (C9) before it runs.
 | 5 | best of N, with the task's test as verifier | M (wall time) | k independent attempts (fresh context, a different seed), keeping the first that passes the task's own named test | harder tasks at about 1/3 a run: 3 independent attempts would give about 70%. A screen reports the per-attempt rate and any-of-k, and the verifier is only the named test a user would have |
 | 6 | a plan turn before edits | S | one short "write your plan" turn, then execution | exploration without a plan, ending in loops |
 
+**Candidate 1 as built is a command, not a `[run]` setting** (`cmd/tack/fix.go:fixCmd`; proposal-design-review-2026-11-09
+§6, feature 2). `tack fix [-task TEXT] "<test command>"` first runs the test in the sandbox and stops if it already
+passes. Otherwise the session starts in auto mode, and its first message carries the task, the test and the test's failing
+output (about 6 KiB at most, start and end kept). ken's hits come through `inject_context`'s path, which searches with
+that message. The named test is `done`'s check (`loop.Config.FixTest`): after a change, `done` is refused until a call
+has run that test since, and `done` then says whether it passed. After the session tack runs the test again, and that
+run is the verdict: exit 0 when it passes, 10 when it still fails. With `best_of`, the first attempt whose named test
+passes is kept. It is not an eval arm. It does not yet hand off to `[run] handoff`.
+
 Costs: S is about a day of product code with tier-0 tests; M is several days. A candidate's screen states its own
 wall time.
 

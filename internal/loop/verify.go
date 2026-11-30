@@ -61,6 +61,8 @@ type verifyState struct {
 	refusals int
 	tests    testChanges
 	declared []string
+	fix      string        // Config.FixTest
+	fixRun   *verification // the latest call that ran fix
 }
 
 var exitStatusRe = regexp.MustCompile(`\[exit status (\d+)\]\n?$`)
@@ -80,23 +82,32 @@ func (v *verifyState) observe(call int, name string, input json.RawMessage, ran 
 			return
 		}
 		v.tests.commands(eng, in.Command, ran)
+		if v.fix != "" && RunsTest(eng, v.fix, in.Command) {
+			v.fixRun = ranAs(call, in.Command, ran)
+		}
 		if !IsVerification(eng, v.declared, in.Command) {
 			return
 		}
-		exit := 0
-		if ran.IsError {
-			exit = -1
-			if m := exitStatusRe.FindStringSubmatch(ran.Text); m != nil {
-				exit, _ = strconv.Atoi(m[1])
-			}
-		}
-		lines := strings.Split(strings.TrimRight(ran.Text, "\n"), "\n")
-		if len(lines) > verifyTailLines {
-			lines = lines[len(lines)-verifyTailLines:]
-		}
-		v.last = &verification{call: call, command: in.Command, exit: exit, tail: strings.Join(lines, "\n"),
-			nothing: readableGoTest(eng, v.declared, in.Command) && ranNothing(ran.Text)}
+		v.last = ranAs(call, in.Command, ran)
+		v.last.nothing = readableGoTest(eng, v.declared, in.Command) && ranNothing(ran.Text)
 	}
+}
+
+// ranAs is the record of call, a bash call running command that returned ran: its exit status (-1 when it was stopped)
+// and the last verifyTailLines lines of its output.
+func ranAs(call int, command string, ran tools.Result) *verification {
+	exit := 0
+	if ran.IsError {
+		exit = -1
+		if m := exitStatusRe.FindStringSubmatch(ran.Text); m != nil {
+			exit, _ = strconv.Atoi(m[1])
+		}
+	}
+	lines := strings.Split(strings.TrimRight(ran.Text, "\n"), "\n")
+	if len(lines) > verifyTailLines {
+		lines = lines[len(lines)-verifyTailLines:]
+	}
+	return &verification{call: call, command: command, exit: exit, tail: strings.Join(lines, "\n")}
 }
 
 // verified reports whether a verification has run since the latest change (true when nothing has changed).
@@ -107,6 +118,9 @@ func (v *verifyState) verified() bool {
 // refusal is done's answer when the latest change is unverified: the call that made it, the latest verification before
 // it, if any, and what to do.
 func (v *verifyState) refusal() string {
+	if v.fix != "" {
+		return v.fixRefusal()
+	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s your change at call %d.", VerifyRefusal, v.change)
 	if l := v.last; l != nil {
@@ -283,4 +297,104 @@ func readableGoTest(eng *perms.Engine, declared []string, command string) bool {
 		}
 	}
 	return true
+}
+
+// The fix task's done check (Config.FixTest): after a change, done is refused until the named test has run since, at
+// most VerifyRefusals times in a turn (counted with the done-verification rule's refusals); done then says whether
+// it passed. Other verifications do not count for it.
+
+// FixRefusal begins every refusal of done for want of a run of the named test.
+const FixRefusal = "done refused: the test this task fixes has not run since"
+
+// What done answers in a fix task when it ends the turn: whether the named test's latest run since the last change
+// passed, or that none ran.
+const (
+	DoneFixPassed = "done (the named test passed after the last change)"
+	DoneFixFailed = "done (the named test failed after the last change)"
+	DoneFixNotRun = "done (the named test has not run since the last change)"
+)
+
+// refuses reports whether done is refused now: in a fix task, for want of a run of the named test since the change;
+// otherwise, with the done-verification rule on (verifyDone), for want of a verification. Neither refuses more than
+// VerifyRefusals times.
+func (v *verifyState) refuses(verifyDone bool) bool {
+	switch {
+	case v.refusals >= VerifyRefusals:
+		return false
+	case v.fix != "":
+		return !v.fixVerified()
+	}
+	return verifyDone && !v.verified()
+}
+
+// fixVerified reports whether the named test has run since the latest change (true when nothing has changed).
+func (v *verifyState) fixVerified() bool {
+	return v.change == 0 || v.fixRun != nil && v.fixRun.call > v.change
+}
+
+// fixRefusal is done's answer in a fix task when the named test has not run since the change: the call that made it,
+// the test's latest run before it, if any, and what to do.
+func (v *verifyState) fixRefusal() string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s your change at call %d.", FixRefusal, v.change)
+	if l := v.fixRun; l != nil {
+		status := fmt.Sprintf("exited %d", l.exit)
+		if l.exit < 0 {
+			status = "was stopped"
+		}
+		fmt.Fprintf(&b, " Its last run, at call %d, %s:\n%s\n", l.call, status, l.tail)
+	} else {
+		b.WriteString(" ")
+	}
+	fmt.Fprintf(&b, "Run %s, as its own command, then call done.", v.fix)
+	return b.String()
+}
+
+// fixFinish is done's answer in a fix task when it ends the turn.
+func (v *verifyState) fixFinish() string {
+	switch {
+	case v.fixRun == nil || v.fixRun.call < v.change:
+		return DoneFixNotRun
+	case v.fixRun.exit == 0:
+		return DoneFixPassed
+	}
+	return DoneFixFailed
+}
+
+// RunsTest reports whether command, as eng parses it, runs the named test test, one simple command running a program
+// with literal arguments (any other test is run by nothing), and nothing that could hide its exit status: no pipe,
+// every simple command a cd or the test, and the test once. A call runs the test when it runs the same program,
+// resolved, with the test's arguments in order, others allowed between them (go test -v -run TestX ./p runs go test
+// -run TestX ./p). It does not follow a cd: the done check it serves is a report, and tack fix runs the test itself
+// after the turn. Without an engine nothing does.
+func RunsTest(eng *perms.Engine, test, command string) bool {
+	if eng == nil || perms.HasPipe(command) {
+		return false
+	}
+	want := eng.Analyze(test)
+	if len(want) != 1 || want[0].Program == "" || slices.Contains(want[0].Literal, false) {
+		return false
+	}
+	ran := 0
+	for _, s := range eng.Analyze(command) {
+		switch {
+		case s.Builtin == "cd":
+		case s.Program == want[0].Program && hasInOrder(s, want[0].Args):
+			ran++
+		default:
+			return false
+		}
+	}
+	return ran == 1
+}
+
+// hasInOrder reports whether s's literal arguments hold args in order, not necessarily next to each other.
+func hasInOrder(s perms.Simple, args []string) bool {
+	i := 0
+	for j, a := range s.Args {
+		if i < len(args) && s.Literal[j] && a == args[i] {
+			i++
+		}
+	}
+	return i == len(args)
 }

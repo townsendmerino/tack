@@ -134,6 +134,11 @@ type Config struct {
 	// config.Verify): a bash call running one counts as a verification, and a refusal of done asks for the first. They are
 	// parsed by Perms, as the calls are, and decide nothing about whether a call may run.
 	VerifyCommands []string
+	// FixTest, when not "", makes the turn a fix task's (tack fix): the named test's command line is done's check, in
+	// place of VerifyDone's. After a change, done is refused until a bash call has run that test since (RunsTest), up to
+	// VerifyRefusals times, and done's answer says whether its latest run passed (DoneFixPassed, DoneFixFailed,
+	// DoneFixNotRun).
+	FixTest string
 	// RestateTask makes the refusal of a done with no change quote the turn's task back (DoneNoChangeRestated) instead of
 	// DoneNoChange alone. It changes only that refusal's text: still once per turn, still ended by the second done.
 	RestateTask bool
@@ -372,7 +377,8 @@ func (s *Session) Run(ctx context.Context) (string, error) {
 	s.cliffNote, s.cliffDone, s.stuckDone = false, false, 0 // Config.CompactAtCliff's per-turn arming
 	s.sumFloor = 0                                          // a new turn may summarize again (summarizeDue)
 	s.shown = shownChain{}                                  // and its widening
-	verify := verifyState{declared: s.cfg.VerifyCommands}   // the turn's changes and verifications (Config.VerifyDone)
+	// The turn's changes and verifications (Config.VerifyDone, FixTest).
+	verify := verifyState{declared: s.cfg.VerifyCommands, fix: s.cfg.FixTest}
 	// The snapshot reset on every other way out, an error's too.
 	defer func() {
 		if !ended {
@@ -539,7 +545,7 @@ func (s *Session) Run(ctx context.Context) (string, error) {
 					if s.cfg.RestateTask {
 						fin.Result = DoneNoChangeRestated(text)
 					}
-				} else if s.cfg.VerifyDone && !verify.verified() && verify.refusals < VerifyRefusals {
+				} else if verify.refuses(s.cfg.VerifyDone) {
 					// ok, like DoneNoChange, so an identical done after it runs and counts instead of being answered
 					// RepeatedCall.
 					verify.refusals++
@@ -547,7 +553,10 @@ func (s *Session) Run(ctx context.Context) (string, error) {
 				} else {
 					finished = true
 					fin = proto.ToolFinished{ID: b.ID, Outcome: proto.OutcomeOK, Result: "done"}
-					if s.cfg.VerifyDone {
+					switch {
+					case verify.fix != "":
+						fin.Result = verify.fixFinish()
+					case s.cfg.VerifyDone:
 						fin.Result = verify.finish()
 					}
 					fin.Result += verify.tests.report(verify.last, verify.change)

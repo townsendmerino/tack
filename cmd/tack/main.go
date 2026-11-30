@@ -24,6 +24,8 @@ func dispatch(args []string, stdout, stderr io.Writer) int {
 	switch args[0] {
 	case "run":
 		return runCmd(args[1:], stdout, stderr)
+	case "fix":
+		return fixCmd(args[1:], stdout, stderr)
 	case "eval":
 		return evalCmd(args[1:], stdout, stderr)
 	case "daemon":
@@ -61,6 +63,9 @@ func usage(w io.Writer) {
   tack [-mode plan|ask|edits|auto]  the terminal screen, over the daemon (a terminal only; plan mode unless
                                   -mode or [session] mode in config.toml says otherwise)
   tack run [flags] "<question>"   answer a question about a repository (read-only tools)
+  tack fix [-task TEXT] "<test command>"
+                                  make a failing test pass: an edit task (macOS) whose done check is that test; exit 0
+                                  when it passes after, 10 when it still fails
   tack eval models -manifest FILE -out DIR [-arm NAME] [-fit-only]
                                   E0, the model survey (docs/measurements/e0-preregistration-2026-10-16.md)
   tack daemon run|start|stop|status [-config FILE]

@@ -37,6 +37,27 @@ const verifyTimeout = 5 * time.Minute
 // A known limit: files a passing verification's tests write into the tree stay in it.
 func bestOf(ctx context.Context, k int, ws string, edit func(string, sandbox.Target) (core.EditKit, error),
 	attempt func(n int, out io.Writer) int, stdout, stderr io.Writer) int {
+	return bestOfWith(ctx, k, ws, goVerifier(edit), attempt, stdout, stderr)
+}
+
+// verifier is how best_of judges an attempt: the changes that count (an attempt with none fails, for the reason none),
+// and the check they must pass. An attempt that changed none is never kept as the last resort either.
+type verifier struct {
+	counted func([]change) []change
+	none    string
+	check   func(ctx context.Context, ws string, counted []change) (bool, string)
+}
+
+// goVerifier is tack run's: Go files count, and verifyChange checks them.
+func goVerifier(edit func(string, sandbox.Target) (core.EditKit, error)) verifier {
+	return verifier{counted: goChanges, none: "no Go file changed",
+		check: func(ctx context.Context, ws string, ch []change) (bool, string) {
+			return verifyChange(ctx, edit, ws, ch)
+		}}
+}
+
+// bestOfWith is bestOf with the verifier v in place of Go's.
+func bestOfWith(ctx context.Context, k int, ws string, v verifier, attempt func(n int, out io.Writer) int, stdout, stderr io.Writer) int {
 	if dirty, err := gitOut(ws, "status", "--porcelain"); err != nil || dirty != "" {
 		fmt.Fprintf(stderr, "tack run: best_of needs a clean git workspace (git status: %q, %v)\n", dirty, err)
 		return exitError
@@ -65,7 +86,7 @@ func bestOf(ctx context.Context, k int, ws string, edit func(string, sandbox.Tar
 		}
 		ch, err := changes(ws)
 		var snap snapshot
-		if err == nil && len(goChanges(ch)) > 0 {
+		if err == nil && len(v.counted(ch)) > 0 {
 			snap, err = takeSnapshot(ws, ch) // before verification, which runs the attempt's tests in the tree
 		}
 		ok, why := false, ""
@@ -76,10 +97,10 @@ func bestOf(ctx context.Context, k int, ws string, edit func(string, sandbox.Tar
 			why = "reading the change: " + err.Error()
 		case code != exitOK:
 			why = fmt.Sprintf("the attempt ended with exit %d", code)
-		case len(goChanges(ch)) == 0:
-			why = "no Go file changed"
+		case len(v.counted(ch)) == 0:
+			why = v.none
 		default:
-			ok, why = verifyChange(ctx, edit, ws, goChanges(ch))
+			ok, why = v.check(ctx, ws, v.counted(ch))
 		}
 		verdict := "fails"
 		if ok {
@@ -99,7 +120,7 @@ func bestOf(ctx context.Context, k int, ws string, edit func(string, sandbox.Tar
 			return exitError
 		}
 	}
-	// No attempt verified: keep the last one that changed a Go file.
+	// No attempt verified: keep the last one that changed a counted file.
 	k0 := last
 	if lastChanged != nil {
 		k0 = lastChanged
