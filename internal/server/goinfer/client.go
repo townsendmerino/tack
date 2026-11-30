@@ -64,10 +64,12 @@ type wireMessage struct {
 
 type wireThinking struct {
 	Type string `json:"type"`
+	Name string `json:"name,omitempty"` // the tool a "tool" choice forces
 }
 
 type wireChoice struct {
 	Type string `json:"type"`
+	Name string `json:"name,omitempty"` // the tool a "tool" choice forces
 }
 
 type wireRequest struct {
@@ -88,7 +90,7 @@ func toWire(req server.Request, stream bool) wireRequest {
 	w := wireRequest{Model: req.Model, MaxTokens: req.MaxTokens, System: req.System, Tools: req.Tools,
 		Temperature: req.Temperature, TopP: req.TopP, TopK: req.TopK, Stream: stream}
 	if req.ToolChoice != "" {
-		w.ToolChoice = &wireChoice{Type: req.ToolChoice}
+		w.ToolChoice = &wireChoice{Type: req.ToolChoice, Name: req.ToolName}
 	}
 	if req.Thinking {
 		w.Thinking = &wireThinking{Type: "enabled"}

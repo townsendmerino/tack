@@ -202,3 +202,19 @@ func (c *Conversation) Summarize(keep int, text string) error {
 	c.msgs = append([]Message{{Role: User, Content: []Block{TextBlock(text)}}}, c.msgs[keep:]...)
 	return nil
 }
+
+// Restart replaces every message with one user message, text: a handoff (loop.Config.Handoff). It is called between
+// requests in an open turn, when every tool call has its result, so the next request is text and the model answers it.
+// Like Summarize it rewrites the history, so only a compaction may call it.
+func (c *Conversation) Restart(text string) error {
+	switch {
+	case !c.inTurn:
+		return errors.New("conversation: restart outside a turn")
+	case len(c.pending) > 0:
+		return fmt.Errorf("conversation: restart with %d tool calls unanswered", len(c.pending))
+	case len(c.msgs) == 0 || c.last().Role != User:
+		return errors.New("conversation: restart must follow a user message")
+	}
+	c.msgs = []Message{{Role: User, Content: []Block{TextBlock(text)}}}
+	return nil
+}

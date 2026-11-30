@@ -80,3 +80,35 @@ func TestSummarizeKeepsFromAnAssistantMessage(t *testing.T) {
 		t.Errorf("messages %+v", m)
 	}
 }
+
+// TestRestartReplacesEveryMessage: a restart leaves one user message in an open turn, and refuses with calls unanswered,
+// after the model's message, or outside a turn.
+func TestRestartReplacesEveryMessage(t *testing.T) {
+	c := &Conversation{}
+	if c.Restart("R") == nil {
+		t.Error("restart outside a turn: no error")
+	}
+	c.BeginTurn("one", false)
+	c.AddResponse([]proto.ModelBlock{{Type: "tool_use", ID: "t1", Name: "read", Input: []byte(`{}`)}})
+	if c.Restart("R") == nil {
+		t.Error("restart with t1 unanswered: no error")
+	}
+	c.AnswerTools([]ToolResult{{ID: "t1", Result: "x"}})
+	c.AddResponse([]proto.ModelBlock{{Type: "text", Text: "a"}})
+	if c.Restart("R") == nil {
+		t.Error("restart after the model's message: no error")
+	}
+	c = &Conversation{}
+	c.BeginTurn("one", false)
+	c.AddResponse([]proto.ModelBlock{{Type: "tool_use", ID: "t1", Name: "read", Input: []byte(`{}`)}})
+	c.AnswerTools([]ToolResult{{ID: "t1", Result: "x"}})
+	if err := c.Restart("R"); err != nil {
+		t.Fatal(err)
+	}
+	if m := c.Messages(); len(m) != 1 || m[0].Role != User || len(m[0].Content) != 1 || m[0].Content[0].Text != "R" {
+		t.Errorf("messages %+v", m)
+	}
+	if err := c.AddResponse([]proto.ModelBlock{{Type: "text", Text: "b"}}); err != nil {
+		t.Errorf("the turn does not go on after a restart: %v", err)
+	}
+}

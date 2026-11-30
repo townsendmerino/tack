@@ -79,7 +79,7 @@ type wireRequest struct {
 	Model         string          `json:"model"`
 	Messages      []wireMessage   `json:"messages"`
 	Tools         []wireTool      `json:"tools,omitempty"`
-	ToolChoice    string          `json:"tool_choice,omitempty"`
+	ToolChoice    any             `json:"tool_choice,omitempty"` // a string, or an object naming one function
 	MaxTokens     int             `json:"max_tokens,omitempty"`
 	Temperature   *float64        `json:"temperature,omitempty"`
 	TopP          *float64        `json:"top_p,omitempty"`
@@ -100,6 +100,8 @@ func toWire(req server.Request) wireRequest {
 		w.ToolChoice = "required"
 	case "none":
 		w.ToolChoice = "none"
+	case "tool":
+		w.ToolChoice = map[string]any{"type": "function", "function": map[string]string{"name": req.ToolName}}
 	}
 	if req.System != "" {
 		w.Messages = append(w.Messages, wireMessage{Role: "system", Content: text(req.System)})

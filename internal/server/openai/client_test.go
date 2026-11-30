@@ -299,3 +299,17 @@ func TestATextDeltasIndexIsItsBlock(t *testing.T) {
 		}
 	}
 }
+
+// TestANamedToolChoiceIsAFunctionObject: a "tool" choice goes as the Chat Completions object naming one function.
+func TestANamedToolChoiceIsAFunctionObject(t *testing.T) {
+	f := &fake{streams: []string{textStream}}
+	c := client(t, f)
+	req := server.Request{Model: "qwen", MaxTokens: 8, Tools: []server.Tool{readTool()}, ToolChoice: "tool", ToolName: "read",
+		Messages: []server.Message{{Role: server.User, Content: []server.Block{server.TextBlock("hi")}}}}
+	if _, err := c.Stream(context.Background(), req, func(server.Delta) {}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := json.Marshal(f.bodies[0]["tool_choice"]); string(got) != `{"function":{"name":"read"},"type":"function"}` {
+		t.Errorf("tool_choice %s", got)
+	}
+}

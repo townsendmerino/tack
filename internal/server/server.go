@@ -36,8 +36,11 @@ type Request struct {
 	Temperature *float64
 	TopP        *float64
 	TopK        *int
-	// ToolChoice is "" (the server's default, auto), "any" (the model must call a tool) or "none".
+	// ToolChoice is "" (the server's default, auto), "any" (the model must call a tool), "tool" (it must call ToolName)
+	// or "none".
 	ToolChoice string
+	// ToolName is the tool a "tool" ToolChoice forces; it must be in Tools.
+	ToolName string
 }
 
 // Tool is a tool's name, description and JSON Schema for its input.

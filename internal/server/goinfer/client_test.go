@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -224,4 +225,34 @@ func recordedRequest(t *testing.T, req server.Request) cassette.Req {
 
 func sseResp(body string) cassette.Resp {
 	return cassette.Resp{Status: 200, ContentType: "text/event-stream", Body: body}
+}
+
+// TestANamedToolChoiceGoesWithItsName: a "tool" choice is sent as the Messages API's {"type":"tool","name":...}, which
+// goinfer constrains by grammar to that one tool; "any" still goes without a name.
+func TestANamedToolChoiceGoesWithItsName(t *testing.T) {
+	s := goinfertest.NewScripted("m", 16384, goinfertest.Says("a"), goinfertest.Says("b"))
+	ts := httptest.NewServer(s)
+	defer ts.Close()
+	c := goinfer.New("goinfer@test", ts.URL, "", nil)
+	msgs := []server.Message{{Role: server.User, Content: []server.Block{server.TextBlock("hi")}}}
+	tool := server.Tool{Name: "findings", Description: "d", InputSchema: json.RawMessage(`{"type":"object"}`)}
+	for _, r := range []server.Request{
+		{Model: "m", MaxTokens: 8, Tools: []server.Tool{tool}, ToolChoice: "tool", ToolName: "findings", Messages: msgs},
+		{Model: "m", MaxTokens: 8, Tools: []server.Tool{tool}, ToolChoice: "any", Messages: msgs},
+	} {
+		if _, err := c.Stream(context.Background(), r, func(server.Delta) {}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, want := range []string{`{"type":"tool","name":"findings"}`, `{"type":"any"}`} {
+		var b struct {
+			ToolChoice json.RawMessage `json:"tool_choice"`
+		}
+		if err := json.Unmarshal(s.Requests[i], &b); err != nil {
+			t.Fatal(err)
+		}
+		if string(b.ToolChoice) != want {
+			t.Errorf("request %d: tool_choice %s, want %s", i, b.ToolChoice, want)
+		}
+	}
 }
