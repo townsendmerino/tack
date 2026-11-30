@@ -219,18 +219,7 @@ func runPreflight(ctx context.Context, edit func(string, sandbox.Target) (core.E
 		fmt.Fprintf(stderr, "tack run: preflight %q failed: %s\n", command, strings.Join(strings.Fields(why), " "))
 		return exitPreflight
 	}
-	w, err := tools.NewWorkspace(ws)
-	if err != nil {
-		return fail(err.Error())
-	}
-	kit, err := edit(w.Root(), sandbox.Target{Mark: sandbox.NewMark("p"), Since: time.Now()})
-	if err != nil {
-		return fail(err.Error())
-	}
-	if kit.Close != nil {
-		defer kit.Close()
-	}
-	res, err := kit.Shell.Run(shell.WithApproval(ctx, perms.ByMode), command, time.Minute)
+	res, err := sandboxRun(ctx, edit, ws, command, time.Minute)
 	switch {
 	case err != nil:
 		return fail(err.Error())
@@ -241,6 +230,23 @@ func runPreflight(ctx context.Context, edit func(string, sandbox.Target) (core.E
 	}
 	fmt.Fprintf(stderr, "tack run: preflight %q: ok: %s\n", command, strings.TrimSpace(res.Output))
 	return exitOK
+}
+
+// sandboxRun runs command in workspace ws through an edit kit's sandboxed shell, made as a session's is, and kills it at
+// limit. An error is the kit's or the shell's: the command's own failure is in the result.
+func sandboxRun(ctx context.Context, edit func(string, sandbox.Target) (core.EditKit, error), ws, command string, limit time.Duration) (shell.Result, error) {
+	w, err := tools.NewWorkspace(ws)
+	if err != nil {
+		return shell.Result{}, err
+	}
+	kit, err := edit(w.Root(), sandbox.Target{Mark: sandbox.NewMark("p"), Since: time.Now()})
+	if err != nil {
+		return shell.Result{}, err
+	}
+	if kit.Close != nil {
+		defer kit.Close()
+	}
+	return kit.Shell.Run(shell.WithApproval(ctx, perms.ByMode), command, limit)
 }
 
 // drive runs one turn through the protocol, against the Core over an in-memory pipe (--no-daemon, DESIGN §9.1).

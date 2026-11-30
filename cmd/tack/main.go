@@ -36,6 +36,8 @@ func dispatch(args []string, stdout, stderr io.Writer) int {
 		return resumeCmd(args[1:], stdout, stderr)
 	case "usage":
 		return usageCmd(args[1:], stdout, stderr)
+	case "doctor":
+		return doctorCmd(args[1:], stdout, stderr)
 	case "rewind":
 		return rewindCmd(args[1:], stdout, stderr)
 	case "trust":
@@ -74,6 +76,8 @@ func usage(w io.Writer) {
   tack rewind [-yes [-no-undo]] <session> [seq]
                                   list a session's checkpoints, or put the files back as they were at one
   tack trust [-yes DIGEST] [path] show a repository's .tack/config.toml and its digest; -yes DIGEST trusts that file
+  tack doctor [-workspace DIR] [-load] [-cap 2m] [-config FILE]
+                                  check tack can work here: config, halt, daemon, servers, ken, sandbox, build
   tack version
 `)
 }

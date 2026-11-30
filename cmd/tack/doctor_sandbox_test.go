@@ -1,0 +1,31 @@
+//go:build darwin && sandboxtest
+
+package main
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// TestDoctorBuildsInTheSandbox: tack doctor's build check runs go build in the real Seatbelt profile: a module that builds
+// passes, and one with a compile error fails as the code's, not the environment's.
+func TestDoctorBuildsInTheSandbox(t *testing.T) {
+	cfg := writeConfig(t, "http://127.0.0.1:1")
+	ws, _ := filepath.EvalSymlinks(t.TempDir())
+	os.WriteFile(filepath.Join(ws, "go.mod"), []byte("module example.com/w\n\ngo 1.22\n"), 0o644)
+	src := filepath.Join(ws, "w.go")
+	for _, c := range []struct{ body, want string }{
+		{"package w\n\nfunc Add(a, b int) int { return a + b }\n", "ok    build check: go build ./... passed in the sandbox"},
+		{"package w\n\nfunc Add(a, b int) int { return a + c }\n", "FAIL  build check: go build ./...: the workspace does not build (exit 1)"},
+	} {
+		os.WriteFile(src, []byte(c.body), 0o644)
+		var stdout, stderr bytes.Buffer
+		dispatch([]string{"doctor", "-config", cfg, "-workspace", ws}, &stdout, &stderr)
+		if out := stdout.String(); !strings.Contains(out, c.want) || !strings.Contains(out, "ok    sandbox: a command runs in it") {
+			t.Errorf("want %q and the sandbox ok in\n%s\nstderr: %s", c.want, out, stderr.String())
+		}
+	}
+}
