@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -107,8 +108,8 @@ func TestReadSteps(t *testing.T) {
 		shell bool
 		want  []step
 	}{
-		{true, []step{{request: 1, prompt: 1500, calls: 2}, {request: 2, prompt: 6000, edited: true, calls: 1}, {request: 3, prompt: 7000, edited: true, calls: 1}, {request: 4}}},
-		{false, []step{{request: 1, prompt: 1500, calls: 2}, {request: 2, prompt: 6000, calls: 1}, {request: 3, prompt: 7000, edited: true, calls: 1}, {request: 4}}},
+		{true, []step{{request: 1, prompt: 1500, calls: 2, shells: 1}, {request: 2, prompt: 6000, edited: true, calls: 1, shells: 1, shellWrites: 1}, {request: 3, prompt: 7000, edited: true, calls: 1}, {request: 4}}},
+		{false, []step{{request: 1, prompt: 1500, calls: 2, shells: 1}, {request: 2, prompt: 6000, calls: 1, shells: 1, shellWrites: 1}, {request: 3, prompt: 7000, edited: true, calls: 1}, {request: 4}}},
 	} {
 		got, err := readSteps(path, c.shell)
 		if err != nil {
@@ -227,5 +228,50 @@ func writeEvents(t *testing.T, path string, evs []any) {
 	}
 	if err := os.WriteFile(path, []byte(b.String()), 0o644); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestGoldSeenByReqIsCumulative pins, on ScoreContext's own output, that GoldSeenByReq counts every earlier request's
+// results: a run whose handoff never fires and whose last request reads no gold still saw gold by its end.
+func TestGoldSeenByReqIsCumulative(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.jsonl")
+	read := func(off, lim int) json.RawMessage {
+		b, _ := json.Marshal(map[string]any{"path": "a.go", "offset": off, "limit": lim})
+		return b
+	}
+	writeEvents(t, path, []any{
+		proto.RequestSent{Request: 1},
+		proto.Usage{Request: 1, Prompt: 1000},
+		proto.ToolCall{ID: "r1", Name: "read", Input: read(5, 2)},
+		proto.ToolFinished{ID: "r1", Outcome: proto.OutcomeOK, Result: "5\tfunc F() {\n6\t}"},
+		proto.RequestSent{Request: 2},
+		proto.Usage{Request: 2, Prompt: 2000},
+		proto.ToolCall{ID: "r2", Name: "read", Input: read(1, 2)},
+		proto.ToolFinished{ID: "r2", Outcome: proto.OutcomeOK, Result: "1\tpackage a\n2\t"},
+	})
+	base := map[string]string{"a.go": "package a\n\n// x\n\nfunc F() {\n}\n\n// y\n"}
+	m, err := pilot.ScoreContext(path, base, []pilot.LineSpan{{File: "a.go", Start: 5, End: 6}}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(m.GoldSeenByReq, []int{2, 2}) {
+		t.Fatalf("GoldSeenByReq = %v, want [2 2]: cumulative, not per request", m.GoldSeenByReq)
+	}
+	steps, err := readSteps(path, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := place(steps, 8000)
+	if h.Fire != 0 || !goldBy(m.GoldSeenByReq, h.Fire) {
+		t.Errorf("fire %d, goldBy %v: a run that never fires and saw gold early has gold by its end", h.Fire, goldBy(m.GoldSeenByReq, h.Fire))
+	}
+}
+
+func TestPercentiles(t *testing.T) {
+	if got := percentiles([]int{50, 10, 40, 20, 30}); got != "n=5 p25=10 p50=20 p75=30 p80=40 p90=40 max=50" {
+		t.Errorf("percentiles = %q", got)
+	}
+	if percentiles(nil) != "none" {
+		t.Error("percentiles(nil)")
 	}
 }
