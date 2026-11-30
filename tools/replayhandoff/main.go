@@ -7,9 +7,11 @@
 //     or by the run's end when it never fires (gate: at least 70%).
 //
 // Gold is pilot.FixGold's symbol-widened spans, scored by pilot.ScoreContext as replaycontext scores them. An applied
-// edit is an `edit` or `write` call that finished ok; shell writes do not count, as they do not for the handoff itself.
+// edit is an `edit` or `write` call that finished ok, or, under -shell-edits (the default), a finished `bash` call whose
+// command writes a file in the workspace (shellWrites). -shell-edits=false reproduces the first reading, which counted
+// only `edit` and `write`.
 //
-//	go run ./tools/replayhandoff -mirrors DIR [-window 16384] [-budget 0.5] [-dump FILE] JOB/results.jsonl...
+//	go run ./tools/replayhandoff -mirrors DIR [-window 16384] [-budget 0.5] [-shell-edits=true] [-dump FILE] JOB/results.jsonl...
 package main
 
 import (
@@ -42,9 +44,10 @@ type step struct {
 	edited  bool
 }
 
-// readSteps returns a run's conversation requests in order. Request 0 (a compaction's summarizer) is not a step,
+// readSteps returns a run's conversation requests in order. With shellEdits, a finished bash call whose command writes a
+// file marks its request edited, as an ok edit or write does. Request 0 (a compaction's summarizer) is not a step,
 // matching pilot.ScoreContext, so steps[i] lines up with ContextMetrics.GoldSeenByReq[i].
-func readSteps(eventsPath string) ([]step, error) {
+func readSteps(eventsPath string, shellEdits bool) ([]step, error) {
 	f, err := os.Open(eventsPath)
 	if err != nil {
 		return nil, err
@@ -52,7 +55,7 @@ func readSteps(eventsPath string) ([]step, error) {
 	defer f.Close()
 	var steps []step
 	prompts := map[int]int{}
-	calls := map[string]string{}
+	calls := map[string]proto.ToolCall{}
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 1<<20), 1<<26)
 	for sc.Scan() {
@@ -74,10 +77,9 @@ func readSteps(eventsPath string) ([]step, error) {
 				prompts[p.Request] = p.Prompt
 			}
 		case proto.ToolCall:
-			calls[p.ID] = p.Name
+			calls[p.ID] = p
 		case proto.ToolFinished:
-			name := calls[p.ID]
-			if (name == "edit" || name == "write") && p.Outcome == proto.OutcomeOK && len(steps) > 0 {
+			if len(steps) > 0 && applied(calls[p.ID], p.Outcome, shellEdits) {
 				steps[len(steps)-1].edited = true
 			}
 		}
@@ -200,6 +202,7 @@ func run(args []string, stdout io.Writer) int {
 	budget := fs.Float64("budget", 0.5, "explore budget as a share of the window")
 	dump := fs.String("dump", "", "write one JSON line per run here")
 	tasksFile := fs.String("tasks", "eval/e1/calibration.jsonl", "task JSONL whose test_files are left out of gold")
+	shellEdits := fs.Bool("shell-edits", true, "count a bash call that writes a file as an applied edit")
 	if err := fs.Parse(args); err != nil {
 		fmt.Fprintln(stdout, gate.Verdict(gate.Inconclusive, "replayhandoff: "+err.Error()))
 		return 2
@@ -231,7 +234,7 @@ func run(args []string, stdout io.Writer) int {
 	var all tally
 	perJob := map[string]*tally{}
 	var jobs []string
-	missing := 0
+	missing, unknownTasks := 0, 0
 
 	for _, res := range fs.Args() {
 		f, err := os.Open(res)
@@ -255,7 +258,12 @@ func run(args []string, stdout io.Writer) int {
 			gk := rec.Repo + "@" + rec.Base + ".." + rec.Commit
 			sym, ok := gold[gk]
 			if !ok {
-				_, sym, err = pilot.FixGold(ctx, *mirrors, rec.Repo, rec.Base, rec.Commit, testFiles[rec.Repo+"@"+rec.Commit])
+				tfs, known := testFiles[rec.Repo+"@"+rec.Commit]
+				if !known {
+					unknownTasks++
+					fmt.Fprintf(stdout, "WARNING: %s@%s is not in %s; its test files are not left out of gold\n", rec.Repo, rec.Commit, *tasksFile)
+				}
+				_, sym, err = pilot.FixGold(ctx, *mirrors, rec.Repo, rec.Base, rec.Commit, tfs)
 				if err != nil {
 					missing++
 					fmt.Fprintf(stdout, "MISSING fix gold for %s: %v\n", gk, err)
@@ -274,7 +282,7 @@ func run(args []string, stdout io.Writer) int {
 				fmt.Fprintf(stdout, "MISSING %s: %v\n", events, err)
 				continue
 			}
-			steps, err := readSteps(events)
+			steps, err := readSteps(events, *shellEdits)
 			if err != nil || len(steps) != len(m.GoldSeenByReq) {
 				missing++
 				fmt.Fprintf(stdout, "MISSING steps for %s: %d steps against %d scored (%v)\n", events, len(steps), len(m.GoldSeenByReq), err)
@@ -302,7 +310,7 @@ func run(args []string, stdout io.Writer) int {
 		f.Close()
 	}
 
-	fmt.Fprintf(stdout, "budget %.0f%% of %d = %d tokens\n\n", *budget*100, *window, budgetTokens)
+	fmt.Fprintf(stdout, "budget %.0f%% of %d = %d tokens; shell edits counted: %v\n\n", *budget*100, *window, budgetTokens, *shellEdits)
 	fmt.Fprintln(stdout, "job | pass | pass edited before budget | pass fired | fail | fail gold by budget | fail fired | fail fired with gold")
 	for _, j := range jobs {
 		printRow(stdout, j, perJob[j])
@@ -313,6 +321,11 @@ func run(args []string, stdout io.Writer) int {
 	ps, fsh := share(all.passEditedFirst, all.pass), share(all.failGold, all.fail)
 	fmt.Fprintf(stdout, "passing runs edited before the budget: %d of %d = %.1f%% (gate >= %.0f%%)\n", all.passEditedFirst, all.pass, 100*ps, 100*passShareGate)
 	fmt.Fprintf(stdout, "failing runs with gold seen by the budget: %d of %d = %.1f%% (gate >= %.0f%%)\n", all.failGold, all.fail, 100*fsh, 100*failShareGate)
+	fmt.Fprintf(stdout, "failing runs where the handoff fires, with gold seen before it: %d of %d = %.1f%%\n", all.failFiredGold, all.failFired, 100*share(all.failFiredGold, all.failFired))
+	fmt.Fprintf(stdout, "passing runs with no applied edit: %d\n", all.passNeverEdited)
+	if unknownTasks > 0 {
+		fmt.Fprintf(stdout, "WARNING: %d task(s) missing from %s\n", unknownTasks, *tasksFile)
+	}
 
 	sum := fmt.Sprintf("replayhandoff: budget %.2f: pass share %d/%d, fail share %d/%d", *budget, all.passEditedFirst, all.pass, all.failGold, all.fail)
 	switch {
@@ -355,4 +368,23 @@ func loadTestFiles(path string) (map[string][]string, error) {
 		}
 	}
 	return out, nil
+}
+
+// applied reports whether a finished tool call changed a file. A bash call that ended in error still counts when its
+// command writes, since a command can write before it fails.
+func applied(c proto.ToolCall, outcome string, shellEdits bool) bool {
+	switch c.Name {
+	case "edit", "write":
+		return outcome == proto.OutcomeOK
+	case "bash":
+		if !shellEdits || (outcome != proto.OutcomeOK && outcome != proto.OutcomeError) {
+			return false
+		}
+		var in struct {
+			Command string `json:"command"`
+		}
+		_ = json.Unmarshal(c.Input, &in)
+		return shellWrites(in.Command)
+	}
+	return false
 }

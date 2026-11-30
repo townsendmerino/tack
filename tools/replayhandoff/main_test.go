@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/townsendmerino/tack/internal/eval/pilot"
 	"github.com/townsendmerino/tack/internal/proto"
 )
 
@@ -74,32 +75,130 @@ func TestTallyShares(t *testing.T) {
 }
 
 // TestReadSteps checks that steps line up with ScoreContext's (request 0 skipped), that prompts come from usage, and
-// that only an ok edit or write marks its request edited.
+// which finished calls mark their request edited: an ok edit or write always; a bash call that writes a file only under
+// shellEdits, whether it ended ok or in error; never a failed edit or a bash call that only reads.
 func TestReadSteps(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "events.jsonl")
 	in := json.RawMessage(`{}`)
+	cmd := func(c string) json.RawMessage {
+		b, _ := json.Marshal(map[string]string{"command": c})
+		return b
+	}
 	writeEvents(t, path, []any{
 		proto.RequestSent{Request: 1},
 		proto.Usage{Request: 1, Prompt: 1500},
 		proto.ToolCall{ID: "a", Name: "edit", Input: in},
 		proto.ToolFinished{ID: "a", Outcome: proto.OutcomeError},
-		proto.ToolCall{ID: "b", Name: "bash", Input: in},
+		proto.ToolCall{ID: "b", Name: "bash", Input: cmd("grep -n foo a.go > /dev/null")},
 		proto.ToolFinished{ID: "b", Outcome: proto.OutcomeOK},
 		proto.RequestSent{Request: 0},
 		proto.Usage{Request: 0, Prompt: 99},
 		proto.RequestSent{Request: 2},
 		proto.Usage{Request: 2, Prompt: 6000},
-		proto.ToolCall{ID: "c", Name: "write", Input: in},
-		proto.ToolFinished{ID: "c", Outcome: proto.OutcomeOK},
+		proto.ToolCall{ID: "c", Name: "bash", Input: cmd("sed -i 's/a/b/' a.go && go test ./...")},
+		proto.ToolFinished{ID: "c", Outcome: proto.OutcomeError},
 		proto.RequestSent{Request: 3},
+		proto.Usage{Request: 3, Prompt: 7000},
+		proto.ToolCall{ID: "d", Name: "write", Input: in},
+		proto.ToolFinished{ID: "d", Outcome: proto.OutcomeOK},
+		proto.RequestSent{Request: 4},
 	})
-	got, err := readSteps(path)
+	for _, c := range []struct {
+		shell bool
+		want  []step
+	}{
+		{true, []step{{request: 1, prompt: 1500}, {request: 2, prompt: 6000, edited: true}, {request: 3, prompt: 7000, edited: true}, {request: 4}}},
+		{false, []step{{request: 1, prompt: 1500}, {request: 2, prompt: 6000}, {request: 3, prompt: 7000, edited: true}, {request: 4}}},
+	} {
+		got, err := readSteps(path, c.shell)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(got, c.want) {
+			t.Errorf("readSteps(shellEdits=%v) = %+v, want %+v", c.shell, got, c.want)
+		}
+	}
+}
+
+func TestShellWrites(t *testing.T) {
+	cases := map[string]bool{
+		"cat a.go":                              false,
+		"grep -rn foo . > /dev/null 2>&1":       false,
+		"go test ./... > /tmp/out.txt":          false,
+		"go test ./... 2>&1 | tee /tmp/log":     false,
+		"sed -n '1,20p' a.go":                   false,
+		"perl -Mstrict -ne 'print' a.go":        false,
+		"go build ./... >&2":                    false,
+		"git diff":                              false,
+		"go test ./...":                         false,
+		"echo x > a.go":                         true,
+		"printf '%s' x >> notes.txt":            true,
+		"cat > a.go <<'EOF'\npackage a\nEOF":    true,
+		"sed -i 's/a/b/' a.go":                  true,
+		"sed -Ei.bak 's/a/b/' a.go":             true,
+		"perl -pi -e 's/a/b/' a.go":             true,
+		"echo x | tee a.go":                     true,
+		"patch -p1 < fix.diff":                  true,
+		"git apply fix.diff":                    true,
+		"git -C . checkout -- a.go":             true,
+		"cp a.go b.go":                          true,
+		"gofmt -w a.go":                         true,
+		"go mod tidy":                           true,
+		"dd if=/dev/zero of=a.bin count=1":      true,
+		"echo x > \"$F\"":                       true, // a target the replay cannot read counts
+		"cd sub && go vet ./... && echo ok > r": true,
+	}
+	for cmd, want := range cases {
+		if got := shellWrites(cmd); got != want {
+			t.Errorf("shellWrites(%q) = %v, want %v", cmd, got, want)
+		}
+	}
+}
+
+// TestGoldByIndexMatchesScoreContext pins goldBy's meaning on the same event file both readers scan: a handoff that
+// fires before request k sees only the results of requests 1 to k-1, and a summarizer's request 0 shifts neither.
+func TestGoldByIndexMatchesScoreContext(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.jsonl")
+	read := func(off, lim int) json.RawMessage {
+		b, _ := json.Marshal(map[string]any{"path": "a.go", "offset": off, "limit": lim})
+		return b
+	}
+	writeEvents(t, path, []any{
+		proto.RequestSent{Request: 1},
+		proto.Usage{Request: 1, Prompt: 1000},
+		proto.ToolCall{ID: "r1", Name: "read", Input: read(1, 2)},
+		proto.ToolFinished{ID: "r1", Outcome: proto.OutcomeOK, Result: "1\tpackage a\n2\t"},
+		proto.RequestSent{Request: 0},
+		proto.Usage{Request: 0, Prompt: 50},
+		proto.RequestSent{Request: 2},
+		proto.Usage{Request: 2, Prompt: 3000},
+		proto.ToolCall{ID: "r2", Name: "read", Input: read(5, 2)},
+		proto.ToolFinished{ID: "r2", Outcome: proto.OutcomeOK, Result: "5\tfunc F() {\n6\t}"},
+		proto.RequestSent{Request: 3},
+		proto.Usage{Request: 3, Prompt: 9000},
+	})
+	base := map[string]string{"a.go": "package a\n\n// x\n\nfunc F() {\n}\n\n// y\n"}
+	gold := []pilot.LineSpan{{File: "a.go", Start: 5, End: 6}}
+	m, err := pilot.ScoreContext(path, base, gold, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []step{{request: 1, prompt: 1500}, {request: 2, prompt: 6000, edited: true}, {request: 3}}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("readSteps = %+v, want %+v", got, want)
+	steps, err := readSteps(path, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(steps) != len(m.GoldSeenByReq) {
+		t.Fatalf("readSteps found %d steps, ScoreContext %d", len(steps), len(m.GoldSeenByReq))
+	}
+	h := place(steps, 8000)
+	if h.Fire != 3 {
+		t.Fatalf("place fired at %d, want 3", h.Fire)
+	}
+	if !goldBy(m.GoldSeenByReq, h.Fire) {
+		t.Errorf("goldBy(%v, 3) = false: request 2's read of gold should count before a fire at request 3", m.GoldSeenByReq)
+	}
+	if goldBy(m.GoldSeenByReq, 2) {
+		t.Errorf("goldBy(%v, 2) = true: a fire before request 2 must not see request 2's read", m.GoldSeenByReq)
 	}
 }
 

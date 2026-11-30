@@ -2,9 +2,11 @@
 
 <!-- citations-at: 24b2074 -->
 
-**Verdict: the gate missed twice, and the candidate stops before any build.** At the proposed 50% budget, 61.3% of
-passing runs had applied their first edit before the handoff would fire; the gate is 80%. At the one allowed move, 60%,
-the share is 75.5%. The failing-run side passed at both budgets (82.6% and 83.4% against 70%).
+**Verdict: the gate missed twice, and under §2.4's rule the candidate stops before any build.** At the proposed 50%
+budget, 61.3% of passing runs had applied their first edit before the handoff would fire; the gate is 80%. At the one
+allowed move, 60%, the share is 75.5%. The failing-run side passed at both budgets (82.6% and 83.4% against 70%). The
+instrument was corrected after the first read (below). Both readings are recorded and give the same figures. Because
+the instrument changed, the verdict goes to the owner through the coordinator.
 
 The gate is from `docs/design/proposal-design-review-2026-11-09.md` §2.4, as the owner adopted it on 2026-11-30: no
 model, a replay over the existing runs, one move of the budget (to 40% or 60%) on a miss, and a second miss stops the
@@ -17,25 +19,51 @@ its stopping rule were fixed in §2.4 before this read.
   is 396 runs (155 pass, 241 fail) under `~/tack-runs/e1/`: `c8-qwen36-2026-10-30/runs` and `runs16b`,
   `c9-screens-2026-10-31/s152` and `s153`, `c10-lean-2026-11-01/s161` and `s161b`, and `c10-cliff-2026-11-02/s162`. All
   arms are included: each is the bundle, with or without one screened lever. Every serve log shows `-ctx 16384`.
-- **The tool:** `go run ./tools/replayhandoff -mirrors ~/tack-runs/e1/mirrors -budget B <results.jsonl...>`. The
-  output and per-run dumps are in `~/tack-runs/e1/handoff-gate0-2026-11-30/` (`replayhandoff-0.5.txt`,
-  `replayhandoff-0.6.txt`, `runs-0.5.jsonl`, `runs-0.6.jsonl`). It scored all 396 runs with none missing.
+- **The tool:** `go run ./tools/replayhandoff -mirrors ~/tack-runs/e1/mirrors -budget B [-shell-edits=false]
+  <results.jsonl...>`. The output and per-run dumps are in `~/tack-runs/e1/handoff-gate0-2026-11-30/`. The first
+  reading is `replayhandoff-0.5.txt`, `replayhandoff-0.6.txt`, `runs-0.5.jsonl` and `runs-0.6.jsonl`. Its reproduction
+  under `-shell-edits=false` is `replayhandoff-orig-*.txt`. The corrected reading is `replayhandoff-shell-*.txt` and
+  `runs-shell-*.jsonl`. Every reading scored all 396 runs, with none missing and no task missing from
+  `eval/e1/calibration.jsonl`.
 - **Definitions** (`tools/replayhandoff/main.go`):
   - **Fires:** before request *i* is sent, when that request's prompt (the server's `usage.prompt`) is at the budget
     and no earlier request's results applied an edit. No fire came from a request with no reported prompt.
-  - **Applied edit:** an `edit` or `write` call that finished ok, which is also what the handoff counts. None of the
-    passing runs that the handoff would interrupt edited through the shell (`sed -i`, redirection, `tee`, `patch`).
+  - **Applied edit:** see the two readings below.
   - **Gold seen:** any line of `pilot.FixGold`'s symbol-widened gold in a tool result, as `replaycontext` scores it,
     counted before the fire or by the run's end when the handoff never fires.
 
+## Two readings: the edit rule was corrected after the first
+
+- **First reading** (about 14:35 PST): an applied edit was an `edit` or `write` call that finished ok. A passing run
+  that changed a file only through the shell would have had no first edit and counted against the passing share. The
+  coordinator's review of #228 raised this.
+- **The corrected rule, fixed at 14:57 PST on 2026-11-30, before any re-read:** an applied file change by any tool
+  counts as an edit. These runs predate checkpoints (DESIGN §6.8) and hold no per-call snapshot of the tree, so the
+  shell record is the source. A `bash` call that finished ok or in error counts when its command, parsed with
+  `mvdan.cc/sh`, writes a file in the workspace. That means:
+  - a write redirect to any path outside `/dev` and `/tmp`, including a heredoc into a file;
+  - `sed -i` or `perl -i`;
+  - `tee` to a file;
+  - `patch`, `cp`, `mv`, `rm`, `touch`, `truncate`, `ln`, `install`, or `dd of=`;
+  - `git apply`, `am`, `checkout`, `restore`, `reset`, `stash`, `mv` or `rm`;
+  - `gofmt -w` or `goimports -w`;
+  - `go fix`, `go generate`, or `go mod tidy`, `edit` or `vendor`.
+
+  A command that does not parse, or a target the replay cannot read, counts as a write. The code is
+  `tools/replayhandoff/shell.go:shellWrites`.
+- **Result: the two readings are identical, run by run.** Of the 1,304 shell commands in these runs, 6 write a file
+  (all `sed -i` on `docs/flags.md`). All 6 are in one passing run (task 1, `s152` A-2), after that run's first `edit`
+  at request 4. No run's first edit or fire point moved. No passing run lacks an applied edit under either rule.
+
 ## The read
 
-| budget | tokens | passing runs edited before the budget (gate ≥ 80%) | failing runs that saw gold by then (gate ≥ 70%) |
-|---|---|---|---|
-| 50% | 8,192 | 95 of 155 = **61.3%** (miss) | 199 of 241 = 82.6% |
-| 60% | 9,830 | 117 of 155 = **75.5%** (miss) | 201 of 241 = 83.4% |
+| budget | tokens | passing runs edited before the budget (gate ≥ 80%) | failing runs that saw gold by then (gate ≥ 70%) | failing runs where it fires, gold seen before the fire |
+|---|---|---|---|---|
+| 50% | 8,192 | 95 of 155 = **61.3%** (miss) | 199 of 241 = 82.6% | 198 of 240 = 82.5% |
+| 60% | 9,830 | 117 of 155 = **75.5%** (miss) | 201 of 241 = 83.4% | 199 of 239 = 83.3% |
 
-40% was not read. Lowering the budget can only fire earlier, so it cannot raise the passing-run share.
+Both readings give every figure in this table. 40% was not read. Lowering the budget can only fire earlier, so it
+cannot raise the passing-run share.
 
 **By task, at 60%:**
 
@@ -64,9 +92,9 @@ its stopping rule were fixed in §2.4 before this read.
   6,367 tokens. Its 75th percentile is 9,774, its 80th 12,189 and its 90th 14,122. A budget that leaves 80% of passes
   alone would sit near 74% of the window, where C12's summarizing already fires (75%). The early, enforced handoff
   of §2.1 does not exist at any budget this gate allows.
-- **The other half holds.** At either budget, about 83% of failing runs had seen gold before the handoff would fire
-  (task 7 is the exception: 1 of 33). So the findings could name the code. The problem is when the handoff fires,
-  not what it would say.
+- **The other half holds.** Of the failing runs where the handoff would fire, 198 of 240 (82.5%) at 50% and 199 of 239
+  (83.3%) at 60% had seen gold before it fired. Task 7 is the exception, with 1 of 33. So the findings could name the
+  code. The problem is when the handoff fires, not what it would say.
 - **What the replay cannot say.** An interrupted run is not a lost pass. A run handed off with the right findings
   might still pass, maybe sooner. The gate was set to keep the screen from paying that risk on the runs that already
   pass. It does not measure the risk.
