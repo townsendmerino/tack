@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/townsendmerino/tack/internal/perms"
@@ -92,8 +94,8 @@ func TestIsVerificationBuiltins(t *testing.T) {
 // their arguments; another program, or the same one with other arguments, does not.
 func TestIsVerificationDeclared(t *testing.T) {
 	root := t.TempDir()
-	os.MkdirAll(filepath.Join(root, "scripts"), 0o755)
-	os.WriteFile(filepath.Join(root, "scripts", "check.sh"), []byte("#!/bin/sh\n"), 0o755)
+	mustDo(t, os.MkdirAll(filepath.Join(root, "scripts"), 0o755))
+	mustDo(t, os.WriteFile(filepath.Join(root, "scripts", "check.sh"), []byte("#!/bin/sh\n"), 0o755))
 	bin := fakeTools(t, "just", "tox")
 	eng := &perms.Engine{Root: root, Sandboxed: true, Path: bin + string(os.PathListSeparator) + os.Getenv("PATH")}
 	declared := []string{"./scripts/check.sh", "just verify", "cd web && tox -e py312"}
@@ -132,9 +134,13 @@ func TestVerifyRefusalText(t *testing.T) {
 	if got, want := v.refusal(), "done refused: no build or test has run since your change at call 2. The last one, `go build ./...` at call 1, exited 0:\nok\nRun go build ./..., or go test on the package you changed, then call done."; got != want {
 		t.Errorf("Go refusal changed:\n got %q\nwant %q", got, want)
 	}
-	d := verifyState{change: 2, declared: []string{"make check", "just verify"}}
+	d := verifyState{change: 2, counted: verifiers{first: "make check"}}
 	if got, want := d.refusal(), "done refused: no build or test has run since your change at call 2. Run make check, this workspace's verification command, then call done."; got != want {
 		t.Errorf("declared refusal:\n got %q\nwant %q", got, want)
+	}
+	u := verifyState{change: 2, counted: verifiers{first: "just verify", unusable: []string{"nosuch check"}}}
+	if got, want := u.refusal(), "done refused: no build or test has run since your change at call 2. The declared verification command nosuch check names no program tack finds here, so it cannot count.\nRun just verify, this workspace's verification command, then call done."; got != want {
+		t.Errorf("refusal with an unusable declared command:\n got %q\nwant %q", got, want)
 	}
 }
 
@@ -150,7 +156,7 @@ func TestVerifyNothingOnlyGoTest(t *testing.T) {
 		"go test ./... && make test":    false,
 		"make test":                     false,
 	} {
-		var v verifyState
+		v := verifyState{counted: resolveVerifiers(eng, nil)}
 		v.observe(1, "edit", nil, tools.Result{}, eng)
 		in, _ := json.Marshal(map[string]string{"command": cmd})
 		v.observe(2, "bash", in, noTests, eng)
@@ -170,7 +176,7 @@ func TestBuiltinsOnlyOutsideGo(t *testing.T) {
 	bin := fakeTools(t, "make", "pytest", "just")
 	path := bin + string(os.PathListSeparator) + os.Getenv("PATH")
 	goRoot, otherRoot := t.TempDir(), t.TempDir()
-	os.WriteFile(filepath.Join(goRoot, "go.mod"), []byte("module m\n"), 0o644)
+	mustDo(t, os.WriteFile(filepath.Join(goRoot, "go.mod"), []byte("module m\n"), 0o644))
 	declared := []string{"just verify"}
 	for _, c := range []struct {
 		root string
@@ -190,9 +196,44 @@ func TestBuiltinsOnlyOutsideGo(t *testing.T) {
 			t.Errorf("%q with go.mod %v: %v, want %v", c.cmd, c.root == goRoot, got, c.want)
 		}
 	}
-	// "Ran nothing" in a Go workspace is Go's, a make test beside it not counting.
+	// "Ran nothing" in a Go workspace is Go's, read through observe: a make test beside the go test does not count, so
+	// it does not hide what the test run said.
 	eng := &perms.Engine{Root: goRoot, Sandboxed: true, Path: path}
-	if !readableGoTest(eng, nil, "go test ./... && make test") {
-		t.Error("in a Go workspace, make test beside go test hid what the test run said")
+	v := verifyState{counted: resolveVerifiers(eng, nil)}
+	v.observe(1, "edit", nil, tools.Result{}, eng)
+	in, _ := json.Marshal(map[string]string{"command": "go test ./... && make test"})
+	v.observe(2, "bash", in, tools.Result{Text: "?   \tx\t[no test files]\n"}, eng)
+	if v.last == nil || !v.last.nothing {
+		t.Errorf("in a Go workspace, make test beside go test hid what the test run said: %+v", v.last)
+	}
+}
+
+// mustDo stops the test on a setup step's error, so a failure names its cause.
+func mustDo(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestNewResolvesDeclaredOnce: New resolves the declared verification commands once, for the session: a line naming no
+// program tack finds becomes a notice for the owner instead of being dropped without a word, the first usable line is
+// what a refusal asks for, and a later turn reads what New resolved, not the PATH as it is then.
+func TestNewResolvesDeclaredOnce(t *testing.T) {
+	bin := fakeTools(t, "just")
+	eng := &perms.Engine{Root: t.TempDir(), Sandboxed: true, Path: bin + string(os.PathListSeparator) + os.Getenv("PATH")}
+	s := New(Config{Perms: eng, VerifyCommands: []string{"nosuch-tool check", "just verify"}, Tools: tools.New(tools.Options{})})
+	if s.declared.first != "just verify" || len(s.declared.declared) != 1 || !slices.Equal(s.declared.unusable, []string{"nosuch-tool check"}) {
+		t.Fatalf("resolved %+v", s.declared)
+	}
+	if len(s.cfg.Notices) != 1 || !strings.Contains(s.cfg.Notices[0], `"nosuch-tool check"`) {
+		t.Errorf("notices %q", s.cfg.Notices)
+	}
+	mustDo(t, os.Remove(filepath.Join(bin, "just")))
+	if v := s.turnVerifiers(); len(v.declared) != 1 || v.first != "just verify" {
+		t.Errorf("a later turn re-resolved: %+v", v)
+	}
+	if New(Config{Perms: eng, Tools: tools.New(tools.Options{})}).cfg.Notices != nil {
+		t.Error("notices with nothing declared")
 	}
 }

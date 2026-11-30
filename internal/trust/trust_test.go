@@ -152,7 +152,7 @@ func TestARepositoryCannotSetTheGuardsThreshold(t *testing.T) {
 	}
 }
 
-// TestARepositoryCannotDeclareVerification: verification commands are the owner's to declare ([[verify]] in his
+// TestARepositoryCannotDeclareVerification: verification commands are the owner's to declare ([[verify]] in the owner's
 // config.toml); a repository's .tack/config.toml naming any is an unknown setting, so the file is refused whole.
 func TestARepositoryCannotDeclareVerification(t *testing.T) {
 	for _, body := range []string{"[verify]\ncommands = [\"true\"]\n", "[[verify]]\nworkspace = \"/x\"\ncommands = [\"true\"]\n"} {

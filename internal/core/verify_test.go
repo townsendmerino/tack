@@ -19,7 +19,9 @@ import (
 // count, and done is refused with Go's advice.
 func TestVerifyCommandsThroughTheCore(t *testing.T) {
 	bin := t.TempDir()
-	os.WriteFile(filepath.Join(bin, "just"), []byte("#!/bin/sh\n"), 0o755)
+	if err := os.WriteFile(filepath.Join(bin, "just"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	ws := gitWorkspace(t, "")
 	for _, declared := range []bool{true, false} {
 		var ran, asked []string
@@ -28,7 +30,7 @@ func TestVerifyCommandsThroughTheCore(t *testing.T) {
 			o.VerifyCommands = func(root string) []string {
 				asked = append(asked, root)
 				if declared {
-					return []string{"just verify"}
+					return []string{"nosuch-tool check", "just verify"}
 				}
 				return nil
 			}
@@ -45,11 +47,14 @@ func TestVerifyCommandsThroughTheCore(t *testing.T) {
 			t.Fatalf("declared %v: asked for %q; ran %q", declared, asked, ran)
 		}
 		if declared {
-			if want := loop.VerifyRefusal + " your change at call 2. Run just verify, this workspace's verification command, then call done."; res["d1"] != want {
+			if want := loop.VerifyRefusal + " your change at call 2. The declared verification command nosuch-tool check names no program tack finds here, so it cannot count.\nRun just verify, this workspace's verification command, then call done."; res["d1"] != want {
 				t.Errorf("refusal %q, want %q", res["d1"], want)
 			}
 			if res["d2"] != "done" {
 				t.Errorf("after just verify: done %q", res["d2"])
+			}
+			if n := notices(evs); len(n) != 1 || !strings.Contains(n[0], `"nosuch-tool check"`) {
+				t.Errorf("notices %q", n)
 			}
 			continue
 		}

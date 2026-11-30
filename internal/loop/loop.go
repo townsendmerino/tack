@@ -176,6 +176,7 @@ type Session struct {
 	pruned   bool        // Config.Snapshots has pruned its old checkpoints for this session
 	draining atomic.Bool // Drain was called: the running turn stops between steps
 	cfg      Config
+	declared verifiers // Config.VerifyCommands, resolved once by New
 	conv     *server.Conversation
 	requests int // requests sent in the session so far
 	tokens   int // tokens the server computed in the session so far (Budget)
@@ -229,7 +230,23 @@ func New(cfg Config) *Session {
 	if cfg.EditTask {
 		conv.System, conv.ToolChoice = EditSystemPrompt, "any"
 	}
-	return &Session{cfg: cfg, conv: conv}
+	s := &Session{cfg: cfg, conv: conv}
+	if cfg.Perms != nil && len(cfg.VerifyCommands) > 0 {
+		s.declared = resolveVerifiers(cfg.Perms, cfg.VerifyCommands)
+		for _, l := range s.declared.unusable {
+			s.cfg.Notices = append(s.cfg.Notices, fmt.Sprintf("The verification command %q, declared for this workspace in the "+
+				"owner's config, names no program tack finds here, so it cannot count as a verification.", l))
+		}
+	}
+	return s
+}
+
+// turnVerifiers is what counts as a verification this turn: the declared commands as New resolved them, and the go.mod
+// check made now, once.
+func (s *Session) turnVerifiers() verifiers {
+	v := s.declared
+	v.others = s.cfg.Perms != nil && othersCount(s.cfg.Perms)
+	return v
 }
 
 // Conversation is the session's conversation so far, for tests and for checking it against a rebuild from the log.
@@ -378,7 +395,7 @@ func (s *Session) Run(ctx context.Context) (string, error) {
 	s.sumFloor = 0                                          // a new turn may summarize again (summarizeDue)
 	s.shown = shownChain{}                                  // and its widening
 	// The turn's changes and verifications (Config.VerifyDone, FixTest).
-	verify := verifyState{declared: s.cfg.VerifyCommands, fix: s.cfg.FixTest}
+	verify := verifyState{counted: s.turnVerifiers(), fix: s.cfg.FixTest}
 	// The snapshot reset on every other way out, an error's too.
 	defer func() {
 		if !ended {
