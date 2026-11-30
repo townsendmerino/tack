@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"sort"
@@ -288,6 +289,19 @@ func (r *Run) profileFields() map[string]*bool {
 		"instructions_head": &r.InstructionsHead, "refuse_duplicate_edits": &r.RefuseDuplicateEdits,
 		"verify_done": &r.VerifyDone, "edit_tolerances": &r.EditTolerances,
 	}
+}
+
+// On is the [run] keys of r's on-or-off settings that are on, sorted: what a profile and the file together turned on.
+func (r *Run) On() []string {
+	var on []string
+	v := reflect.ValueOf(r).Elem()
+	for i := range v.NumField() {
+		if f := v.Type().Field(i); f.Type.Kind() == reflect.Bool && v.Field(i).Bool() {
+			on = append(on, f.Tag.Get("toml"))
+		}
+	}
+	slices.Sort(on)
+	return on
 }
 
 // applyProfile turns on the settings of r's profile that the file did not set itself (defined reports that).

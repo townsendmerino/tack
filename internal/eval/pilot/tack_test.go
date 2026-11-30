@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -252,14 +251,7 @@ func TestArmsResolveAsRegistered(t *testing.T) {
 			want = append(want, s)
 		}
 		slices.Sort(want)
-		var got []string
-		v := reflect.ValueOf(c.Run)
-		for i := range v.NumField() {
-			if f := v.Type().Field(i); f.Type.Kind() == reflect.Bool && v.Field(i).Bool() {
-				got = append(got, f.Tag.Get("toml"))
-			}
-		}
-		slices.Sort(got)
+		got := c.Run.On()
 		if !slices.Equal(got, want) || c.Run.BestOf != bestOf {
 			t.Errorf("arm %q resolves to %v, best_of %d; registered %v, best_of %d", name, got, c.Run.BestOf, want, bestOf)
 		}

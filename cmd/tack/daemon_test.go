@@ -129,9 +129,8 @@ func TestRunSaysTheModelIsLoading(t *testing.T) {
 	}))
 	defer ts.Close()
 	cfg := writeConfig(t, ts.URL)
-	f, _ := os.OpenFile(cfg, os.O_APPEND|os.O_WRONLY, 0)
-	f.WriteString("on_demand = true\n")
-	f.Close()
+	b, _ := os.ReadFile(cfg)
+	os.WriteFile(cfg, bytes.Replace(b, []byte("[run]\n"), []byte("on_demand = true\n[run]\n"), 1), 0o600) // a [servers.local] key
 	ws := t.TempDir()
 	var out, errb bytes.Buffer
 	if code := dispatch([]string{"run", "--config", cfg, "--workspace", ws, "hi"}, &out, &errb); code != exitOK {

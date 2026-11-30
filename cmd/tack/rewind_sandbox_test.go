@@ -58,9 +58,6 @@ func TestRewindOfWhatASandboxedCommandPlanted(t *testing.T) {
 			ts := httptest.NewServer(script)
 			defer ts.Close()
 			cfg := writeConfig(t, ts.URL)
-			f, _ := os.OpenFile(cfg, os.O_APPEND|os.O_WRONLY, 0)
-			f.WriteString("[run]\nprofile = \"none\"\n") // the script's done is unverified; verify_done would refuse it
-			f.Close()
 			var stdout, stderr bytes.Buffer
 			if code := dispatch([]string{"run", "--config", cfg, "--workspace", ws, "--edit", "--json", "Edit a.txt."}, &stdout, &stderr); code != exitOK {
 				t.Fatalf("run: exit %d\nstderr: %s\nstdout: %s", code, stderr.String(), stdout.String())

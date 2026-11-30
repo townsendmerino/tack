@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -419,7 +418,7 @@ func TestProfiles(t *testing.T) {
 		if c.Run.Profile != tc.profile {
 			t.Errorf("%s: profile %q, want %q", tc.name, c.Run.Profile, tc.profile)
 		}
-		if got, want := runSwitchesOn(c.Run), slices.Sorted(slices.Values(tc.on)); !slices.Equal(got, want) {
+		if got, want := c.Run.On(), slices.Sorted(slices.Values(tc.on)); !slices.Equal(got, want) {
 			t.Errorf("%s: on %v, want %v", tc.name, got, want)
 		}
 		if !*c.Run.Snapshots {
@@ -443,24 +442,10 @@ func TestEveryProfileNamesRunSettings(t *testing.T) {
 				continue
 			}
 			*p = true
-			if !slices.Contains(runSwitchesOn(r), k) {
+			if !slices.Contains(r.On(), k) {
 				t.Errorf("profile %s: %q's field is not the [run] key of that name", name, k)
 			}
 			*p = false
 		}
 	}
-}
-
-// runSwitchesOn is the [run] keys of r's boolean settings that are on, sorted.
-func runSwitchesOn(r Run) []string {
-	var on []string
-	v := reflect.ValueOf(r)
-	for i := range v.NumField() {
-		f := v.Type().Field(i)
-		if f.Type.Kind() == reflect.Bool && v.Field(i).Bool() {
-			on = append(on, f.Tag.Get("toml"))
-		}
-	}
-	slices.Sort(on)
-	return on
 }

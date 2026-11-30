@@ -11,10 +11,12 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/townsendmerino/tack/internal/config"
 	"github.com/townsendmerino/tack/internal/core"
 	"github.com/townsendmerino/tack/internal/eval/pilot"
 	"github.com/townsendmerino/tack/internal/kenrun"
@@ -40,11 +42,15 @@ func kenScript() *goinfertest.Scripted {
 			"results, how many were dropped, and the approximate token total of the kept set."))
 }
 
+// writeConfig writes a config for a server at url. It ends with a [run] table that pins profile "none", so a test turns on
+// exactly the settings it appends and a cassette replays the requests it was recorded with; a test appends [run] keys,
+// not a [run] header.
 func writeConfig(t *testing.T, url string) string {
 	t.Helper()
 	dir := t.TempDir()
 	p := filepath.Join(dir, "config.toml")
-	body := "state_dir = \"" + filepath.Join(dir, "state") + "\"\n[servers.local]\nkind = \"goinfer-remote\"\nurl = \"" + url + "\"\n"
+	body := "state_dir = \"" + filepath.Join(dir, "state") + "\"\n[servers.local]\nkind = \"goinfer-remote\"\nurl = \"" + url + "\"\n" +
+		"[run]\nprofile = \"none\"\n"
 	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +138,7 @@ func TestRunFitWindowReachesTheLoop(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		fmt.Fprintf(f, "[run]\nmax_tokens = 256\nfit_window = %v\n", fit)
+		fmt.Fprintf(f, "max_tokens = 256\nfit_window = %v\n", fit)
 		f.Close()
 		var stdout, stderr bytes.Buffer
 		if code := dispatch([]string{"run", "--json", "--config", cfg, "--workspace", ws, "read big.txt"}, &stdout, &stderr); code != exitOK {
@@ -170,7 +176,7 @@ func TestRunStopRepeatsExitsNine(t *testing.T) {
 		defer ts.Close()
 		cfg := writeConfig(t, ts.URL)
 		f, _ := os.OpenFile(cfg, os.O_APPEND|os.O_WRONLY, 0)
-		fmt.Fprintf(f, "[run]\nstop_repeats = %v\n", on)
+		fmt.Fprintf(f, "stop_repeats = %v\n", on)
 		f.Close()
 		var stdout, stderr bytes.Buffer
 		return dispatch([]string{"run", "--json", "--config", cfg, "--workspace", ws, "find it"}, &stdout, &stderr)
@@ -208,7 +214,7 @@ func replayMatchesLive(t *testing.T, notes bool) {
 		defer ts.Close()
 		cfg := writeConfig(t, ts.URL)
 		f, _ := os.OpenFile(cfg, os.O_APPEND|os.O_WRONLY, 0)
-		fmt.Fprintf(f, "[run]\nstop_repeats = %v\nresult_notes = %v\nmax_tool_calls = 100\n", on, notes)
+		fmt.Fprintf(f, "stop_repeats = %v\nresult_notes = %v\nmax_tool_calls = 100\n", on, notes)
 		f.Close()
 		var stdout, stderr bytes.Buffer
 		dispatch([]string{"run", "--json", "--config", cfg, "--workspace", ws, "find it"}, &stdout, &stderr)
@@ -247,7 +253,7 @@ func TestRunNoInstructionsOverridesWhole(t *testing.T) {
 		defer ts.Close()
 		cfg := writeConfig(t, ts.URL)
 		f, _ := os.OpenFile(cfg, os.O_APPEND|os.O_WRONLY, 0)
-		fmt.Fprintf(f, "[run]\nno_instructions = %v\n", none)
+		fmt.Fprintf(f, "no_instructions = %v\n", none)
 		f.Close()
 		var stdout, stderr bytes.Buffer
 		if code := dispatch([]string{"run", "--json", "--instructions", "whole", "--config", cfg, "--workspace", ws, "hi"}, &stdout, &stderr); code != exitOK {
@@ -293,7 +299,7 @@ func TestRunInstructionsHead(t *testing.T) {
 	defer ts.Close()
 	cfg := writeConfig(t, ts.URL)
 	f, _ := os.OpenFile(cfg, os.O_APPEND|os.O_WRONLY, 0)
-	fmt.Fprint(f, "[run]\ninstructions_head = true\n")
+	fmt.Fprint(f, "instructions_head = true\n")
 	f.Close()
 	var stdout, stderr bytes.Buffer
 	if code := dispatch([]string{"run", "--json", "--instructions", "whole", "--config", cfg, "--workspace", ws, "hi"}, &stdout, &stderr); code != exitOK {
@@ -330,7 +336,7 @@ func TestRunInjectContext(t *testing.T) {
 		defer ts.Close()
 		cfg := writeConfig(t, ts.URL)
 		f, _ := os.OpenFile(cfg, os.O_APPEND|os.O_WRONLY, 0)
-		fmt.Fprintf(f, "[run]\ninstructions_head = true\ninject_context = %v\n", inject)
+		fmt.Fprintf(f, "instructions_head = true\ninject_context = %v\n", inject)
 		f.Close()
 		var stdout, stderr bytes.Buffer
 		if code := dispatch([]string{"run", "--json", "--instructions", "whole", "--config", cfg, "--workspace", ws, statement}, &stdout, &stderr); code != exitOK {
@@ -372,7 +378,7 @@ func TestRunRepoMap(t *testing.T) {
 		defer ts.Close()
 		cfg := writeConfig(t, ts.URL)
 		f, _ := os.OpenFile(cfg, os.O_APPEND|os.O_WRONLY, 0)
-		fmt.Fprintf(f, "[run]\ninstructions_head = true\n%s", settings)
+		fmt.Fprintf(f, "instructions_head = true\n%s", settings)
 		f.Close()
 		var stdout, stderr bytes.Buffer
 		if code := dispatch([]string{"run", "--json", "--instructions", "whole", "--config", cfg, "--workspace", ws, statement}, &stdout, &stderr); code != exitOK {
@@ -444,7 +450,7 @@ func TestRunSummaryRetrieveNeedsNoKen(t *testing.T) {
 	defer ts.Close()
 	cfg := writeConfig(t, ts.URL)
 	f, _ := os.OpenFile(cfg, os.O_APPEND|os.O_WRONLY, 0)
-	fmt.Fprint(f, "[run]\nprofile = \"none\"\nsummarize = true\nsummary_retrieve = true\n")
+	fmt.Fprint(f, "summarize = true\nsummary_retrieve = true\n")
 	f.Close()
 	var stdout, stderr bytes.Buffer
 	if code := dispatch([]string{"run", "--json", "--config", cfg, "--workspace", ws, "read big.txt"}, &stdout, &stderr); code != exitOK {
@@ -509,7 +515,7 @@ func TestRunSummaryRetrieveReadsTheCurrentCode(t *testing.T) {
 	defer ts.Close()
 	cfg := writeConfig(t, ts.URL)
 	f, _ := os.OpenFile(cfg, os.O_APPEND|os.O_WRONLY, 0)
-	fmt.Fprint(f, "[run]\nprofile = \"none\"\nsummarize = true\nsummary_retrieve = true\n")
+	fmt.Fprint(f, "summarize = true\nsummary_retrieve = true\n")
 	f.Close()
 	var stdout, stderr bytes.Buffer
 	if code := dispatch([]string{"run", "--json", "--config", cfg, "--workspace", ws, "read big.txt"}, &stdout, &stderr); code != exitOK {
@@ -527,5 +533,25 @@ func TestRunSummaryRetrieveReadsTheCurrentCode(t *testing.T) {
 	}
 	if !strings.Contains(summary, "func applyTokenBudget() int { return 7 }") || strings.Contains(summary, "func applyTokenBudget() {}") {
 		t.Fatalf("the section is not the current code:\n%s", summary)
+	}
+}
+
+// TestWriteConfigPinsNoProfile: the config every cassette and single-feature test here runs with resolves to profile
+// "none" with no switch on, so a cassette replays the requests it was recorded with, whatever the default profile is.
+// An appended [run] key lands in that table.
+func TestWriteConfigPinsNoProfile(t *testing.T) {
+	cfg := writeConfig(t, "http://cassette.invalid")
+	c, err := config.Load(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Run.Profile != "none" || len(c.Run.On()) != 0 {
+		t.Fatalf("profile %q, on %v; want none and nothing on", c.Run.Profile, c.Run.On())
+	}
+	f, _ := os.OpenFile(cfg, os.O_APPEND|os.O_WRONLY, 0)
+	f.WriteString("verify_done = true\n")
+	f.Close()
+	if c, err = config.Load(cfg); err != nil || !slices.Equal(c.Run.On(), []string{"verify_done"}) {
+		t.Fatalf("an appended key: %v, %v", c, err)
 	}
 }
