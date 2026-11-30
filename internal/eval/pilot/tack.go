@@ -25,7 +25,8 @@ import (
 // tackConfig is the config.toml an A1 run gets: the pilot's server through the capture and the registered Sampling.
 // tack's consecutive-failure budget is its design's, 8 (owner, after the task-7 smoke); every other budget is out of
 // reach, so the cap otherwise limits the run, as it does opencode's. max_tokens is opencode's reply limit. settings are
-// [run] settings switched on for the arm, each one of RunSettings.
+// [run] settings switched on for the arm, each one of RunSettings. It pins profile "none", so an arm turns on exactly the
+// settings it names, as when it was registered, and not the profile a config with none gets (config.DefaultProfile).
 // Sandboxed commands may also read ModelsDir, so a test that loads a checkpoint runs as it would for the owner; the
 // rest of the home directory, the mirrors and other runs' records stay out of their reach (DESIGN §6.6).
 func tackConfig(s Server, out string, settings ...string) string {
@@ -46,6 +47,7 @@ top_k = %v
 read = [%q]
 
 [run]
+profile = "none"
 max_wall = "24h"
 max_requests = 1000000
 max_tool_calls = 1000000

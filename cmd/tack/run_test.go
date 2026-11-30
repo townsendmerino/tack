@@ -444,7 +444,7 @@ func TestRunSummaryRetrieveNeedsNoKen(t *testing.T) {
 	defer ts.Close()
 	cfg := writeConfig(t, ts.URL)
 	f, _ := os.OpenFile(cfg, os.O_APPEND|os.O_WRONLY, 0)
-	fmt.Fprint(f, "[run]\nsummarize = true\nsummary_retrieve = true\n")
+	fmt.Fprint(f, "[run]\nprofile = \"none\"\nsummarize = true\nsummary_retrieve = true\n")
 	f.Close()
 	var stdout, stderr bytes.Buffer
 	if code := dispatch([]string{"run", "--json", "--config", cfg, "--workspace", ws, "read big.txt"}, &stdout, &stderr); code != exitOK {
@@ -509,7 +509,7 @@ func TestRunSummaryRetrieveReadsTheCurrentCode(t *testing.T) {
 	defer ts.Close()
 	cfg := writeConfig(t, ts.URL)
 	f, _ := os.OpenFile(cfg, os.O_APPEND|os.O_WRONLY, 0)
-	fmt.Fprint(f, "[run]\nsummarize = true\nsummary_retrieve = true\n")
+	fmt.Fprint(f, "[run]\nprofile = \"none\"\nsummarize = true\nsummary_retrieve = true\n")
 	f.Close()
 	var stdout, stderr bytes.Buffer
 	if code := dispatch([]string{"run", "--json", "--config", cfg, "--workspace", ws, "read big.txt"}, &stdout, &stderr); code != exitOK {

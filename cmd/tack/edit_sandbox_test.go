@@ -159,7 +159,7 @@ func TestEditRunBestOf(t *testing.T) {
 	defer ts.Close()
 	cfg := writeConfig(t, ts.URL)
 	f, _ := os.OpenFile(cfg, os.O_APPEND|os.O_WRONLY, 0)
-	fmt.Fprint(f, "[run]\nbest_of = 2\n")
+	fmt.Fprint(f, "[run]\nprofile = \"none\"\nbest_of = 2\n")
 	f.Close()
 	var stdout, stderr bytes.Buffer
 	code := dispatch([]string{"run", "--config", cfg, "--workspace", ws, "--edit", "--json", "Make Add add."}, &stdout, &stderr)

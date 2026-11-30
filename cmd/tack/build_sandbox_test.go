@@ -46,7 +46,7 @@ func TestBuildAfterEditInTheSandbox(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.WriteString("[run]\nbuild_after_edit = true\n")
+	f.WriteString("[run]\nprofile = \"none\"\nbuild_after_edit = true\n")
 	f.Close()
 	var stdout, stderr bytes.Buffer
 	code := dispatch([]string{"run", "--config", cfg, "--workspace", ws, "--edit", "--json", "Make Add add."}, &stdout, &stderr)

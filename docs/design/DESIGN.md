@@ -484,6 +484,14 @@ Around the turn:
   `budget.exceeded` and asks the user. Tokens are what the server computed (prefilled plus output). *Proposed*
   defaults, in `config.toml`'s `[run]`: per turn 40 requests, 100 tool calls, 30 minutes, 200,000 tokens, 8 failed
   calls in a row; per session 2,000,000 tokens and 1,000 tool calls.
+- **Profiles.** `[run] profile` names a measured combination of the loop's on-or-off settings
+  (`internal/config/config.go:Profiles`). `bundle-v1` is the bundle as calibration §12.25 adopted it: `fit_window`,
+  `stop_repeats`, `result_notes`, `instructions_head`, `refuse_duplicate_edits`, `verify_done` and `edit_tolerances`.
+  A config with no profile gets `bundle-v1`, so what ships is the loop that was measured; `none` turns all seven off.
+  A setting the file gives overrides its profile's value. `snapshots` is its own setting, on by default; every other
+  switch stays off unless set. A measured profile is never edited; a changed combination gets a new name. The E1
+  runners pin `none` and name each arm's settings, so a re-run of a registered arm builds the request it did
+  (design review §5.6; Francis, 2026-11-30).
 - **No request past the window.** Before each request, its prompt is estimated from the last reported prompt and
   the bytes added since, taken at 2 bytes a token so dense output errs toward counting; a resumed session restores
   that mark from its log. Past 90% of the served window it is counted with the server's `count_tokens`, and a request

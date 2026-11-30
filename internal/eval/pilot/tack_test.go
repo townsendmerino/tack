@@ -3,10 +3,13 @@ package pilot
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -214,6 +217,51 @@ func TestSummarizeTackReadsTheTestReport(t *testing.T) {
 		s := SummarizeTack(p)
 		if s.Done != answer || len(s.TestChanges) != 2 || s.TestChanges[1] != "added a skip to b_test.go" {
 			t.Errorf("%q: %q %q", answer, s.Done, s.TestChanges)
+		}
+	}
+}
+
+// TestArmsResolveAsRegistered: an arm's config resolves, through tack's own loader, to exactly the [run] switches the arm
+// names and no others, whatever profile a config with none would get. So a re-run of any registered arm, the do-nothing
+// arm included, builds the request it did when it was measured. It loads the config of each setting alone, of none, of
+// bundle-v1's seven (§12.25's B) and of every setting at once.
+func TestArmsResolveAsRegistered(t *testing.T) {
+	srv := Server{BaseURL: "http://127.0.0.1:1", Model: "qwen"}
+	all := slices.Sorted(maps.Keys(RunSettings))
+	arms := map[string][]string{"none": nil, "every setting at once": all, "bundle-v1": config.Profiles["bundle-v1"]}
+	for _, name := range all {
+		arms[name] = []string{name}
+	}
+	arms["summary_retrieve"] = []string{"summarize", "summary_retrieve"} // it needs summarize
+	for name, settings := range arms {
+		out := t.TempDir()
+		os.WriteFile(filepath.Join(out, "token"), []byte("k\n"), 0o600)
+		p := filepath.Join(out, "config.toml")
+		os.WriteFile(p, []byte(tackConfig(srv, out, settings...)), 0o600)
+		c, err := config.Load(p)
+		if err != nil {
+			t.Fatalf("arm %q: %v", name, err)
+		}
+		var want []string
+		bestOf := 0
+		for _, s := range settings {
+			if s == "best_of_3" {
+				bestOf = 3
+				continue
+			}
+			want = append(want, s)
+		}
+		slices.Sort(want)
+		var got []string
+		v := reflect.ValueOf(c.Run)
+		for i := range v.NumField() {
+			if f := v.Type().Field(i); f.Type.Kind() == reflect.Bool && v.Field(i).Bool() {
+				got = append(got, f.Tag.Get("toml"))
+			}
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, want) || c.Run.BestOf != bestOf {
+			t.Errorf("arm %q resolves to %v, best_of %d; registered %v, best_of %d", name, got, c.Run.BestOf, want, bestOf)
 		}
 	}
 }
