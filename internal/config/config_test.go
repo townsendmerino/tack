@@ -398,7 +398,9 @@ func TestVerifyCommands(t *testing.T) {
 	base := "[servers.a]\nkind = \"goinfer-remote\"\nurl = \"u\"\n"
 	ws := t.TempDir()
 	link := filepath.Join(t.TempDir(), "ws")
-	os.Symlink(ws, link)
+	if err := os.Symlink(ws, link); err != nil {
+		t.Fatal(err)
+	}
 	c, err := load(t, base+"[[verify]]\nworkspace = "+strconv.Quote(link)+"\ncommands = [\"make check\", \"./scripts/test.sh\"]\n")
 	if err != nil {
 		t.Fatal(err)

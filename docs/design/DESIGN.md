@@ -536,13 +536,18 @@ command line is a verification whatever the tests did.
 **What counts as a verification** (`internal/loop/verify.go:IsVerification`): a bash call whose command line, parsed by
 the permission engine's own parser, runs one of
 - `go build`, `go vet` or `go test`;
-- in a workspace with no `go.mod` at its root, a short built-in list: `pytest` (and `python -m pytest`), `npm test` and
-  `pnpm test` (and `run test`), `cargo build` and `cargo test`, `make test`. In a Go workspace these do not count, so
-  every registered arm (each a Go repository) reads as it did;
-- one of the workspace's own verification commands, which only the owner declares, in his `config.toml`: `[[verify]]`
-  with `workspace` and `commands` (a call counts when it runs the same program with at least the declared arguments). A
-  repository's `.tack/config.toml` cannot name any, so an untrusted repository can't declare its own check. A refusal of
-  `done` in that workspace asks for the first command instead of `go build`.
+- in a workspace with no `go.mod` at its root, a short built-in list: `pytest` and `py.test` (and `python -m pytest`);
+  `npm test`, `npm t` and `pnpm test` (and `run test`, `run-script test`); `cargo build` and `cargo test`; `make test`
+  and `gmake test`. Flags are read conservatively: a valued flag the list does not know (`npm --workspace web test`)
+  makes the command not count. In a Go workspace none of these count, so every registered arm (each a Go repository)
+  reads as it did;
+- one of the workspace's own verification commands, which only the owner declares, in the owner's `config.toml`:
+  `[[verify]]` with `workspace` and `commands`. A call counts when it runs the same program with the declared arguments
+  first and in order; anything after them is allowed, so a declared bare program (`make`) counts with any arguments
+  (`make clean`), and `make check` counts `make check -n` but not `make -j4 check`. tack resolves the declared lines once
+  per session, and a line naming no program it finds is a notice for the owner and a line in the refusal, not a silent
+  drop. A repository's `.tack/config.toml` cannot name any, so an untrusted repository can't declare its own check. A
+  refusal of `done` in that workspace asks for the first usable command instead of `go build`.
 
 Counting a command decides nothing else: whether the call may run, and in what sandbox, is the permission engine's
 decision as for any call. A workspace with no declared commands gets Go's refusal text byte for byte, and a Go command

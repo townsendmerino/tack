@@ -56,14 +56,14 @@ type verification struct {
 }
 
 // verifyState is a turn's record for the rule: the call number of its latest successful edit or write (0 for none),
-// its latest verification, how many times done has been refused, what the turn did to the tests, and the workspace's
-// declared verification commands (Config.VerifyCommands).
+// its latest verification, how many times done has been refused, what the turn did to the tests, and what counts as a
+// verification in the workspace this turn (the session's resolved declared commands, the go.mod check made once).
 type verifyState struct {
 	change   int
 	last     *verification
 	refusals int
 	tests    testChanges
-	declared []string
+	counted  verifiers
 }
 
 var exitStatusRe = regexp.MustCompile(`\[exit status (\d+)\]\n?$`)
@@ -83,7 +83,7 @@ func (v *verifyState) observe(call int, name string, input json.RawMessage, ran 
 			return
 		}
 		v.tests.commands(eng, in.Command, ran)
-		if !IsVerification(eng, v.declared, in.Command) {
+		if !v.counted.counts(eng, in.Command) {
 			return
 		}
 		exit := 0
@@ -98,7 +98,7 @@ func (v *verifyState) observe(call int, name string, input json.RawMessage, ran 
 			lines = lines[len(lines)-verifyTailLines:]
 		}
 		v.last = &verification{call: call, command: in.Command, exit: exit, tail: strings.Join(lines, "\n"),
-			nothing: readableGoTest(eng, v.declared, in.Command) && ranNothing(ran.Text)}
+			nothing: readableGoTest(eng, v.counted, in.Command) && ranNothing(ran.Text)}
 	}
 }
 
@@ -121,8 +121,11 @@ func (v *verifyState) refusal() string {
 	} else {
 		b.WriteString(" ")
 	}
-	if len(v.declared) > 0 {
-		fmt.Fprintf(&b, "Run %s, this workspace's verification command, then call done.", v.declared[0])
+	for _, l := range v.counted.unusable {
+		fmt.Fprintf(&b, "The declared verification command %s names no program tack finds here, so it cannot count.\n", l)
+	}
+	if v.counted.first != "" {
+		fmt.Fprintf(&b, "Run %s, this workspace's verification command, then call done.", v.counted.first)
 	} else {
 		b.WriteString(VerifyAdvice)
 	}
@@ -142,17 +145,56 @@ func (v *verifyState) finish() string {
 	return "done"
 }
 
+// verifiers is what counts as a verification in a workspace: its declared verification commands (Config.VerifyCommands)
+// as resolved once (resolveVerifiers), and whether the built-in list beside Go's counts (othersCount).
+type verifiers struct {
+	declared []perms.Simple // the declared lines' simple commands that run a program, every argument literal
+	first    string         // the first declared line that has one: what a refusal of done asks for; "" for none
+	unusable []string       // the declared lines that have none, which can never count
+	others   bool
+}
+
+// resolveVerifiers resolves lines, the declared verification commands, as eng parses them in its workspace. A builtin in a
+// line (the cd in "cd web && make check") is where the program runs, not what verifies, and is left out; a line left
+// with nothing (a program not found, an argument that expands at run time) is unusable.
+func resolveVerifiers(eng *perms.Engine, lines []string) verifiers {
+	v := verifiers{others: othersCount(eng)}
+	for _, line := range lines {
+		n := len(v.declared)
+		for _, s := range eng.Analyze(line) {
+			if s.Program != "" && wellFormed(s) && !slices.Contains(s.Literal, false) {
+				v.declared = append(v.declared, s)
+			}
+		}
+		switch {
+		case len(v.declared) == n:
+			v.unusable = append(v.unusable, line)
+		case v.first == "":
+			v.first = line
+		}
+	}
+	return v
+}
+
 // IsVerification reports whether command, as eng parses it, runs a verification in one of its simple commands: go build,
 // go vet or go test; another toolchain's build or test (otherVerification), in a workspace with no go.mod (othersCount);
-// or one of declared, the workspace's own verification command lines (declaredVerification). Text that only names them
-// (echo go test) does not; without an engine nothing does.
+// or one of declared, the workspace's own verification command lines (declaredVerification), resolved now. Text that
+// only names them (echo go test) does not; without an engine nothing does.
 func IsVerification(eng *perms.Engine, declared []string, command string) bool {
 	if eng == nil {
 		return false
 	}
-	ds, others := declaredSimples(eng, declared), othersCount(eng)
+	return resolveVerifiers(eng, declared).counts(eng, command)
+}
+
+// counts reports whether command, as eng parses it, runs one of v's verifications in one of its simple commands. Without an
+// engine nothing does.
+func (v verifiers) counts(eng *perms.Engine, command string) bool {
+	if eng == nil {
+		return false
+	}
 	for _, s := range eng.Analyze(command) {
-		if isGoVerification(s) || others && otherVerification(s) || declaredVerification(s, ds) {
+		if isGoVerification(s) || v.others && otherVerification(s) || declaredVerification(s, v.declared) {
 			return true
 		}
 	}
@@ -165,24 +207,13 @@ func isGoVerification(s perms.Simple) bool {
 	return sub == "build" || sub == "vet" || sub == "test"
 }
 
-// declaredSimples is the programs of declared's command lines, as eng parses them: each line's simple commands that run a
-// program and whose arguments are all literal. A builtin (the cd in "cd web && make check") is where the program runs, not
-// what verifies.
-func declaredSimples(eng *perms.Engine, declared []string) []perms.Simple {
-	var out []perms.Simple
-	for _, line := range declared {
-		for _, s := range eng.Analyze(line) {
-			if s.Program != "" && !slices.Contains(s.Literal, false) {
-				out = append(out, s)
-			}
-		}
-	}
-	return out
-}
-
-// declaredVerification reports whether s runs one of ds: the same program, resolved, with at least its arguments, in
-// order, before any others.
+// declaredVerification reports whether s runs one of ds: the same program, resolved, with ds's arguments first and in
+// order. Any arguments after them are allowed, so a declared bare program (make) counts with any arguments (make clean),
+// and a declared make check counts make check -n, while make -j4 check does not.
 func declaredVerification(s perms.Simple, ds []perms.Simple) bool {
+	if !wellFormed(s) {
+		return false
+	}
 	for _, d := range ds {
 		if s.Program != d.Program || len(s.Args) < len(d.Args) {
 			continue
@@ -193,6 +224,10 @@ func declaredVerification(s perms.Simple, ds []perms.Simple) bool {
 	}
 	return false
 }
+
+// wellFormed reports whether s has a Literal entry for each argument, as perms.Engine.Analyze makes it. One that does not
+// is never read, rather than indexed out of range.
+func wellFormed(s perms.Simple) bool { return len(s.Literal) == len(s.Args) }
 
 // othersCount reports whether otherVerification's list counts in eng's workspace: only when it has no go.mod at its
 // root. In a Go workspace a verification is Go's or a declared one, as it was before the list, so a registered arm (a
@@ -208,9 +243,11 @@ var pythonName = regexp.MustCompile(`^python(\d+(\.\d+)?)?$`)
 // otherVerification reports whether s runs one of the short built-in list of builds and tests beside Go's: pytest
 // (python -m pytest too), npm test and pnpm test (and their run test), cargo build and cargo test, and make test. The
 // program is read by the name it was written as, since a package manager's resolved path is often a script under
-// another name. Only the arguments up to the first that expands at run time are read.
+// another name. Only the arguments up to the first that expands at run time are read. It reads flags conservatively: a
+// valued flag it does not list (npm --workspace web test, make -l 4 test) is taken for a positional, and the command
+// does not count, which errs toward claiming less.
 func otherVerification(s perms.Simple) bool {
-	if s.Program == "" {
+	if s.Program == "" || !wellFormed(s) {
 		return false
 	}
 	args := s.Args
@@ -280,16 +317,15 @@ func goSubcommand(s perms.Simple) (string, []string) {
 // readableGoTest reports whether command's output can say go test ran nothing: any other verification beside it (a go
 // build or vet, another toolchain's, a declared one) verified something whatever the test run did, and a pipe may have
 // taken away the lines that said a test ran.
-func readableGoTest(eng *perms.Engine, declared []string, command string) bool {
+func readableGoTest(eng *perms.Engine, v verifiers, command string) bool {
 	if perms.HasPipe(command) {
 		return false
 	}
-	ds, others := declaredSimples(eng, declared), othersCount(eng)
 	for _, s := range eng.Analyze(command) {
 		if sub, _ := goSubcommand(s); sub == "build" || sub == "vet" {
 			return false
 		}
-		if sub, _ := goSubcommand(s); sub != "test" && (others && otherVerification(s) || declaredVerification(s, ds)) {
+		if sub, _ := goSubcommand(s); sub != "test" && (v.others && otherVerification(s) || declaredVerification(s, v.declared)) {
 			return false
 		}
 	}
