@@ -81,7 +81,7 @@ In this order, one pull request each:
    a `preflight` setting, off by default and not an eval arm setting: at session start, run the build check once in the
    sandbox; when it fails for an environment reason (sandbox denial, missing toolchain), tell the user and record it in
    the log as an environment failure, so it is never charged to the model. (October's run lost its tests to the sandbox
-   refusing loopback; ADR-005 has since fixed that one case.)
+   refusing loopback. ADR-005 chose a fix, but it is held and not on main: Seatbelt cannot restrict listening to 127.0.0.1, `e1-calibration-c6-43-held-2026-10-21.md`. So a test that starts a local server still fails in the sandbox, and `preflight` must report that as an environment failure.)
 4. **`tack fix <test>` (proposal §6 feature 2; DESIGN §17.1 candidate 1).** Runs the named test in the sandbox first; if
    it already passes, says so and stops. Otherwise the first message carries the task, the failing output (assertion,
    trace; trimmed to a share of the window) and ken's top hits for the failure. The named test is the `done` check:
