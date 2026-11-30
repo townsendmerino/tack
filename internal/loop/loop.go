@@ -129,6 +129,10 @@ type Config struct {
 	// VerifyDone refuses an edit task's done, up to VerifyRefusals times, until a go build, vet or test has run since the
 	// latest successful edit or write (verify.go; calibration pre-registration §4.2).
 	VerifyDone bool
+	// Preflight, when set, runs once before the session's first turn sends anything: the workspace's build check in the
+	// sandbox (preflight.go). Its result is a preflight event in the log and never enters the conversation; an outcome of
+	// proto.PreflightEnvironment ends the turn StopEnvironment. nil runs none.
+	Preflight func(context.Context) proto.Preflight
 	// RestateTask makes the refusal of a done with no change quote the turn's task back (DoneNoChangeRestated) instead of
 	// DoneNoChange alone. It changes only that refusal's text: still once per turn, still ended by the second done.
 	RestateTask bool
@@ -343,6 +347,15 @@ func (s *Session) Run(ctx context.Context) (string, error) {
 	if ctx.Err() != nil { // halted or cancelled before the turn began
 		return stopped()
 	}
+	if env, err := s.preflight(ctx, first, cause); err != nil {
+		return fail("internal", err)
+	} else if env {
+		return end(proto.StopEnvironment)
+	}
+	if ctx.Err() != nil { // halted or cancelled while the check ran
+		return stopped()
+	}
+	start = s.cfg.Now() // the wall budget is the turn's own, without the check
 	bud := s.cfg.Budget
 	if err := bud.check(); err != nil {
 		return fail("internal", err)

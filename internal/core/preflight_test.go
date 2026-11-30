@@ -1,0 +1,72 @@
+package core
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+
+	"github.com/townsendmerino/tack/internal/perms"
+	"github.com/townsendmerino/tack/internal/proto"
+	"github.com/townsendmerino/tack/internal/sandbox"
+	"github.com/townsendmerino/tack/internal/server/goinfer/goinfertest"
+)
+
+// TestPreflightThroughTheCore: Options.Preflight reaches the session's loop and runs the workspace's build check in the
+// session's own shell, once, before the first request. A failure the environment caused (exit 127, a missing
+// toolchain) is recorded and ends the turn "environment" with no request; one the code caused, or a pass, is recorded
+// and the turn goes on. Off, or in a workspace with no build check, nothing runs and nothing is recorded.
+func TestPreflightThroughTheCore(t *testing.T) {
+	goWS := func() string {
+		ws := gitWorkspace(t, "")
+		os.WriteFile(filepath.Join(ws, "go.mod"), []byte("module a\n"), 0o644)
+		return ws
+	}
+	cases := []struct {
+		name      string
+		on        bool
+		ws        string
+		exit      int
+		outcome   string // "" when no preflight event is recorded
+		stop      string
+		requested bool
+	}{
+		{"environment", true, goWS(), 127, proto.PreflightEnvironment, proto.StopEnvironment, false},
+		{"code", true, goWS(), 1, proto.PreflightFailed, proto.StopDone, true},
+		{"passed", true, goWS(), 0, proto.PreflightPassed, proto.StopDone, true},
+		{"off", false, goWS(), 127, "", proto.StopDone, true},
+		{"no build check", true, gitWorkspace(t, ""), 127, "", proto.StopDone, true},
+	}
+	for _, c := range cases {
+		var ran []string
+		evs, _ := editTurn(t, c.ws, func(o *Options) {
+			o.Preflight = c.on
+			o.Edit = func(root string, _ sandbox.Target) (EditKit, error) {
+				return EditKit{Shell: scriptShell{exit: c.exit, ran: &ran}, Engine: &perms.Engine{Root: root, Sandboxed: true}}, nil
+			}
+		}, goinfertest.Calls("", "d", "done", `{"reason":"x"}`), goinfertest.Calls("", "d2", "done", `{"reason":"x"}`)) // a second done: one with no change is refused once
+		var got []proto.Preflight
+		stop, requested := "", false
+		for _, ev := range evs {
+			v, _ := ev.Decode()
+			switch p := v.(type) {
+			case proto.Preflight:
+				got = append(got, p)
+			case proto.TurnEnd:
+				stop = p.StopReason
+			case proto.RequestSent:
+				requested = true
+			}
+		}
+		if stop != c.stop || requested != c.requested {
+			t.Errorf("%s: stop %q, requested %v; want %q, %v", c.name, stop, requested, c.stop, c.requested)
+		}
+		switch {
+		case c.outcome == "" && (len(got) != 0 || slices.Contains(ran, "go build ./...")):
+			t.Errorf("%s: preflight ran: %+v, %q", c.name, got, ran)
+		case c.outcome != "" && (len(got) != 1 || got[0].Outcome != c.outcome || got[0].Command != "go build ./..." ||
+			len(ran) == 0 || ran[0] != "go build ./..."):
+			t.Errorf("%s: recorded %+v, ran %q; want one %s check run first", c.name, got, ran, c.outcome)
+		}
+	}
+}

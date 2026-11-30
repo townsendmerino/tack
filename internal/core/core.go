@@ -79,6 +79,10 @@ type Options struct {
 	Edit func(root string, group sandbox.Target) (EditKit, error)
 	// EditTask makes every auto-mode session an edit task (loop.Config.EditTask): tool calls required, ended by done.
 	EditTask bool
+	// Preflight runs the workspace's build check once in the sandbox before a session's first request, and ends that turn
+	// before any request when the environment fails it (loop.Config.Preflight; preflight.go). Sessions that can run
+	// commands only, and never a subagent. It changes no request's bytes, so it is not an eval arm setting.
+	Preflight bool
 	// FitWindow caps every session's tool results at the room its window has left (loop.Config.FitWindow).
 	FitWindow bool
 	// StopRepeats ends a session's turn when one call repeats unchanged (loop.Config.StopRepeats).
@@ -993,6 +997,9 @@ func (c *Core) build(id proto.SessionID, log *store.Log, ws *tools.Workspace, cr
 		}
 		cfg.Perms, cfg.Mode, cfg.EditTask = kit.Engine, created.Mode, c.opt.EditTask
 		cfg.BuildAfterEdit, cfg.Shell = c.opt.BuildAfterEdit, kit.Shell
+		if c.opt.Preflight && created.Parent == "" {
+			cfg.Preflight = preflightCheck(kit.Shell, ws.Root())
+		}
 		s.kit = kit.Close
 		s.engine = kit.Engine
 		root := ws.Root()

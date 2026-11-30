@@ -484,6 +484,13 @@ Around the turn:
   `budget.exceeded` and asks the user. Tokens are what the server computed (prefilled plus output). *Proposed*
   defaults, in `config.toml`'s `[run]`: per turn 40 requests, 100 tool calls, 30 minutes, 200,000 tokens, 8 failed
   calls in a row; per session 2,000,000 tokens and 1,000 tool calls.
+- **Preflight** (`[run] preflight`, off by default). At a session's first turn, before any request, the workspace's
+  build check (`internal/tools/buildcheck.go:BuildCheck`, the one `tack doctor` runs) runs once in the session's own
+  sandboxed shell. Its result is a `preflight` event in the log and never enters the conversation, so the model's
+  requests are the same bytes with it on or off (`internal/loop/preflight_test.go`); it is therefore not an eval arm
+  setting. A failure the environment caused (`internal/shell/envfail.go:EnvironmentFailure`: the sandbox, a missing
+  toolchain, the network, its 2-minute cap) ends the turn `environment` before any request, so it is never charged to
+  the model, and `tack run` exits 8. A failure the code caused is recorded and the turn goes on.
 - **No request past the window.** Before each request, its prompt is estimated from the last reported prompt and
   the bytes added since, taken at 2 bytes a token so dense output errs toward counting; a resumed session restores
   that mark from its log. Past 90% of the served window it is counted with the server's `count_tokens`, and a request

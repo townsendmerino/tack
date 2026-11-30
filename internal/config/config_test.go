@@ -390,3 +390,14 @@ func TestTheTripwireThresholdIsTheOwnersAndDefaultsToThree(t *testing.T) {
 		}
 	}
 }
+
+// TestPreflightSetting: [run] preflight is off unless set.
+func TestPreflightSetting(t *testing.T) {
+	const server = "main = \"m\"\n[servers.m]\nkind = \"goinfer-remote\"\nurl = \"http://x\"\nmodel = \"q\"\n"
+	if c, err := load(t, server); err != nil || c.Run.Preflight {
+		t.Fatalf("unset: %v, %v", c.Run.Preflight, err)
+	}
+	if c, err := load(t, server+"[run]\npreflight = true\n"); err != nil || !c.Run.Preflight {
+		t.Fatalf("set: %v, %v", c, err)
+	}
+}

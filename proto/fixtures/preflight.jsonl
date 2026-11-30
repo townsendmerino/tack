@@ -1,0 +1,5 @@
+{"dir":"c2d","msg":{"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"session":"s_01JAFIXTURE0000000000000020","content":[{"type":"text","text":"Make Add add."}]}}}
+{"dir":"d2c","msg":{"jsonrpc":"2.0","id":1,"result":{"seq":2}}}
+{"dir":"d2c","msg":{"jsonrpc":"2.0","method":"session/event","params":{"session":"s_01JAFIXTURE0000000000000020","event":{"seq":2,"time":"2026-11-30T15:00:00Z","type":"user.message","payload":{"content":[{"type":"text","text":"Repository: w\n\nMake Add add."}]}}}}}
+{"dir":"d2c","msg":{"jsonrpc":"2.0","method":"session/event","params":{"session":"s_01JAFIXTURE0000000000000020","event":{"seq":3,"time":"2026-11-30T15:00:02Z","type":"preflight","cause":2,"payload":{"command":"go build ./...","outcome":"environment","reason":"the sandbox refused an operation it needs","output":"open /Users/o/.cache/x: operation not permitted"}}}}}
+{"dir":"d2c","msg":{"jsonrpc":"2.0","method":"session/event","params":{"session":"s_01JAFIXTURE0000000000000020","event":{"seq":4,"time":"2026-11-30T15:00:02Z","type":"turn.end","cause":2,"payload":{"stop_reason":"environment"}}}}}

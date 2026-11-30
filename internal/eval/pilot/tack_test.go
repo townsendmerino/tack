@@ -217,3 +217,10 @@ func TestSummarizeTackReadsTheTestReport(t *testing.T) {
 		}
 	}
 }
+
+// TestPreflightIsNotAnArmSetting: [run] preflight changes no request's bytes and is not something an arm may switch on.
+func TestPreflightIsNotAnArmSetting(t *testing.T) {
+	if RunSettings["preflight"] {
+		t.Fatal("preflight is an arm setting")
+	}
+}

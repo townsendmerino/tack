@@ -260,6 +260,11 @@ type Run struct {
 	// passes the changed packages' own tests (cmd/tack/bestof.go; calibration §15.3). 0 or 1 is one attempt, the default.
 	// It needs a clean git workspace: between attempts tack restores the tree to where it started.
 	BestOf int `toml:"best_of"`
+	// Preflight runs the workspace's build check (go build where there is a go.mod) once in the sandbox before a session's
+	// first request; when the environment fails it (the sandbox, a missing toolchain, the network) tack says so and ends that
+	// turn before any request, recorded as a preflight event, so it is never charged to the model (core.Options.Preflight).
+	// It changes no request's bytes. Default off; not an E1 arm setting.
+	Preflight bool `toml:"preflight"`
 }
 
 // MaxBestOf is the most attempts best_of may ask for.
