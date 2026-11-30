@@ -110,3 +110,38 @@ open are the owner's:
   which is what it says;
 - whether C12's 75% summarizing, which this read places near the 80th percentile of first edits, should go ahead as
   drafted.
+
+## Gate 0b: a trigger keyed on stuck behavior (fixed 2026-11-30 15:30 PST, before any reading)
+
+After the stop above, the owner chose to try a trigger keyed on stuck behavior (15:21), over the same 396 runs with
+the same tool. The candidates, gates and pick rule came from the owner through the coordinator. The precise readings
+below were written and committed before the tool was run with them.
+
+**Candidates** (each is recorded, whatever it shows):
+
+- **R3, R5:** the 3rd (5th) unchanged repeat of one call. Repeats are counted exactly as `loop.RepeatGuard` counts them:
+  the call's key is `loop.CallKey`, its result is the result less notes (`loop.StripNotes`), and a different result
+  starts its count again. R*k* fires when a result in request *i*'s results takes some call's count to *k*.
+  `stop_repeats` stops the turn when a count reaches 8 (`loop.RepeatLimit`).
+- **G4, G6:** the run has seen gold in the results of request *g*, the first such request, and then the results of
+  *k* more requests (*g*+1 to *g*+*k*) apply no file change.
+
+**When it fires.** The handoff replaces the explore budget and keeps the rest of proposal §2.1. It fires only in the
+explore phase, while the turn has applied no edit, and at most once per turn.
+- A trigger met in request *i*'s results fires before request *i*+1, provided no applied edit (the corrected rule
+  above) is in the results of requests 1 to *i*.
+- It counts as fired when the run sent request *i*+1. It also counts when request *i* was the run's last and its
+  results include a tool call, so that the loop would have sent another request had a guard or the window not stopped
+  it.
+
+**Gates** (each must pass):
+
+- (a) of passing runs, the share where the trigger never fired, meaning the first applied edit came first: at least 80%;
+- (b) of failing runs where it fired, the share that had seen gold before it fired: at least 70%;
+- (c) of failing runs, the share where it fired: at least 50%.
+
+**Pick:** among candidates passing all three, the highest (c). A tie goes to the earlier-firing candidate, the one with
+the lower mean fire request over the failing runs where it fired. If none passes, the handoff stops for good.
+
+**Also reported, never used for the pick:** each candidate's fires on passing runs after their first edit, if the
+explore-phase condition were dropped. This shows what that condition protects.
