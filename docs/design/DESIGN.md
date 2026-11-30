@@ -536,8 +536,9 @@ command line is a verification whatever the tests did.
 **What counts as a verification** (`internal/loop/verify.go:IsVerification`): a bash call whose command line, parsed by
 the permission engine's own parser, runs one of
 - `go build`, `go vet` or `go test`;
-- a short built-in list beside Go's: `pytest` (and `python -m pytest`), `npm test` and `pnpm test` (and `run test`),
-  `cargo build` and `cargo test`, `make test`;
+- in a workspace with no `go.mod` at its root, a short built-in list: `pytest` (and `python -m pytest`), `npm test` and
+  `pnpm test` (and `run test`), `cargo build` and `cargo test`, `make test`. In a Go workspace these do not count, so
+  every registered arm (each a Go repository) reads as it did;
 - one of the workspace's own verification commands, which only the owner declares, in his `config.toml`: `[[verify]]`
   with `workspace` and `commands` (a call counts when it runs the same program with at least the declared arguments). A
   repository's `.tack/config.toml` cannot name any, so an untrusted repository can't declare its own check. A refusal of
