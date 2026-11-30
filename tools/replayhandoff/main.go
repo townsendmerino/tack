@@ -23,6 +23,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/townsendmerino/tack/internal/eval/mine"
@@ -39,13 +40,16 @@ const (
 
 // step is one conversation request: its prompt in tokens (0 when the server never reported one, as for a request
 // refused as too long), whether a tool result it produced applied an edit, how many tool calls finished in its results,
-// and the highest unchanged-repeat count (loop.RepeatGuard) a result in them reached.
+// the highest unchanged-repeat count (loop.RepeatGuard) a result in them reached, and its finished bash calls and how
+// many of those write a file (shellWrites).
 type step struct {
-	request int
-	prompt  int
-	edited  bool
-	calls   int
-	repeats int
+	request     int
+	prompt      int
+	edited      bool
+	calls       int
+	repeats     int
+	shells      int
+	shellWrites int
 }
 
 // readSteps returns a run's conversation requests in order. With shellEdits, a finished bash call whose command writes a
@@ -92,8 +96,16 @@ func readSteps(eventsPath string, shellEdits bool) ([]step, error) {
 			cur := &steps[len(steps)-1]
 			c := calls[p.ID]
 			cur.calls++
-			// An edit's file state (loop.RepeatResult) is not in the log; it matters only after an applied edit, where
-			// the handoff no longer fires.
+			if c.Name == "bash" {
+				cur.shells++
+				if applied(c, p.Outcome, true) {
+					cur.shellWrites++
+				}
+			}
+			// The live loop's guard is reset per turn, and by a cliff compaction only for calls that reached RepeatLimit,
+			// after they passed any trigger's count; so this count is the loop's up to the first fire. An edit's file
+			// state (loop.RepeatResult) is not in the log; it matters only after an applied edit, where the handoff no
+			// longer fires.
 			n, _ := guard.Observe(loop.CallKey(c.Name, c.Input), loop.RepeatResult(loop.StripNotes(p.Result), ""))
 			cur.repeats = max(cur.repeats, n)
 			if applied(c, p.Outcome, shellEdits) {
@@ -265,6 +277,8 @@ func run(args []string, stdout io.Writer) int {
 	perJob := map[string]*tally{}
 	var jobs []string
 	missing, unknownTasks := 0, 0
+	var st stats
+	firePrompts := make([][]int, len(trigs)) // per trigger: the prompt of the request before each fire
 
 	for _, res := range fs.Args() {
 		f, err := os.Open(res)
@@ -319,8 +333,15 @@ func run(args []string, stdout io.Writer) int {
 				continue
 			}
 			h := place(steps, budgetTokens)
+			for _, s := range steps {
+				st.shells += s.shells
+				st.shellWrites += s.shellWrites
+			}
 			for i, tr := range trigs {
 				f := tr.fire(steps, m.GoldSeenByReq, true)
+				if f >= 2 {
+					firePrompts[i] = append(firePrompts[i], steps[f-2].prompt)
+				}
 				trigTallies[i].add(rec.Pass, f, tr.fire(steps, m.GoldSeenByReq, false), h.FirstEdit, goldBy(m.GoldSeenByReq, f))
 				d := trigDump{Job: jobName(res), Task: rec.Task, Arm: rec.Run.Arm, Rep: rec.Rep, Pass: rec.Pass, Trigger: tr.name, Fire: f, FirstEdit: h.FirstEdit, Requests: len(steps)}
 				b, _ := json.Marshal(d)
@@ -344,15 +365,27 @@ func run(args []string, stdout io.Writer) int {
 			for _, s := range steps[:h.FirstEdit] {
 				d.PeakToEdit = max(d.PeakToEdit, s.prompt)
 			}
+			if h.Unreported {
+				st.unreported++
+			}
+			if rec.Pass {
+				st.peaks = append(st.peaks, d.PeakToEdit)
+			}
 			b, _ := json.Marshal(d)
 			fmt.Fprintln(dumpW, string(b))
 		}
 		f.Close()
 	}
 
+	fmt.Fprintf(stdout, "shell commands: %d, of which write a file (ShellWrites): %d\n", st.shells, st.shellWrites)
 	if len(trigs) > 0 {
+		for i, tr := range trigs {
+			fmt.Fprintf(stdout, "%s: prompt of the request before the fire, over %d fires: %s\n", tr.name, len(firePrompts[i]), percentiles(firePrompts[i]))
+		}
 		return reportTriggers(stdout, trigs, trigTallies, missing, unknownTasks, *tasksFile)
 	}
+	fmt.Fprintf(stdout, "fires at a request with no reported prompt: %d\n", st.unreported)
+	fmt.Fprintf(stdout, "passing runs' largest prompt before the first edit: %s\n", percentiles(st.peaks))
 	fmt.Fprintf(stdout, "budget %.0f%% of %d = %d tokens; shell edits counted: %v\n\n", *budget*100, *window, budgetTokens, *shellEdits)
 	fmt.Fprintln(stdout, "job | pass | pass edited before budget | pass fired | fail | fail gold by budget | fail fired | fail fired with gold")
 	for _, j := range jobs {
@@ -430,4 +463,22 @@ func applied(c proto.ToolCall, outcome string, shellEdits bool) bool {
 		return loop.ShellWrites(in.Command)
 	}
 	return false
+}
+
+// stats is what the record cites beside the gates: shell commands and those that write, fires at a request with no
+// reported prompt, and each passing run's largest prompt before its first edit.
+type stats struct {
+	shells, shellWrites, unreported int
+	peaks                           []int
+}
+
+// percentiles is p25, p50, p75, p80, p90 and max of xs, each the value at rank floor(n*q) counting from 1, as the
+// record's first reading took them.
+func percentiles(xs []int) string {
+	if len(xs) == 0 {
+		return "none"
+	}
+	s := slices.Sorted(slices.Values(xs))
+	at := func(q float64) int { return s[max(int(float64(len(s))*q)-1, 0)] }
+	return fmt.Sprintf("n=%d p25=%d p50=%d p75=%d p80=%d p90=%d max=%d", len(s), at(.25), at(.5), at(.75), at(.8), at(.9), s[len(s)-1])
 }

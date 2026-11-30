@@ -50,10 +50,21 @@ its stopping rule were fixed in §2.4 before this read.
   - `go fix`, `go generate`, or `go mod tidy`, `edit` or `vendor`.
 
   A command that does not parse, or a target the replay cannot read, counts as a write. The code is
-  `tools/replayhandoff/shell.go:shellWrites`.
-- **Result: the two readings are identical, run by run.** Of the 1,304 shell commands in these runs, 6 write a file
-  (all `sed -i` on `docs/flags.md`). All 6 are in one passing run (task 1, `s152` A-2), after that run's first `edit`
-  at request 4. No run's first edit or fire point moved. No passing run lacks an applied edit under either rule.
+  `tools/replayhandoff/shell.go:shellWrites`, which the handoff's build moves into `internal/loop` as `ShellWrites`, so
+  the live loop uses the same rule.
+- **What the rule misses and over-counts.** It reads command text, not effects. It misses writes made through a wrapper
+  it does not open: `sh -c` and `bash -c` strings, `python -c`, `xargs`, `find -exec`, `make` and any script. It
+  over-counts commands that change nothing in the workspace:
+  - `git checkout -b`, which makes a branch;
+  - `rm`, `cp` or `touch` aimed outside the workspace by an absolute path other than `/dev` and `/tmp` (one in these
+    runs: a `touch` in Go's module cache);
+  - a redirect to `$TMPDIR` or any path it cannot read.
+  Over-counting can only move a first edit earlier, which favors the passing-run share.
+- **Result: the two readings are identical, run by run.** The tool counts 1,260 shell commands in the 396 scored runs,
+  and 7 of them write a file under the rule. Six are `sed -i` on `docs/flags.md`, all in one passing run (task 1, `s152`
+  A-2), after that run's first `edit` at request 4. The seventh is the module-cache `touch` above. No run's first edit
+  or fire point moved. No passing run lacks an applied edit under either rule. An earlier draft of this record gave
+  1,304 commands and 6 writes: that was a grep over every run directory, void runs included, not the tool's count.
 
 ## The read
 
@@ -162,7 +173,23 @@ with none missing.
 **The pick is R3,** the higher coverage of the two that pass. (b) is 100% for G4 and G6 by construction: they fire only
 after gold has been seen.
 
-**When R3 fires, the window is nearly full.** This was measured after the pick and is not part of the gate. Over the 162
+**What R3 means in calls.** A count of 3 is the third *unchanged repeat*, so R3 fires at the **4th identical call**
+whose result matches the previous one's. `stop_repeats`'s count of 8 is likewise the 9th such call.
+
+**The replay counts where the live loop counts** (checked after the read, at the review's request). The live loop resets
+its `RepeatGuard` in three places:
+
+- at each new turn, which the replay also does (`proto.UserMessage`);
+- for the calls a cliff compaction acts on (`compact_at_cliff`), and only for calls that reached the stop count of 8.
+  That is after the same call passed 3 and 5, so it cannot move a first R3 or R5 fire;
+- at the handoff itself, after the fire.
+
+The loop counts the result before notes, and the replay strips the logged notes (`loop.StripNotes`). An edit's file
+state (`loop.RepeatResult`) is not in the log, and it matters only after an applied edit, where the handoff no longer
+fires. So nothing was changed, and gate 0b was not re-read for this.
+
+**When R3 fires, the window is nearly full.** This was measured after the pick and is not part of the gate; the tool now
+prints it (`replayhandoff-v3-gate0b.txt`). Over the 162
 runs where R3 fires (159 failing, 3 passing), the prompt of the request before the fire has a median of 14,485 tokens
 (p25 14,230, p75 14,902, max 16,219), about 88% of 16,384. This has two consequences:
 
