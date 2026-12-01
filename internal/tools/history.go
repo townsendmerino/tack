@@ -143,8 +143,8 @@ func historyRequest(items []historyItem, n, offset, limit int) Result {
 		return errorf("request %d has %d lines; offset %d is past them", n, len(lines), offset)
 	}
 	to := len(lines)
-	if limit > 0 {
-		to = min(to, from+limit)
+	if limit > 0 && limit < to-from { // compared, never added: a model-given limit can be as large as an int holds
+		to = from + limit
 	}
 	var out strings.Builder
 	shown := from

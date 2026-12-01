@@ -192,3 +192,16 @@ func TestHistorySearchCountsLongHeaders(t *testing.T) {
 		t.Errorf("%d bytes over a %d-byte cap", len(r.Text), historyCap)
 	}
 }
+
+// TestHistoryTakesAHugeLimit: a limit the model gives as large as an int holds is taken as "to the end", not added to
+// the offset where it would overflow.
+func TestHistoryTakesAHugeLimit(t *testing.T) {
+	evs := historyLog(t)
+	if r := historyRun(t, evs, `{"request":2,"offset":9223372036854775807,"limit":-9223372036854775808}`); !r.IsError {
+		t.Errorf("an offset past the end: %+v", r)
+	}
+	r := historyRun(t, evs, `{"request":2,"offset":2,"limit":9223372036854775807}`)
+	if r.IsError || !strings.Contains(r.Text, "func TestFlaky") {
+		t.Errorf("%+v", r)
+	}
+}

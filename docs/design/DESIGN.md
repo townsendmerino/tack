@@ -520,7 +520,8 @@ Around the turn:
     TUI and daemon sessions, where each turn starts from the turns before it (`docs/design/proposal-interactive-profile-2026-12.md`;
     Francis, 2026-12-01). It is chosen by name (`[run] profile = "interactive-v1"`), is never a default and is in no
     eval arm: the three were screened on one-turn tasks only, and no interactive measurement exists. Explicit settings
-    still override it. The window is the server's, not the profile's.
+    still override it. The window is the server's, not the profile's. It is unmeasured, and may change until it is
+    measured; a measured profile is never edited.
   - **Instructions.** With no `--instructions`, a `tack run` under `instructions_head`, from the profile or the file,
     loads the instruction file's budgeted head, as the measured runs did (they passed `--instructions whole` with it on;
     `internal/eval/pilot/tack.go:RunTack` always passes it, so the arms' requests are unchanged:

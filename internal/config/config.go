@@ -361,13 +361,15 @@ type Run struct {
 const DefaultProfile = "bundle-v1"
 
 // Profiles are the named profiles, each the [run] settings it turns on; a setting it does not list stays as the file
-// sets it. bundle-v1 is the bundle as calibration §12.25 adopted it, on the evidence of
-// docs/measurements/e1-calibration-c6-powered-2026-10-31.md; a profile, once measured, is never edited: a changed
-// combination is a new name. none is the do-nothing arm, which the E1 runners pin (pilot.TackConfig). interactive-v1 is
-// bundle-v1 plus lean_results, mask_observations and summarize, for the owner's TUI and daemon sessions
-// (docs/design/proposal-interactive-profile-2026-12.md, decided 2026-12-01): each of the three was screened on one-turn
-// tasks only, so it is chosen by name, never a default, and in no eval arm. It also has history, the tool that gets back
-// what masking and summarizing set aside (Francis, 2026-12-01).
+// sets it.
+//   - bundle-v1 is the bundle as calibration §12.25 adopted it, on the evidence of
+//     docs/measurements/e1-calibration-c6-powered-2026-10-31.md. A measured profile is never edited: a changed
+//     combination is a new name.
+//   - none is the do-nothing arm, which the E1 runners pin (pilot.TackConfig).
+//   - interactive-v1 is bundle-v1 plus lean_results, mask_observations and summarize, and history, the tool that gets
+//     back what those set aside, for the owner's TUI and daemon sessions (docs/design/proposal-interactive-profile-2026-12.md).
+//     It is unmeasured: each of its settings was screened on one-turn tasks only, so it is chosen by name, never a
+//     default, and in no eval arm, and it may change until it is measured.
 var Profiles = map[string][]string{
 	"none": nil,
 	"bundle-v1": {"fit_window", "stop_repeats", "result_notes", "instructions_head", "refuse_duplicate_edits", "verify_done",
