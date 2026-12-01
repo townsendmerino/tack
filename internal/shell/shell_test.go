@@ -967,3 +967,27 @@ func TestARuleApprovedGoWriteThroughASymlinkIsRefusedAsItRuns(t *testing.T) {
 		t.Error("the binary was written outside the tree")
 	}
 }
+
+// TestEnvForGetsEachCommandsDirectory: EnvFor is asked, for each command, with the directory the command starts in (the
+// session's current one, which a cd in an earlier command moved), and what it returns reaches that command alone.
+func TestEnvForGetsEachCommandsDirectory(t *testing.T) {
+	s := session(t, false)
+	var dirs []string
+	s.EnvFor = func(dir string) []string {
+		dirs = append(dirs, dir)
+		if filepath.Base(dir) == "sub" {
+			return []string{"GOWORK=off"}
+		}
+		return nil
+	}
+	if r := runOK(t, s, "echo at-root:$GOWORK"); strings.TrimSpace(r.Output) != "at-root:" {
+		t.Fatalf("at the root: %q", r.Output)
+	}
+	runOK(t, s, "cd sub")
+	if r := runOK(t, s, "echo in-sub:$GOWORK"); strings.TrimSpace(r.Output) != "in-sub:off" {
+		t.Fatalf("in sub: %q", r.Output)
+	}
+	if len(dirs) != 3 || dirs[0] != s.Engine.Root || dirs[1] != s.Engine.Root || dirs[2] != filepath.Join(s.Engine.Root, "sub") {
+		t.Fatalf("EnvFor was asked with %q", dirs)
+	}
+}

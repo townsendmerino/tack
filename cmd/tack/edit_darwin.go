@@ -47,14 +47,18 @@ func editKit(stateDir, configDir string, read []string) func(root string, group 
 		}
 		// GOPROXY=off: the sandbox has no network, so a module missing from the cache fails as missing.
 		env := []string{"TMPDIR=" + tmp, "GOCACHE=" + gocache, "GOPROXY=off"}
-		gowork, note := goWorkEnv(root, read) // a go.work naming directories the sandbox cannot read: GOWORK=off, never a wider sandbox
-		if gowork != "" {
-			env = append(env, gowork)
+		_, note := goWorkEnv(root, read) // the owner's note, from the root, where commands start
+		gowork := perms.InheritedEnv("GOWORK", nil)
+		envFor := func(dir string) []string { // per command, from where it starts, as Go's own go.work lookup goes
+			if env, _ := goWorkEnvAt(dir, root, read, gowork); env != "" {
+				return []string{env}
+			}
+			return nil
 		}
 		cfg := sandbox.Config{Workspace: root, Temp: tmp, GoCache: gocache, Home: home, Tack: []string{stateDir, configDir},
 			Read: append(sandbox.ReadPaths(append(os.Environ(), env...), exe, home), read...)}
 		eng := &perms.Engine{Root: root, Path: os.Getenv("PATH"), Sandboxed: true}
-		sh := &shell.Session{Exe: exe, Args: []string{"shell"}, Engine: eng, Group: group, Env: env,
+		sh := &shell.Session{Exe: exe, Args: []string{"shell"}, Engine: eng, Group: group, Env: env, EnvFor: envFor,
 			Wrap: func(c *exec.Cmd, g, mark string) *exec.Cmd {
 				cc := cfg
 				cc.Group, cc.Mark = g, mark

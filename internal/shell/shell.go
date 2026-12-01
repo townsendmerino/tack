@@ -113,6 +113,10 @@ type Session struct {
 	Sweep func(sandbox.Target) (sandbox.Report, error)
 	Group sandbox.Target
 	Env   []string
+	// EnvFor, when set, adds environment for one command, given the directory it starts in (the session's current
+	// directory): cmd/tack's GOWORK decision, which depends on that directory as Go's own go.work lookup does. nil adds
+	// none.
+	EnvFor func(dir string) []string
 
 	mu    sync.Mutex
 	state State
@@ -182,6 +186,9 @@ func (s *Session) run(ctx context.Context, command string, timeout time.Duration
 	// The child, and so every command, starts with the short environment (perms.CommandEnv), not tack's; s.Env is tack's own
 	// additions for the sandbox.
 	cmd.Env = append(perms.CommandEnv(os.Environ(), s.Engine.EnvExtra), s.Env...)
+	if s.EnvFor != nil {
+		cmd.Env = append(cmd.Env, s.EnvFor(s.state.Dir)...)
+	}
 	target := sandbox.Target{Mark: sandbox.NewMark("c"), Since: time.Now()} // before the child exists
 	if s.Wrap != nil {
 		cmd = s.Wrap(cmd, s.Group.Mark, target.Mark)

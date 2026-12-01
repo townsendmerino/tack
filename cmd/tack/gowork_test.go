@@ -1,13 +1,11 @@
 package main
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 )
 
 // TestGoWorkDirs: the directories a go.work makes Go read: use in both forms, with a tab after the keyword, quoted paths
@@ -113,70 +111,51 @@ func TestGoWorkEnvOnTheOwnersLayout(t *testing.T) {
 	}
 }
 
-// TestGoWorkEnvSeesASubdirectory: a go.work below the workspace root applies to commands run under it, so one there
-// naming a directory outside the sandbox turns GOWORK off too, even with no go.work at or above the root. One where Go
-// itself does not look (testdata, a name starting with . or _) or in vendored code or build output (vendor,
-// node_modules, target, build, dist, out, bazel-*) does not count, so a fixture's go.work cannot switch off the root's.
-func TestGoWorkEnvSeesASubdirectory(t *testing.T) {
+// TestGoWorkEnvAtFollowsGosOwnLookup: the decision is per command, from the directory it starts in, by Go's rule: the
+// first go.work walking up from there, or $GOWORK. A stray go.work under examples/ naming an outside directory turns
+// GOWORK off for a command started in examples/ and leaves a command at the root alone; a subdirectory's go.work naming
+// only its own modules leaves Go's choice; GOWORK=off inherited uses none; an inherited GOWORK path outside the sandbox
+// turns it off. The same directories give the same answer every time: no walk, no bound.
+func TestGoWorkEnvAtFollowsGosOwnLookup(t *testing.T) {
 	top := t.TempDir()
 	ws := filepath.Join(top, "repo")
-	skipped := []string{".cache/x", "_old/a", "pkg/testdata/fixture", "vendor/y", "node_modules/z", "target/t", "build/b",
-		"dist/d", "out/o", "bazel-out/q"}
-	for _, d := range append([]string{"tools"}, skipped...) {
-		if err := os.MkdirAll(filepath.Join(ws, d), 0o755); err != nil {
+	examples, tools := filepath.Join(ws, "examples"), filepath.Join(ws, "tools")
+	for _, d := range []string{examples, tools, filepath.Join(examples, "deep", "er")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	// An absolute path, so every go.work below names a directory outside the workspace, whatever its depth.
-	outside := "go 1.27\nuse (\n\t.\n\t" + filepath.Join(top, "elsewhere") + "\n)\n"
-	for _, d := range skipped {
-		if err := os.WriteFile(filepath.Join(ws, d, "go.work"), []byte(outside), 0o644); err != nil {
+	write := func(p, body string) {
+		t.Helper()
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if env, note := goWorkEnv(ws, nil); env != "" {
-		t.Fatalf("go.work only in skipped directories: %q, %q", env, note)
-	}
-	if err := os.WriteFile(filepath.Join(ws, "tools", "go.work"), []byte(outside), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if env, note := goWorkEnv(ws, nil); env != "GOWORK=off" || !strings.Contains(note, filepath.Join("tools", "go.work")) {
-		t.Fatalf("a go.work in tools/ naming a directory outside: %q, %q", env, note)
-	}
-}
-
-// TestGoWorkWalkIsBounded: the walk below the root stops at its bounds. Past the entry or time bound it checks only the
-// go.work at or above the root and says so in a note; a go.work deeper than the depth bound is not searched. Each with
-// a go.work below that would otherwise turn GOWORK off.
-func TestGoWorkWalkIsBounded(t *testing.T) {
-	ws := filepath.Join(t.TempDir(), "repo")
-	deep := filepath.Join(ws, "a", "b", "c")
-	if err := os.MkdirAll(deep, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	for i := range 300 {
-		if err := os.WriteFile(filepath.Join(ws, fmt.Sprintf("f%03d.go", i)), []byte("package p\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := os.WriteFile(filepath.Join(deep, "go.work"), []byte("go 1.27\nuse ../../../../elsewhere\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if env, _ := goWorkEnvWithin(ws, nil, walkLimits{entries: 1000, depth: 12, time: time.Minute}); env != "GOWORK=off" {
-		t.Fatalf("unbounded enough: %q; want the deep go.work found", env)
-	}
-	for _, c := range []struct {
-		name string
-		lim  walkLimits
-		cut  string
+	write(filepath.Join(examples, "go.work"), "go 1.27\nuse (\n\t.\n\t"+filepath.Join(top, "elsewhere")+"\n)\n")
+	write(filepath.Join(tools, "go.work"), "go 1.27\nuse .\n")
+	cases := []struct {
+		name, dir, gowork, want string
 	}{
-		{"entries", walkLimits{entries: 50, depth: 12, time: time.Minute}, "more than 50 entries"},
-		{"time", walkLimits{entries: 1000, depth: 12, time: 0}, "more than 0s"},
-		{"depth", walkLimits{entries: 1000, depth: 2, time: time.Minute}, ""},
-	} {
-		env, note := goWorkEnvWithin(ws, nil, c.lim)
-		if env != "" || (c.cut == "") != (note == "") || !strings.Contains(note, c.cut) {
-			t.Errorf("%s: %q, %q; want Go's choice and a note naming %q", c.name, env, note, c.cut)
+		{"the root, with a stray go.work below", ws, "", ""},
+		{"examples, naming an outside directory", examples, "", "GOWORK=off"},
+		{"deep under examples: the same go.work", filepath.Join(examples, "deep", "er"), "", "GOWORK=off"},
+		{"tools, naming only itself", tools, "", ""},
+		{"examples, GOWORK=off inherited", examples, "off", ""},
+		{"the root, GOWORK naming examples' go.work", ws, filepath.Join(examples, "go.work"), "GOWORK=off"},
+		{"the root, GOWORK naming a file outside", ws, filepath.Join(top, "outside.work"), "GOWORK=off"},
+	}
+	write(filepath.Join(top, "outside.work"), "go 1.27\nuse ./repo\n")
+	for _, c := range cases {
+		for range 2 { // deterministic: the same answer twice
+			if env, note := goWorkEnvAt(c.dir, ws, nil, c.gowork); env != c.want || (env == "") != (note == "") {
+				t.Errorf("%s: %q, %q; want %q, with a note exactly when off", c.name, env, note, c.want)
+			}
 		}
+	}
+	// The session's note is the root's decision, as #260 had it: with a go.work above the root, the root uses it, and it
+	// is outside the workspace.
+	write(filepath.Join(top, "go.work"), "go 1.27\nuse ./repo\n")
+	if env, note := goWorkEnv(ws, nil); env != "GOWORK=off" || !strings.Contains(note, "outside the workspace") {
+		t.Errorf("the session's note: %q, %q", env, note)
 	}
 }

@@ -1024,10 +1024,13 @@ tool-use smoke set compares this merged set against the split one before it is f
     - Denied: everything else, the owner's other repositories included. Any path's metadata can still be read,
       since paths are resolved through their parents.
     - **A consequence:** a `go.work` that uses a checkout outside the workspace does not build in the sandbox unless
-      that checkout is in `[sandbox] read`. So when a `go.work` Go would use (the workspace's, the nearest above it, or
-      one in a subdirectory, which commands run there use) names a directory outside both, tack's commands run with
-      `GOWORK=off`: the workspace's `go.mod` and its pinned versions, as CI builds it. The owner gets a note at the
-      session's first turn naming the directory and the `[sandbox] read` entry that would let builds use it
+      that checkout is in `[sandbox] read`. So tack decides `GOWORK` for each command by Go's own rule, from the
+      directory the command starts in: the inherited `$GOWORK` if set, else the first `go.work` walking up from that
+      directory. When that file, or a directory it names, is outside both, that one command runs with `GOWORK=off`:
+      the module's `go.mod` and its pinned versions, as CI builds it; other commands are unchanged. A command that
+      `cd`s partway keeps the decision made where it started (`cmd/tack/gowork.go:goWorkEnvAt`, through
+      `internal/shell.Session.EnvFor`). The owner gets a note at the session's first turn when the workspace root's own
+      lookup is cut off, naming the directory and the `[sandbox] read` entry that would let builds use it
       (`cmd/tack/gowork.go:goWorkEnv`). The sandbox is never widened for a `go.work`: it is a file in or above the
       workspace, and content grants nothing.
     - **Why:** an E1 run's `bash` could read the E1 mirrors (fix commits and oracle tests), the task file and other
