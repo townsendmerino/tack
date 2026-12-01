@@ -1,15 +1,18 @@
 package core
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/townsendmerino/tack/internal/perms"
 	"github.com/townsendmerino/tack/internal/proto"
 	"github.com/townsendmerino/tack/internal/sandbox"
 	"github.com/townsendmerino/tack/internal/server/goinfer/goinfertest"
+	"github.com/townsendmerino/tack/internal/shell"
 )
 
 // TestPreflightThroughTheCore: Options.Preflight reaches the session's loop and runs the workspace's build check in the
@@ -72,5 +75,30 @@ func TestPreflightThroughTheCore(t *testing.T) {
 			len(ran) == 0 || ran[0] != "go build -o /dev/null ./..."):
 			t.Errorf("%s: recorded %+v, ran %q; want one %s check run first", c.name, got, ran, c.outcome)
 		}
+	}
+}
+
+// errShell fails every command with err, as a shell killed by its context does.
+type errShell struct{ err error }
+
+func (s errShell) Run(context.Context, string, time.Duration) (shell.Result, error) {
+	return shell.Result{Exit: -1}, s.err
+}
+
+// TestPreflightCheckCancelledIsNoResult: a check whose context was cancelled is no result at all, not the environment's
+// failure, though the shell's error would otherwise read as one.
+func TestPreflightCheckCancelledIsNoResult(t *testing.T) {
+	ws := t.TempDir()
+	if err := os.WriteFile(filepath.Join(ws, "go.mod"), []byte("module m\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	check := preflightCheck(errShell{context.Canceled}, ws)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if p := check(ctx); p != (proto.Preflight{}) {
+		t.Fatalf("cancelled: %+v", p)
+	}
+	if p := check(context.Background()); p.Outcome != proto.PreflightEnvironment {
+		t.Fatalf("not cancelled, the shell failing: %+v", p)
 	}
 }

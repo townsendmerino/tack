@@ -323,7 +323,7 @@ func (s *Session) Run(ctx context.Context) (string, error) {
 	cause := s.userSeq
 	first := s.turns == 0
 	s.turns++
-	var start time.Time // set once the turn's checks are done: the wall budget is the turn's own
+	start := s.cfg.Now() // before preflight: every way out, an early one too, measures from the turn's start
 	// turn.end is the turn's last act: once it is emitted the session may start the next turn (core's emitTurn), so
 	// nothing of this one may write shared state after it. ended keeps the deferred snapshot reset off that path.
 	ended := false
@@ -374,15 +374,15 @@ func (s *Session) Run(ctx context.Context) (string, error) {
 	if ctx.Err() != nil { // halted or cancelled before the turn began
 		return stopped()
 	}
-	if env, err := s.preflight(ctx, first, cause); err != nil {
+	env, err := s.preflight(ctx, first, cause)
+	switch {
+	case err != nil:
 		return fail("internal", err)
-	} else if env {
+	case ctx.Err() != nil: // halted or cancelled while the check ran: a cancel, whatever the check made of it
+		return stopped()
+	case env:
 		return end(proto.StopEnvironment)
 	}
-	if ctx.Err() != nil { // halted or cancelled while the check ran
-		return stopped()
-	}
-	start = s.cfg.Now()
 	bud := s.cfg.Budget
 	if err := bud.check(); err != nil {
 		return fail("internal", err)

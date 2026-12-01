@@ -9,9 +9,11 @@ import "strings"
 //   - tack's own shell could not find the command's program: `"name": executable file not found in $PATH` with exit
 //     127. A wrapper script that exits 127 because something it runs is missing is the code's: its shell says so in
 //     its own words ("command not found"), and tack's shell found the script;
-//   - the sandbox refused to start a program: exit 126 with "operation not permitted" (EPERM, the sandbox's refusal;
-//     a script without its execute bit gives "permission denied", the repository's own doing), or tack's shell's own
-//     `fork/exec <path>: operation not permitted`;
+//   - the sandbox refused to start a program: exit 126 with an unindented "<name>: operation not permitted" line from the
+//     shell that tried (EPERM, the sandbox's refusal; a script without its execute bit gives "permission denied", the
+//     repository's own doing); or an unindented "fork/exec <path>: operation not permitted" line from a toolchain that
+//     could not start a program it built, as go test prints for its test binary and then exits 1. A test's own failed
+//     exec is indented in its output, and tack's shell returns its own failed start as an error, not as output;
 //   - the Go toolchain's own error line ("go: " at the start, which go build and go test never indent) saying the
 //     sandbox refused an operation or a module fetch reached for the network.
 //
@@ -23,10 +25,10 @@ func EnvironmentFailure(r Result) string {
 		switch {
 		case r.Exit == 127 && strings.HasPrefix(line, `"`) && strings.HasSuffix(line, `": executable file not found in $PATH`):
 			return "a program it needs is not installed, or not on the sandbox's PATH: " + strings.TrimSuffix(line, ": executable file not found in $PATH")
-		case strings.HasPrefix(low, "fork/exec ") && strings.HasSuffix(low, ": operation not permitted"):
+		case r.Exit != 0 && strings.HasPrefix(low, "fork/exec ") && strings.HasSuffix(low, ": operation not permitted"):
 			return "the sandbox refused to start a program: " + line
-		case r.Exit == 126 && strings.Contains(low, "operation not permitted"):
-			return "the sandbox refused to start a program: " + strings.TrimSpace(line)
+		case r.Exit == 126 && !strings.HasPrefix(line, " ") && !strings.HasPrefix(line, "\t") && strings.HasSuffix(low, ": operation not permitted"):
+			return "the sandbox refused to start a program: " + line
 		}
 		rest, ok := strings.CutPrefix(line, "go: ")
 		if !ok {

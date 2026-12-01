@@ -77,3 +77,22 @@ func TestPreflightLeavesTheRequestsAsTheyWere(t *testing.T) {
 		}
 	}
 }
+
+// TestPreflightCancelledIsACancel: a turn cancelled while its preflight runs ends "cancelled", not "environment", even
+// when the check, cut short, reports the environment's failure; nothing of the check is recorded and nothing is sent.
+func TestPreflightCancelledIsACancel(t *testing.T) {
+	h := newHarness(t, Budget{}, goinfertest.Says("never asked"))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	h.sess.cfg.Preflight = func(context.Context) proto.Preflight {
+		cancel() // the user cancels while the build runs, and the killed build looks like the environment's failure
+		return proto.Preflight{Command: "go build ./...", Outcome: proto.PreflightEnvironment, Reason: "killed"}
+	}
+	stop, err := h.sess.Turn(ctx, "Fix it.")
+	if err != nil || stop != proto.StopCancelled {
+		t.Fatalf("stop %q, %v; want cancelled", stop, err)
+	}
+	if n := len(h.payloads(proto.EvPreflight)); n != 0 || len(h.script.Requests) != 0 {
+		t.Fatalf("%d preflight events, %d requests", n, len(h.script.Requests))
+	}
+}
