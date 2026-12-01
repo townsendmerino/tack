@@ -200,6 +200,9 @@ func doctorBuild(ctx context.Context, edit func(string, sandbox.Target) (core.Ed
 
 // doctorDaemon reports the daemon without starting one. None running is fine: a client starts it when it needs one.
 func doctorDaemon(stateDir, profile string) (string, error) {
+	if err := daemon.CheckSocketPath(daemon.SocketPath(stateDir)); err != nil { // connect would say only "invalid argument"
+		return "", err
+	}
 	c, err := daemon.Dial(stateDir, cliClient, nil, 0)
 	if errors.Is(err, daemon.ErrNotRunning) {
 		switch h, held := lockHolder(stateDir); {

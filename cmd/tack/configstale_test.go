@@ -163,7 +163,12 @@ func TestDoctorNamesTheConfigsProfileWithNoDaemon(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, c := range doctorChecks(cfg, t.TempDir(), t.TempDir(), t.TempDir(), false, time.Second) {
+	state, err := os.MkdirTemp("/tmp", "tk") // short: the daemon's socket path must fit 103 bytes, which t.TempDir on macOS does not
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(state) })
+	for _, c := range doctorChecks(cfg, t.TempDir(), state, t.TempDir(), false, time.Second) {
 		if c.name != "daemon" {
 			continue
 		}
@@ -173,4 +178,13 @@ func TestDoctorNamesTheConfigsProfileWithNoDaemon(t *testing.T) {
 		return
 	}
 	t.Fatal("no daemon check")
+}
+
+// TestDoctorSaysTheSocketPathIsTooLong: a state directory whose socket path is over the Unix limit is named as such by the
+// doctor's daemon line, not reported as connect's bare "invalid argument".
+func TestDoctorSaysTheSocketPathIsTooLong(t *testing.T) {
+	long := filepath.Join(t.TempDir(), strings.Repeat("d", 120))
+	if _, err := doctorDaemon(long, "bundle-v1"); err == nil || !strings.Contains(err.Error(), "can be at most 103") {
+		t.Errorf("%v", err)
+	}
 }
