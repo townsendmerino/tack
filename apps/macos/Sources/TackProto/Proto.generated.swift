@@ -469,11 +469,13 @@ public struct RequestSent: Codable, Equatable, Sendable {
     public var request: Int
     public var server: String
     public var model: String
+    public var prompt: Int?
 
     enum CodingKeys: String, CodingKey {
         case request = "request"
         case server = "server"
         case model = "model"
+        case prompt = "prompt"
     }
 }
 

@@ -53,8 +53,24 @@ type Config struct {
 type Verify struct {
 	// Workspace is the workspace's root, absolute or under ~/; it is stored cleaned, with symlinks resolved when it exists.
 	Workspace string `toml:"workspace"`
-	// Commands are its verification command lines, one or more, each a single line; a refusal of done asks for the first.
+	// Commands are its verification command lines, each a single line; a refusal of done asks for the first.
 	Commands []string `toml:"commands"`
+	// Build is its build check, one command line that builds and runs no tests: what `tack doctor` and [run] preflight
+	// run in the sandbox (tools.BuildCheck). They never run Commands, which may hold the task's own tests: a suite that
+	// fails before the fix would read as the environment's failure. Empty means Go's build where there is a go.mod.
+	Build string `toml:"build"`
+}
+
+// VerifyBuild is the build check the owner declared for the workspace at root ([[verify]] build), "" for none. root
+// matches as VerifyCommands matches it.
+func (c *Config) VerifyBuild(root string) string {
+	root = realPath(root)
+	for _, v := range c.Verify {
+		if v.Workspace == root {
+			return v.Build
+		}
+	}
+	return ""
 }
 
 // VerifyCommands is the verification commands the owner declared for the workspace at root, nil for none. root matches
@@ -313,6 +329,10 @@ type Run struct {
 	// passes the changed packages' own tests (cmd/tack/bestof.go; calibration §15.3). 0 or 1 is one attempt, the default.
 	// It needs a clean git workspace: between attempts tack restores the tree to where it started.
 	BestOf int `toml:"best_of"`
+	// FitReplyTokens is the reply fit_window's reserve allows for, in max_tokens' place (loop.Config.FitReplyTokens;
+	// docs/measurements/e1-window-estimate-2026-11-30.md). 0, the default, is max_tokens: the reserve as it was before
+	// the setting, so every registered arm and profile is unchanged. It does not change max_tokens. Not in any profile.
+	FitReplyTokens int `toml:"fit_reply_tokens"`
 	// Preflight runs the workspace's build check (go build where there is a go.mod) once in the sandbox before a session's
 	// first request; when the environment fails it (the sandbox, a missing toolchain, the network) tack says so and ends that
 	// turn before any request, recorded as a preflight event, so it is never charged to the model (core.Options.Preflight).
@@ -614,6 +634,9 @@ func (c *Config) validate() error {
 	if r.BestOf < 0 || r.BestOf > MaxBestOf {
 		return fmt.Errorf("run: best_of is %d; it must be 0 to %d", r.BestOf, MaxBestOf)
 	}
+	if r.FitReplyTokens < 0 || r.FitReplyTokens > 1<<20 {
+		return fmt.Errorf("run: fit_reply_tokens is %d; it must be 0 (max_tokens) to %d", r.FitReplyTokens, 1<<20)
+	}
 	if c.Run.SummaryRetrieveShare == 0 { // on c.Run: r is a copy
 		c.Run.SummaryRetrieveShare, r.SummaryRetrieveShare = DefaultSummaryRetrieveShare, DefaultSummaryRetrieveShare
 	}
@@ -712,8 +735,11 @@ func (c *Config) validateVerify() error {
 			return fmt.Errorf("verify[%d] workspace = %q: named twice", i, v.Workspace)
 		}
 		seen[w] = true
-		if len(v.Commands) == 0 {
-			return fmt.Errorf("verify[%d] (%s): no commands", i, v.Workspace)
+		if len(v.Commands) == 0 && v.Build == "" {
+			return fmt.Errorf("verify[%d] (%s): no commands and no build", i, v.Workspace)
+		}
+		if v.Build != "" && (strings.TrimSpace(v.Build) == "" || strings.ContainsAny(v.Build, "\r\n")) {
+			return fmt.Errorf("verify[%d] (%s): build %q is not one command line", i, v.Workspace, v.Build)
 		}
 		for _, cmd := range v.Commands {
 			if strings.TrimSpace(cmd) == "" || strings.ContainsAny(cmd, "\r\n") {

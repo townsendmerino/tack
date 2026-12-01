@@ -67,16 +67,38 @@ type App struct {
 	input         []rune
 	width, height int
 	quit          bool
+	// Now reads the time an event arrives at, which is when the status line's phase it starts began; nil means time.Now.
+	Now func() time.Time
+	// The clock: now is the last TickMsg, and since when the current phase began. The view keeps no clock; Frame gives it
+	// the elapsed time, now less since.
+	now, since time.Time
 }
 
-// Init starts nothing: the caller subscribes before it runs the program.
-func (a *App) Init() tea.Cmd { return nil }
+// TickMsg is the terminal layer's clock, once a second: the only time the screen reads, so the view stays a pure fold
+// of the session's events.
+type TickMsg time.Time
+
+// tick asks for the next TickMsg a second from now.
+func tick() tea.Cmd { return tea.Tick(time.Second, func(t time.Time) tea.Msg { return TickMsg(t) }) }
+
+// Init starts the clock; the caller subscribes before it runs the program.
+func (a *App) Init() tea.Cmd { return tick() }
 
 // Update folds in an event, a resize, a key or a prompt's answer.
 func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch m := msg.(type) {
+	case TickMsg:
+		a.now = time.Time(m)
+		if a.since.IsZero() {
+			a.since = a.now
+		}
+		return a, tick()
 	case EventMsg:
+		began := a.Screen.Status.Began
 		a.Screen.Apply(proto.Event(m))
+		if a.Screen.Status.Began != began {
+			a.since = a.arrived() // a new phase: its time counts from its event's arrival
+		}
 		if _, open := a.Screen.Pending(); !open {
 			a.rule = nil // the question is gone, answered elsewhere or ended: a rule for it would go to nothing
 		}
@@ -231,6 +253,9 @@ func (a *App) typing(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if text == "" {
 			return a, nil
 		}
+		if isLeaveWord(text) {
+			return a, a.leave()
+		}
 		if strings.HasPrefix(text, "//") {
 			text = text[1:] // a prompt that really starts with a slash
 		} else if cmd, handled, known := a.runSlash(text); handled {
@@ -276,6 +301,10 @@ func (a *App) typing(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 func (a *App) Frame() string {
 	if a.width <= 0 || a.height <= 0 {
 		return ""
+	}
+	a.Screen.Status.Elapsed = 0
+	if a.Screen.Status.Phase != "" && !a.since.IsZero() {
+		a.Screen.Status.Elapsed = a.now.Sub(a.since)
 	}
 	if a.height < 2 {
 		return a.Screen.Render(a.width, a.height)
@@ -348,3 +377,11 @@ func (a *App) steer(text string) tea.Cmd {
 
 // FollowupMsg is the answer to a Backend.Followup.
 type FollowupMsg struct{ Err error }
+
+// arrived is the time now, by Now.
+func (a *App) arrived() time.Time {
+	if a.Now != nil {
+		return a.Now()
+	}
+	return time.Now()
+}

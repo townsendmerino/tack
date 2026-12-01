@@ -78,6 +78,48 @@ func TestPreflightThroughTheCore(t *testing.T) {
 	}
 }
 
+// TestPreflightRunsTheDeclaredCheck: preflight runs the workspace's declared build check (Options.VerifyBuild), never
+// its [[verify]] commands, which may be the task's tests: with only a test suite declared, a Go workspace gets Go's build
+// and a workspace that is not Go gets no check at all.
+func TestPreflightRunsTheDeclaredCheck(t *testing.T) {
+	goWS := func() string {
+		ws := gitWorkspace(t, "")
+		if err := os.WriteFile(filepath.Join(ws, "go.mod"), []byte("module a\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return ws
+	}
+	for _, c := range []struct {
+		name, ws, build, want string // want: the command run, "" for none
+	}{
+		{"declared build", gitWorkspace(t, ""), "make build", "make build"},
+		{"a suite only, Go", goWS(), "", "go build -o /dev/null ./..."},
+		{"a suite only, not Go", gitWorkspace(t, ""), "", ""},
+	} {
+		var ran []string
+		evs, _ := editTurn(t, c.ws, func(o *Options) {
+			o.Preflight = true
+			o.VerifyCommands = func(string) []string { return []string{"make test"} }
+			o.VerifyBuild = func(string) string { return c.build }
+			o.Edit = func(root string, _ sandbox.Target) (EditKit, error) {
+				return EditKit{Shell: scriptShell{ran: &ran}, Engine: &perms.Engine{Root: root, Sandboxed: true}}, nil
+			}
+		}, goinfertest.Calls("", "d", "done", `{"reason":"x"}`), goinfertest.Calls("", "d2", "done", `{"reason":"x"}`))
+		var got []string
+		for _, ev := range evs {
+			if v, _ := ev.Decode(); ev.Type == proto.EvPreflight {
+				got = append(got, v.(proto.Preflight).Command)
+			}
+		}
+		if slices.Contains(ran, "make test") {
+			t.Errorf("%s: preflight ran the test suite: %q", c.name, ran)
+		}
+		if c.want == "" && len(got) != 0 || c.want != "" && (len(got) != 1 || got[0] != c.want) {
+			t.Errorf("%s: recorded %q, ran %q; want %q", c.name, got, ran, c.want)
+		}
+	}
+}
+
 // errShell fails every command with err, as a shell killed by its context does.
 type errShell struct{ err error }
 
@@ -92,7 +134,7 @@ func TestPreflightCheckCancelledIsNoResult(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(ws, "go.mod"), []byte("module m\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	check := preflightCheck(errShell{context.Canceled}, ws)
+	check := preflightCheck(errShell{context.Canceled}, ws, "")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if p := check(ctx); p != (proto.Preflight{}) {

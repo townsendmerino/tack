@@ -73,6 +73,7 @@ func TestLoadFailsLoudly(t *testing.T) {
 		"negative budget":            {"[servers.a]\nkind = \"goinfer-remote\"\nurl = \"u\"\n[run]\nmax_errors = -1\n", "negative"},
 		"best_of over the cap":       {"[servers.a]\nkind = \"goinfer-remote\"\nurl = \"u\"\n[run]\nbest_of = 6\n", "best_of is 6"},
 		"best_of negative":           {"[servers.a]\nkind = \"goinfer-remote\"\nurl = \"u\"\n[run]\nbest_of = -1\n", "best_of is -1"},
+		"fit_reply_tokens negative":  {"[servers.a]\nkind = \"goinfer-remote\"\nurl = \"u\"\n[run]\nfit_reply_tokens = -1\n", "fit_reply_tokens is -1"},
 		"a share over 50":            {"[servers.a]\nkind = \"goinfer-remote\"\nurl = \"u\"\n[run]\nsummary_retrieve_share = 60\n", "summary_retrieve_share is 60"},
 		"a negative subagent budget": {"[servers.a]\nkind = \"goinfer-remote\"\nurl = \"u\"\n[run]\nsubagent_requests = -1\n", "a budget is negative"},
 		"retrieve without summarize": {"[servers.a]\nkind = \"goinfer-remote\"\nurl = \"u\"\n[run]\nsummary_retrieve = true\n", "summary_retrieve needs summarize"},
@@ -550,5 +551,34 @@ func TestRunFailuresNameTheProfile(t *testing.T) {
 	}
 	if _, err := load(t, server+"[run]\nprofile = \"none\"\nsummary_retrieve = true\n"); err == nil || strings.Contains(err.Error(), "profile") {
 		t.Errorf("under none: %v", err)
+	}
+}
+
+// TestVerifyBuild: [[verify]] build is the workspace's build check, apart from its commands; an entry may hold only a
+// build; a blank or multi-line build is refused, and so is an entry with neither.
+func TestVerifyBuild(t *testing.T) {
+	base := "[servers.a]\nkind = \"goinfer-remote\"\nurl = \"u\"\n"
+	ws := t.TempDir()
+	c, err := load(t, base+"[[verify]]\nworkspace = "+strconv.Quote(ws)+"\ncommands = [\"make test\"]\nbuild = \"make build\"\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := c.VerifyBuild(ws); got != "make build" {
+		t.Errorf("build: %q", got)
+	}
+	if got := c.VerifyBuild(t.TempDir()); got != "" {
+		t.Errorf("another workspace: %q", got)
+	}
+	if c, err := load(t, base+"[[verify]]\nworkspace = \"/x\"\nbuild = \"make\"\n"); err != nil || c.VerifyBuild("/x") != "make" {
+		t.Errorf("a build alone: %v", err)
+	}
+	for name, body := range map[string]string{
+		"a blank build":    "[[verify]]\nworkspace = \"/x\"\nbuild = \" \"\n",
+		"a two-line build": "[[verify]]\nworkspace = \"/x\"\nbuild = \"make\\nrm -rf /\"\n",
+		"neither":          "[[verify]]\nworkspace = \"/x\"\n",
+	} {
+		if _, err := load(t, base+body); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
 	}
 }

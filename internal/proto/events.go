@@ -170,11 +170,13 @@ type ContextAssembled struct {
 // RequestSent records a request to the model server. Request counts the conversation's requests from 1; it is 0 for a
 // request made on the session's behalf outside the conversation (compaction's summarizer), which no request number
 // counts but whose usage the budgets do. A summarizer request that fails leaves its request.sent with no usage after
-// it.
+// it. Prompt is tack's estimate of the request's prompt in tokens, made before it is sent, for display while the server
+// reads it (DESIGN §10's status line); 0 when there is none. The usage event after the response has the server's count.
 type RequestSent struct {
 	Request int    `json:"request"`
 	Server  string `json:"server"`
 	Model   string `json:"model"`
+	Prompt  int    `json:"prompt,omitempty"`
 }
 
 // AssistantDelta is raw streamed text for the open block (live only). Index is the block's index in the response;

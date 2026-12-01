@@ -29,8 +29,8 @@ const (
 )
 
 // fitRoom is the bytes this response's tool results may take: the window, less the tokens the request and its reply
-// used, less the next reply's room (max_tokens plus fitMarginTokens), at the request's own bytes-per-token rate scaled
-// by fitRateScale. ok is false when the server does not say its window.
+// used, less the next reply's room (max_tokens, or Config.FitReplyTokens when set, plus fitMarginTokens), at the
+// request's own bytes-per-token rate scaled by fitRateScale. ok is false when the server does not say its window.
 func (s *Session) fitRoom(u proto.Usage, reqBytes int) (room int, ok bool) {
 	w := s.cfg.Source.Window()
 	if w <= 0 {
@@ -40,7 +40,11 @@ func (s *Session) fitRoom(u proto.Usage, reqBytes int) (room int, ok bool) {
 	if u.Prompt > 0 && reqBytes > 0 {
 		rate = min(max(fitRateScale*float64(reqBytes)/float64(u.Prompt), fitMinRate), fitMaxRate)
 	}
-	left := w - u.Prompt - u.Output - s.conv.MaxTokens - fitMarginTokens
+	reply := s.conv.MaxTokens
+	if s.cfg.FitReplyTokens > 0 {
+		reply = s.cfg.FitReplyTokens
+	}
+	left := w - u.Prompt - u.Output - reply - fitMarginTokens
 	return max(0, int(float64(left)*rate)), true
 }
 
@@ -127,4 +131,20 @@ func (s *Session) overWindow(ctx context.Context, srv server.Server, w, reqBytes
 	}
 	n, err := srv.CountTokens(ctx, s.conv.Request())
 	return err == nil && n > w
+}
+
+// promptEstimate is the next request's prompt in tokens, from its JSON size reqBytes, for request.sent's display, from
+// the last reported prompt (estPrompt) and its request's size (estBytes): a request that grew since adds its new bytes
+// at fitDefaultRate; one a compaction made smaller is that prompt scaled to its size, so the estimate comes down with
+// it. Before any report it is all the bytes at fitDefaultRate; 0 when there are no bytes to go on.
+func (s *Session) promptEstimate(reqBytes int) int {
+	switch {
+	case reqBytes <= 0:
+		return 0
+	case s.estPrompt <= 0 || s.estBytes <= 0:
+		return int(float64(reqBytes) / fitDefaultRate)
+	case reqBytes < s.estBytes:
+		return s.estPrompt * reqBytes / s.estBytes
+	}
+	return s.estPrompt + int(float64(reqBytes-s.estBytes)/fitDefaultRate)
 }

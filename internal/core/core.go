@@ -85,6 +85,8 @@ type Options struct {
 	Preflight bool
 	// FitWindow caps every session's tool results at the room its window has left (loop.Config.FitWindow).
 	FitWindow bool
+	// FitReplyTokens is fit_window's reply allowance (loop.Config.FitReplyTokens); 0 is max_tokens.
+	FitReplyTokens int
 	// StopRepeats ends a session's turn when one call repeats unchanged (loop.Config.StopRepeats).
 	StopRepeats bool
 	// MaskObservations compacts a session's history past 75% of the window (loop.Config.MaskObservations).
@@ -115,6 +117,9 @@ type Options struct {
 	// VerifyCommands gives a workspace's own verification commands, from the owner's config (config.Config.VerifyCommands):
 	// loop.Config.VerifyCommands for a session in root. Nil gives none.
 	VerifyCommands func(root string) []string
+	// VerifyBuild gives a workspace's declared build check (config.Config.VerifyBuild), which [run] preflight runs in
+	// place of Go's build; never its VerifyCommands, which may be tests. Nil gives none.
+	VerifyBuild func(root string) string
 	// FixTest makes every session a fix task's (tack fix): the named test's command line is done's check
 	// (loop.Config.FixTest). "" for none.
 	FixTest string
@@ -996,7 +1001,7 @@ func (c *Core) build(id proto.SessionID, log *store.Log, ws *tools.Workspace, cr
 		FindRelated: c.opt.FindRelated, CodeMode: c.opt.CodeMode}
 	to := ro // the session's tools; auto mode widens them
 	cfg := loop.Config{Source: src, Tools: tools.New(ro), ReadLines: ro.WholeReadLines(), WS: ws, Log: log,
-		Blobs: c.opt.Store.Blobs, Budget: c.opt.Budget, Sampling: c.opt.Sampling, Emit: bind.emitTurn, Record: bind.recordTurn, FitWindow: c.opt.FitWindow, StopRepeats: c.opt.StopRepeats, MaskObservations: c.opt.MaskObservations, Summarize: c.opt.Summarize, SummaryRetrieve: c.opt.SummaryRetrieve, Searcher: retrieve, CompactAtCliff: c.opt.CompactAtCliff, WidenRepeats: c.opt.WidenRepeats, ResultNotes: c.opt.ResultNotes,
+		Blobs: c.opt.Store.Blobs, Budget: c.opt.Budget, Sampling: c.opt.Sampling, Emit: bind.emitTurn, Record: bind.recordTurn, FitWindow: c.opt.FitWindow, FitReplyTokens: c.opt.FitReplyTokens, StopRepeats: c.opt.StopRepeats, MaskObservations: c.opt.MaskObservations, Summarize: c.opt.Summarize, SummaryRetrieve: c.opt.SummaryRetrieve, Searcher: retrieve, CompactAtCliff: c.opt.CompactAtCliff, WidenRepeats: c.opt.WidenRepeats, ResultNotes: c.opt.ResultNotes,
 		VerifyDone: c.opt.VerifyDone, RestateTask: c.opt.RestateTask, TripwireLimit: c.opt.TripwireThreshold}
 	if c.opt.VerifyCommands != nil {
 		cfg.VerifyCommands = c.opt.VerifyCommands(ws.Root())
@@ -1026,7 +1031,7 @@ func (c *Core) build(id proto.SessionID, log *store.Log, ws *tools.Workspace, cr
 		cfg.Perms, cfg.Mode, cfg.EditTask = kit.Engine, created.Mode, c.opt.EditTask
 		cfg.BuildAfterEdit, cfg.Shell = c.opt.BuildAfterEdit, kit.Shell
 		if c.opt.Preflight && created.Parent == "" {
-			cfg.Preflight = preflightCheck(kit.Shell, ws.Root())
+			cfg.Preflight = preflightCheck(kit.Shell, ws.Root(), c.verifyBuild(ws.Root()))
 		}
 		s.kit = kit.Close
 		s.engine = kit.Engine
@@ -1671,4 +1676,12 @@ func (c *Core) currentSymbol(root string, symbols tools.Symbols) tools.Symbols {
 		c.spans[root] = l
 	}
 	return l
+}
+
+// verifyBuild is Options.VerifyBuild for root, "" without one.
+func (c *Core) verifyBuild(root string) string {
+	if c.opt.VerifyBuild == nil {
+		return ""
+	}
+	return c.opt.VerifyBuild(root)
 }

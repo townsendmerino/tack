@@ -39,10 +39,8 @@ func (a *App) commands() []command {
 		}},
 		{"send", "start a waiting follow-up now: /send f1", func(a *App, args string) tea.Cmd { return a.followup(args, proto.FollowupSend) }},
 		{"drop", "drop a waiting follow-up: /drop f1", func(a *App, args string) tea.Cmd { return a.followup(args, proto.FollowupDrop) }},
-		{"quit", "leave the screen (also Ctrl-C)", func(a *App, _ string) tea.Cmd {
-			a.quit = true
-			return tea.Quit
-		}},
+		{"quit", "leave the screen (also /exit, a bare exit or quit, or Ctrl-C)", func(a *App, _ string) tea.Cmd { return a.leave() }},
+		{"exit", "leave the screen, as /quit does", func(a *App, _ string) tea.Cmd { return a.leave() }},
 	}, paneCommands()...)
 }
 
@@ -93,4 +91,17 @@ func (a *App) followup(args, action string) tea.Cmd {
 	}
 	b := a.Backend
 	return func() tea.Msg { return FollowupMsg{Err: b.Followup(id, action)} }
+}
+
+// leave quits the screen; the session runs on in the daemon, as after Ctrl-C.
+func (a *App) leave() tea.Cmd {
+	a.quit = true
+	return tea.Quit
+}
+
+// isLeaveWord reports whether text is "exit" or "quit" alone, in any case: someone leaving the screen, not a question for
+// the model. A longer prompt holding the word is sent as typed.
+func isLeaveWord(text string) bool {
+	w := strings.ToLower(strings.TrimSpace(text))
+	return w == "exit" || w == "quit"
 }

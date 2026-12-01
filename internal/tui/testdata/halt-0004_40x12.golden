@@ -1,6 +1,6 @@
-> Run the benchmarks.
 ● bash go test -bench . ./...
-  ⎿ error: ok x/bench 12.1s (+1 lines)
+  ⎿ error: ok x/bench 12.1s (+1 lines) ·
+  38s
 ■ halted by command: benchmarks are
 hogging the GPU
 ! the halt killed nothing (1 processes):

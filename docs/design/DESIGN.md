@@ -494,12 +494,16 @@ Around the turn:
   calls in a row; per session 2,000,000 tokens and 1,000 tool calls.
 - **Preflight** (`[run] preflight`, off by default). At a session's first turn, before any request, the workspace's
   build check (`internal/tools/buildcheck.go:BuildCheck`, the one `tack doctor` runs) runs once in the session's own
-  sandboxed shell. Its result is a `preflight` event in the log and never enters the conversation, so the model's
+  sandboxed shell. That check only ever builds: the `build` the owner declared for the workspace in `[[verify]]`, else
+  `go build` in a Go workspace, else none, with a note. It never runs `[[verify]]` `commands`, which may be the task's
+  own tests: a suite that fails before the fix would read as the environment's failure. Its result is a `preflight` event in the log and never enters the conversation, so the model's
   requests are the same bytes with it on or off (`internal/loop/preflight_test.go`); it is therefore not an eval arm
   setting. A failure the environment caused (`internal/shell/envfail.go:EnvironmentFailure`: a missing program, or
   the Go toolchain's own report of a sandbox refusal or a network fetch) ends the turn `environment` before any
   request, so it is never charged to the model, and `tack run` exits 8. A failure the code caused, a hang to the cap
-  included, is recorded and the turn goes on.
+  included, is recorded and the turn goes on. The check's time is not counted against the turn's wall budget: the
+  budget's clock starts after it, and it is the turn's only clock (`internal/loop/loop.go:Run`; `turn.end` records no
+  duration).
 - **Profiles.** `[run] profile` names a measured combination of the loop's on-or-off settings
   (`internal/config/config.go:Profiles`). `bundle-v1` is the bundle as calibration §12.25 adopted it: `fit_window`,
   `stop_repeats`, `result_notes`, `instructions_head`, `refuse_duplicate_edits`, `verify_done` and `edit_tolerances`.
@@ -587,7 +591,8 @@ the permission engine's own parser, runs one of
   makes the command not count. In a Go workspace none of these count, so every registered arm (each a Go repository)
   reads as it did;
 - one of the workspace's own verification commands, which only the owner declares, in the owner's `config.toml`:
-  `[[verify]]` with `workspace` and `commands`. A call counts when it runs the same program with the declared arguments
+  `[[verify]]` with `workspace` and `commands` (and an optional `build`, the workspace's build check for `tack doctor`
+  and preflight, which never run `commands`). A call counts when it runs the same program with the declared arguments
   first and in order; anything after them is allowed, so a declared bare program (`make`) counts with any arguments
   (`make clean`), and `make check` counts `make check -n` but not `make -j4 check`. tack resolves the declared lines once
   per session, and a line naming no program it finds is a notice for the owner and a line in the refusal, not a silent
@@ -1705,19 +1710,42 @@ and small, because tack's session model was drawn close to ACP's.
 - `tack models list|load|unload`, `tack servers add|list`.
 - `tack halt`, `tack resume`, `tack daemon start|stop|status|install|uninstall|logs`.
 - `tack doctor` — one line each, ok, FAIL or n/a: the config, the halt file, the daemon, each configured server
-  (answering and serving its model; an on-demand server counts as "not started yet" only when nothing listens;
-  never started, and a child's model loaded only under `-load`, which prints goinfer's own fit line, runs the child
-  from a directory of its own and refuses while a daemon is up), ken's index for the workspace, the sandbox, and the
-  workspace's build check run in the sandbox within `-cap`. The build check is `go build -o /dev/null ./...`, so it
-  writes nothing into the workspace. A failed build check says whether the environment caused it
-  (`internal/shell/envfail.go:EnvironmentFailure`: only a missing program or the Go toolchain's own unindented `go:`
-  line), it ran to the cap, or the code caused it. Built (`cmd/tack/doctor.go`); instruction files and their token
-  sizes against the window are not reported yet. ken's `doctor` and goinfer's `serve check` are the models.
+  (answering and serving its model; an on-demand server counts as "not started yet" only when nothing listens; never
+  started, and a child's model loaded only under `-load`, which prints goinfer's own fit line, runs the child from a
+  directory of its own and refuses while a daemon is up), ken's index for the workspace, the sandbox, and the
+  workspace's build check run in the sandbox within `-cap`. The build check is the workspace's `build` declared in
+  `[[verify]]`, never its `commands` (which may be its tests), else `go build -o /dev/null ./...`, which writes nothing into the workspace
+  (`internal/tools/buildcheck.go:BuildCheck`). A failed build check says whether the environment caused it
+  (`internal/shell/envfail.go:EnvironmentFailure`: tack's shell finding no program, the sandbox refusing an exec, or
+  the Go toolchain's own unindented `go:` line), it ran to the cap, or the code caused it. Built
+  (`cmd/tack/doctor.go`); instruction files and their token sizes against the window are not reported yet. ken's
+  `doctor` and goinfer's `serve check` are the models.
 - `tack acp`, `tack eval …` (§15), `tack eval models` (E0).
 
 **TUI** (Bubble Tea): the transcript; a multi-line composer where `@` completes files and symbols from ken and `/` runs
-commands; a status line (model and server, a model load in progress such as "loading model on nobara", mode, window fill and its reused share, ken state); toggled panes for the
+commands; a status line (model and server, a model load in progress such as "loading model on nobara", what is in flight, mode, window fill and its reused share, ken state); toggled panes for the
 inspector, changes and todos. Approvals appear inline with one-key answers: allow, deny, always, edit rule. The e key opens a one-line editor holding the rule allowing for the session would add (more than one: Tab cycles); Enter sends it, and the daemon holds it to a narrowing of what it listed (§6.6; `permission/respond`'s `rule`).
+
+**What is in flight** shows on the status line while a turn runs.
+- **A request** shows its number in the turn, its phase and the prompt's size: "request 2 · reading the prompt · ~2.4k
+  prompt". The phase is "reading the prompt" until the first streamed token, then "writing".
+- **Tools** show as "running bash" while one runs and as "running 3 tools" while more do; a call the screen never saw
+  is "a tool". Tools running together are one phase, from the first start to the last finish.
+- **The summarizer** shows as "summarizing".
+- **The prompt's size** is tack's estimate, made before the request is sent (`request.sent`'s `prompt`). It is taken
+  from the last reported prompt: a request grown since adds its new bytes, and one a compaction made smaller is that
+  prompt scaled to its size. The estimate keeps its own state, apart from the window's check (`overWindow`).
+- **Elapsed time** ticks beside the phase every second, from when its event arrived.
+- **Every phase clears** at the end of the turn, and also on an error the loop will not retry, a halt, a hold, a
+  budget, and the summarizer's answer or compaction, so no clock runs on for work that stopped.
+
+Notes:
+- **Where the time comes from.** The clock is the terminal layer's, a tick message into the model. The view stays a pure
+  fold of the session's events, and a recorded stream renders the same frame every time.
+- **Finished tools.** A finished tool's line ends with how long it ran, from its `tool.started` and `tool.finished` times.
+  A call written off after a crash shows no time.
+- **The limit.** goinfer streams a tool call only once it is complete, so for an answer that is all tool calls, "reading
+  the prompt" lasts until the call arrives, through the writing too.
 
 ---
 
@@ -2207,7 +2235,7 @@ and not adopted by a screen unless the row says so. `docs/design/p1-notes.md` ha
 | checkpoints (§6.8) | shadow-repository snapshots before `bash`, edit and write pre-images, `tack rewind` restoring files and forking the conversation | `snapshots` (on by default) | — |
 | instructions (§6.7) | head and sections of instruction files | `knowledge` (ADR-007), `section_search` | memory pins on code hashes; dreaming; skills, hooks, slash commands |
 | context (§7) | — | turn-1 injection (`inject_context`), the repo map (`repo_map`), masking (`mask_observations`, `compact_at_cliff`, `widen_repeats`), summarizing and re-retrieval (`summarize`, `summary_retrieve`) | the ledger and inspector; staleness (ken K3 is open); auto-context's modes; pinning what faults; the dead-weight trigger |
-| CLI and TUI (§10) | `tack run`, `daemon`, `serve`, `halt`, `resume`, `rewind`, `usage`, `eval`; the TUI: screen model and terminal layer (`internal/tui`, `tack` on a terminal) with inline approvals (a, s, d, and e to edit the rule), Esc to cancel, Enter during a run to queue a follow-up and Ctrl-S to steer (`/steer`, `/send`, `/drop`), `@` path completion, Shift+Tab to change mode (auto asks first), a multi-line composer, `/` commands (`/help`, `/cancel`, `/release`, `/quit`, and one per pane), and the todos, changes and inspector panes; `tack trust` | — | the TUI's start picker (`session/list` is built; the picker is not); `sessions`, `ctx`, `models`, `servers`, `doctor`, `acp` |
+| CLI and TUI (§10) | `tack run`, `daemon`, `serve`, `halt`, `resume`, `rewind`, `usage`, `eval`; the TUI: screen model and terminal layer (`internal/tui`, `tack` on a terminal) with inline approvals (a, s, d, and e to edit the rule), Esc to cancel, Enter during a run to queue a follow-up and Ctrl-S to steer (`/steer`, `/send`, `/drop`), `@` path completion, Shift+Tab to change mode (auto asks first), a multi-line composer, `/` commands (`/help`, `/cancel`, `/release`, `/quit` or `/exit`, and one per pane; a bare `exit` or `quit` leaves too), and the todos, changes and inspector panes; `tack trust` | — | the TUI's start picker (`session/list` is built; the picker is not); `sessions`, `ctx`, `models`, `servers`, `doctor`, `acp` |
 | clients (§9.4, §11) | generated Swift protocol types | — | `internal/render`, `internal/acp`, the macOS app |
 | evaluation (§15) | E0, the E1 pilot and calibration runners (the pilot's `-screen` runs the P1 screen's two arms on one server), the task miner, `calreport`, the replay tools, `tools/p1screen` (the screen's read, as registered) | — | the P1 screen's record. The screen is registered (`docs/measurements/e1-full-run-p1-rule-registration-2026-11-16.md`, amended 2026-11-18, 2026-11-21 and 2026-11-22) and **ran on 2026-11-29 (night)**; its results are in `~/tack-runs/e1/p1-screen-2026-11-25/runs/results.jsonl` on the Mac (the directory is named for the registration date, not the run date). The record and the read are not written; this table states no verdict |
 
@@ -2401,7 +2429,7 @@ App Store.
 | `model.status` | no (live only) | server, state (loading, ready), message such as "loading model on nobara": the status line |
 | `user.message` | yes | content blocks, attachments |
 | `context.assembled` | yes | composition by kind, items added, items now stale |
-| `request.sent` | yes | server, model, request seq |
+| `request.sent` | yes | server, model, request seq, the prompt's estimated tokens (display only; §10) |
 | `assistant.delta` | no (live only) | raw text for the open block |
 | `assistant.block` | no (live only; folded into `assistant.message`) | one parsed block |
 | `assistant.message` | yes | the model's exact raw content blocks, thinking included; rendered blocks are derived, not stored here |

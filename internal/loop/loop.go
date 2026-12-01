@@ -90,6 +90,9 @@ type Config struct {
 	// and every cut says how much it cut and how to narrow it. Off, results are capped by MaxResultBytes alone
 	// (calibration pre-registration §4.6).
 	FitWindow bool
+	// FitReplyTokens is the reply FitWindow's reserve allows for, in max_tokens' place; 0 is max_tokens, the reserve
+	// as it was before the setting (docs/measurements/e1-window-estimate-2026-11-30.md). It does not change max_tokens.
+	FitReplyTokens int
 	// StopRepeats ends a turn with repeat_loop when one call repeats RepeatLimit times with an unchanged result
 	// (RepeatGuard; calibration pre-registration §4.5).
 	StopRepeats bool
@@ -197,6 +200,9 @@ type Session struct {
 	// winPrompt is the last response's prompt tokens that the server reported (over 0), and winBytes its request's JSON
 	// bytes: what overWindow estimates the next request from. Unlike lastPrompt, Resume restores them from the log.
 	winPrompt, winBytes int
+	// estPrompt and estBytes are the same mark for request.sent's display estimate (promptEstimate), kept whether or not
+	// the window is known, so the estimate never moves the window's own state.
+	estPrompt, estBytes int
 	compacted           bool       // a compaction has run
 	maskFloor           int        // the prompt of the first response after the last compaction; 0 until it arrives
 	cliffNote           bool       // a result got fit_window's nearly-full note since the last request (Config.CompactAtCliff)
@@ -324,7 +330,6 @@ func (s *Session) Run(ctx context.Context) (string, error) {
 	cause := s.userSeq
 	first := s.turns == 0
 	s.turns++
-	start := s.cfg.Now() // before preflight: every way out, an early one too, measures from the turn's start
 	// turn.end is the turn's last act: once it is emitted the session may start the next turn (core's emitTurn), so
 	// nothing of this one may write shared state after it. ended keeps the deferred snapshot reset off that path.
 	ended := false
@@ -376,6 +381,10 @@ func (s *Session) Run(ctx context.Context) (string, error) {
 		return stopped()
 	}
 	env, err := s.preflight(ctx, first, cause)
+	// budgetFrom is the wall budget's clock. It starts after preflight's check, which is never the model's time, and it
+	// is the turn's only clock: the early ends above and below (an error, a cancel, environment) compute no duration,
+	// and turn.end records none.
+	budgetFrom := s.cfg.Now()
 	switch {
 	case err != nil:
 		return fail("internal", err)
@@ -422,7 +431,7 @@ func (s *Session) Run(ctx context.Context) (string, error) {
 		if s.draining.Load() {
 			return end(proto.StopShutdown)
 		}
-		switch el := s.cfg.Now().Sub(start); {
+		switch el := s.cfg.Now().Sub(budgetFrom); {
 		case requests >= bud.MaxRequests:
 			return trip("requests", float64(bud.MaxRequests), float64(requests))
 		case el >= bud.MaxWall:
@@ -454,11 +463,14 @@ func (s *Session) Run(ctx context.Context) (string, error) {
 				return stopped()
 			}
 		}
-		reqBytes := 0 // the request's size, for the window's bytes-per-token rate (fitRoom, overWindow)
+		// sentBytes is the request's JSON size, for request.sent's estimate (display only); reqBytes is the same when the
+		// window is known and 0 otherwise, as the window's rate (fitRoom) and its check (overWindow) take it.
+		sentBytes, reqBytes := 0, 0
+		if b, err := json.Marshal(s.conv.Request()); err == nil {
+			sentBytes = len(b)
+		}
 		if w := s.cfg.Source.Window(); w > 0 {
-			if b, err := json.Marshal(s.conv.Request()); err == nil {
-				reqBytes = len(b)
-			}
+			reqBytes = sentBytes
 			over := s.overWindow(ctx, srv, w, reqBytes)
 			if over || ctx.Err() != nil { // not sent: the session does not count the request
 				s.requests--
@@ -468,7 +480,8 @@ func (s *Session) Run(ctx context.Context) (string, error) {
 				return end(proto.StopWindowFull) // the server would refuse it as too long
 			}
 		}
-		reqEv, err := s.record(proto.EvRequestSent, cause, proto.RequestSent{Request: n, Server: srv.Name(), Model: s.conv.Model})
+		reqEv, err := s.record(proto.EvRequestSent, cause, proto.RequestSent{Request: n, Server: srv.Name(), Model: s.conv.Model,
+			Prompt: s.promptEstimate(sentBytes)})
 		if err != nil {
 			return proto.StopError, err
 		}
@@ -499,6 +512,9 @@ func (s *Session) Run(ctx context.Context) (string, error) {
 		s.noteUsage(u.Prompt)
 		if u.Prompt > 0 && reqBytes > 0 {
 			s.winPrompt, s.winBytes = u.Prompt, reqBytes
+		}
+		if u.Prompt > 0 && sentBytes > 0 {
+			s.estPrompt, s.estBytes = u.Prompt, sentBytes
 		}
 		if _, err := s.record(proto.EvUsage, reqEv.Seq, u); err != nil {
 			return proto.StopError, err
@@ -985,13 +1001,30 @@ func (s *Session) runTool(ctx context.Context, b proto.ModelBlock, callSeq int64
 	// A script's inner outputs (run_script) go to the blob store, durable before the call is recorded. The note naming them
 	// is added after any cut, its length reserved from the cut, so a cut never drops the handle and the result stays
 	// within the cap and fit_window's room.
-	note := ""
+	note, short := "", "" // short is the note without its prose: what is kept when the note itself is too long
 	if r.Outputs != "" && s.cfg.Blobs != nil {
-		h, err := s.cfg.Blobs.Put([]byte(escapeControl(r.Outputs)))
-		if err != nil {
-			return proto.ToolFinished{}, nil, tools.Result{}, err
+		if h, err := s.cfg.Blobs.Put([]byte(escapeControl(r.Outputs))); err == nil {
+			note = fmt.Sprintf("\n\n[tack: the script made %d calls; read_output with handle %q pages their whole outputs]", r.Calls, h)
+			short = fmt.Sprintf("\n\n[tack: outputs: read_output %q]", h)
+		} else {
+			// A store that fails loses the outputs, not the session: the call's own result stands. The model is told only
+			// that they were not stored; the store's error, which names its path, goes to the log.
+			note = fmt.Sprintf("\n\n[tack: the script made %d calls; their outputs could not be stored]", r.Calls)
+			short = "\n\n[tack: outputs not stored]"
+			if _, rerr := s.record(proto.EvError, callSeq, proto.ErrorEvent{Class: "internal",
+				Message: "run_script's outputs were not stored: " + err.Error()}); rerr != nil {
+				return proto.ToolFinished{}, nil, tools.Result{}, rerr
+			}
 		}
-		note = fmt.Sprintf("\n\n[tack: the script made %d calls; read_output with handle %q pages their whole outputs]", r.Calls, h)
+	}
+	// The note never takes more than half the cap, so what the script printed keeps at least the other half. It is never
+	// cut inside: its prose goes first, keeping the handle whole, and then the whole note. (MaxResultBytes is never 0
+	// here: New makes 0 its default.)
+	if half := s.cfg.MaxResultBytes / 2; len(note) > half {
+		note = short
+		if len(note) > half {
+			note = ""
+		}
 	}
 	if pick != nil { // chooses, on redacted and escaped text, what is shown (Config.CompactAtCliff's widening)
 		pick(&r)
