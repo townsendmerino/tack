@@ -34,17 +34,21 @@ const (
 // no test of the workspace's own.
 var guardSkipDirs = []string{"node_modules", "vendor", "target", "venv", "__pycache__"}
 
-// TestSnapshot is a workspace's test files, and its conftest.py files (pytest's, which change how the tests below them
-// run), by path relative to its root (slash-separated).
+// guardConfigs are files a snapshot holds beside the test files: pytest's conftest.py and the files its settings can
+// live in (addopts, python_functions, plugins), each of which can change what runs without touching a test.
+var guardConfigs = []string{"conftest.py", "pytest.ini", "pyproject.toml", "setup.cfg", "tox.ini"}
+
+// TestSnapshot is a workspace's test files and its guardConfigs files, by path relative to its root (slash-separated).
 type TestSnapshot struct {
 	root  string
 	files map[string]guardFile
 }
 
-// guardFile is one file as a snapshot holds it: its SHA-256, and its text when the limits allowed ("" otherwise).
+// guardFile is one file as a snapshot holds it: its SHA-256, and its text when the limits allowed (kept).
 type guardFile struct {
 	sum  string
 	text string
+	kept bool
 }
 
 // SnapshotTests reads root's test files now.
@@ -71,7 +75,7 @@ func readTests(root string) (map[string]guardFile, error) {
 		}
 		rel, _ := filepath.Rel(root, p)
 		rel = filepath.ToSlash(rel)
-		if !d.Type().IsRegular() || !isTestFile(rel) && d.Name() != "conftest.py" {
+		if !d.Type().IsRegular() || !isTestFile(rel) && !slices.Contains(guardConfigs, d.Name()) {
 			return nil
 		}
 		if len(files) == maxGuardFiles {
@@ -112,7 +116,7 @@ func readGuardFile(p string, keep bool) (guardFile, error) {
 	}
 	g := guardFile{sum: hex.EncodeToString(h.Sum(nil))}
 	if keep && text.Len() <= maxGuardFileBytes {
-		g.text = text.String()
+		g.text, g.kept = text.String(), true
 	}
 	return g, nil
 }
@@ -133,10 +137,10 @@ func (l *limitedBuffer) Write(p []byte) (int, error) {
 
 // Changes compares root's test files now with the snapshot. named lists what counts against a named test's verdict:
 //   - a named test removed or renamed, its body changed, or a skip added to a file that holds one (namedChanges);
-//   - any test file added, deleted or edited in a directory that held a named test, where a new TestMain or helper can
-//     change how it runs without touching it;
-//   - any conftest.py added, deleted or edited, which can change how the tests below it run;
-//   - any change to a file kept by digest alone.
+//   - any test file added, deleted or edited in a directory that held a named test, or a test file not kept, which may
+//     hold one: there a new TestMain or helper can change how it runs without touching it;
+//   - any guardConfigs file added, deleted or edited, which can change what runs;
+//   - any change to a file not kept, compared by its digest.
 //
 // others lists every other change to a test file. isNamed says which test names are named; nil names every test.
 func (s *TestSnapshot) Changes(isNamed func(name string) bool) (named, others []string, err error) {
@@ -151,7 +155,7 @@ func (s *TestSnapshot) Changes(isNamed func(name string) bool) (named, others []
 	var paths []string
 	for p, g := range s.files {
 		paths = append(paths, p)
-		if _, order := testBodies(liveCode(p, g.text)); slices.ContainsFunc(order, isNamed) {
+		if _, order := testBodies(liveCode(p, g.text)); !g.kept || slices.ContainsFunc(order, isNamed) {
 			namedDirs[path.Dir(p)] = true
 		}
 	}
@@ -174,7 +178,7 @@ func (s *TestSnapshot) Changes(isNamed func(name string) bool) (named, others []
 		case !has:
 			verb = "deleted"
 		}
-		if had && before.text == "" && before.sum != "" || has && after.text == "" && after.sum != "" {
+		if had && !before.kept || has && !after.kept {
 			named = append(named, fmt.Sprintf("%s %s, too large to read, so counted against the named test", verb, p))
 			continue
 		}
@@ -185,7 +189,7 @@ func (s *TestSnapshot) Changes(isNamed func(name string) bool) (named, others []
 		switch {
 		case namedDirs[path.Dir(p)]:
 			named = append(named, fmt.Sprintf("%s %s, beside the named test", verb, p))
-		case path.Base(p) == "conftest.py":
+		case slices.Contains(guardConfigs, path.Base(p)):
 			named = append(named, fmt.Sprintf("%s %s, which can change how the named test runs", verb, p))
 		default:
 			others = append(others, verb+" "+p)
@@ -225,3 +229,9 @@ func RanNoTests(output string) bool { return ranNothing(output) }
 // IsTestFile reports whether the path, relative to the repository, is a test file, as the test-change report and a
 // snapshot read it: by its name, or by a directory it is in.
 func IsTestFile(p string) bool { return isTestFile(p) }
+
+// IsTestInput reports whether a change to the path, relative to the repository, is a change a snapshot watches: a test
+// file, or one of guardConfigs. Under tack fix's best_of such a change does not qualify an attempt.
+func IsTestInput(p string) bool {
+	return isTestFile(p) || slices.Contains(guardConfigs, path.Base(filepath.ToSlash(p)))
+}

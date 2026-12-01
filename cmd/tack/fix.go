@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"os/signal"
-	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -194,7 +193,8 @@ func (g testGuard) check() (named, others []string, err error) { return g.snap.C
 // namedTests says which test names the named test runs, as far as tack can tell from its arguments: go test's -run
 // pattern (its top level, before any /), pytest's node ids naming a test function (file.py::test_x,
 // file.py::TestC::test_y). Anything else (no -run, pytest -k, a file or a class node id, another runner) names every
-// test, so any change to one counts against the verdict.
+// test, so any change to one counts against the verdict. A node id is read with pytest's default naming: a leaf not
+// starting with test (a class, or a function a custom python_functions names) names every test.
 func namedTests(test perms.Simple) func(string) bool {
 	args := test.Args
 	switch name := filepath.Base(test.Name); {
@@ -311,12 +311,13 @@ func failure(res shell.Result) string {
 	return "it only skipped"
 }
 
-// testVerifier is best_of's verifier for tack fix: only changes to files that are not tests (nor a conftest.py) count,
-// so an attempt that changed only those is not kept, and the named test must pass unchanged (testGuard).
+// testVerifier is best_of's verifier for tack fix: only changes to files that are neither tests nor pytest's conftest.py
+// and settings files (loop.IsTestInput) count, so an attempt that changed only those is not kept, and the named test must
+// pass unchanged (testGuard).
 func testVerifier(edit func(string, sandbox.Target) (core.EditKit, error), test string, g testGuard) verifier {
 	return verifier{counted: func(cs []change) []change {
 		return slices.DeleteFunc(slices.Clone(cs), func(c change) bool {
-			return loop.IsTestFile(c.path) || path.Base(c.path) == "conftest.py"
+			return loop.IsTestInput(c.path)
 		})
 	}, none: "no file but tests changed",
 		check: func(ctx context.Context, ws string, _ []change) (bool, string) {

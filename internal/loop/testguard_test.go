@@ -79,6 +79,11 @@ func TestTestSnapshot(t *testing.T) {
 		{"with no names known, any test change is named", "py/test_m.py", strings.Replace(guardPy, "y() == 2", "True", 1), nil, "test_y", ""},
 		{"ignored directories are not read", ".git/x_test.go", "", onlyA, "", ""},
 		{"dependencies are not read", "node_modules/m/test_z.py", "", onlyX, "", ""},
+		{"an empty test file elsewhere", "q/empty_test.go", "\n", onlyA, "", "q/empty_test.go"},
+		{"pytest.ini changed", "pytest.ini", "[pytest]\naddopts = -k nothing\n", onlyX, "pytest.ini", ""},
+		{"pyproject.toml changed", "pyproject.toml", "[tool.pytest.ini_options]\n", onlyX, "pyproject.toml", ""},
+		{"setup.cfg changed", "setup.cfg", "[tool:pytest]\n", onlyX, "setup.cfg", ""},
+		{"tox.ini changed", "py/tox.ini", "[pytest]\n", onlyX, "tox.ini", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			root := guardTree(t)
@@ -146,5 +151,39 @@ func TestTestSnapshotLargeFiles(t *testing.T) {
 	named, _, err := snap.Changes(func(n string) bool { return n == "test_x" })
 	if err != nil || len(named) != 1 || !strings.Contains(named[0], "p/big_test.go") {
 		t.Errorf("a change to a large file: %q, %v", named, err)
+	}
+}
+
+// TestTestSnapshotUnreadNamedFile: a test file whose text a snapshot did not keep may hold a named test, so its directory
+// counts as the named test's: a new TestMain beside it is no pass. An empty test file is read like any other: an empty
+// one added elsewhere is only reported.
+func TestTestSnapshotUnreadNamedFile(t *testing.T) {
+	root := guardTree(t)
+	mustDo(t, os.MkdirAll(filepath.Join(root, "big"), 0o755))
+	body := guardGo + strings.Repeat("// padding\n", maxGuardFileBytes/11+1)
+	mustDo(t, os.WriteFile(filepath.Join(root, "big", "a_test.go"), []byte(body), 0o644))
+	mustDo(t, os.WriteFile(filepath.Join(root, "p", "empty_test.go"), nil, 0o644))
+	snap, err := SnapshotTests(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g := snap.files["big/a_test.go"]; g.kept {
+		t.Fatal("a file over the limit was kept")
+	}
+	if g := snap.files["p/empty_test.go"]; !g.kept {
+		t.Fatal("an empty file was not kept")
+	}
+	mustDo(t, os.WriteFile(filepath.Join(root, "big", "zz_test.go"), []byte("package p\n\nfunc TestMain(m *testing.M) { os.Exit(0) }\n"), 0o644))
+	mustDo(t, os.MkdirAll(filepath.Join(root, "r"), 0o755))
+	mustDo(t, os.WriteFile(filepath.Join(root, "r", "empty_test.go"), nil, 0o644))
+	named, others, err := snap.Changes(func(n string) bool { return n == "TestA" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(named, func(s string) bool { return strings.Contains(s, "big/zz_test.go") }) {
+		t.Errorf("a TestMain beside an unread file holding the named test: named %q", named)
+	}
+	if !slices.Contains(others, "added r/empty_test.go") || slices.ContainsFunc(named, func(s string) bool { return strings.Contains(s, "r/empty_test.go") }) {
+		t.Errorf("an empty file elsewhere: named %q, others %q", named, others)
 	}
 }

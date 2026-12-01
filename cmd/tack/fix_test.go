@@ -315,12 +315,12 @@ func TestFixStopsOnOnlySkips(t *testing.T) {
 	}
 }
 
-// TestFixVerifierSkipsConftest: under best_of, a conftest.py is not a change that qualifies an attempt, as a test file
-// is not.
+// TestFixVerifierSkipsConftest: under best_of, a conftest.py or a pytest settings file is not a change that qualifies an
+// attempt, as a test file is not.
 func TestFixVerifierSkipsConftest(t *testing.T) {
 	var cmds []string
 	v := testVerifier(fixKit(t.TempDir(), &cmds), fixTest, testGuard{})
-	got := v.counted([]change{{path: "conftest.py"}, {path: "tests/conftest.py"}, {path: "pkg/a_test.go"}, {path: "pkg/a.go"}})
+	got := v.counted([]change{{path: "conftest.py"}, {path: "tests/conftest.py"}, {path: "pytest.ini"}, {path: "sub/pyproject.toml"}, {path: "pkg/a_test.go"}, {path: "pkg/a.go"}})
 	if len(got) != 1 || got[0].path != "pkg/a.go" {
 		t.Errorf("counted %v", got)
 	}
