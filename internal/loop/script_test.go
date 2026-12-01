@@ -218,7 +218,7 @@ func TestAScriptsOutputsThatCannotBeStoredEndNothing(t *testing.T) {
 	}
 	logged := false
 	for _, p := range h.payloads(proto.EvError) {
-		if e := p.(proto.ErrorEvent); e.Class == "internal" && strings.Contains(e.Message, "not stored") && strings.Contains(e.Message, blobs) {
+		if e := p.(proto.ErrorEvent); e.Class == proto.ErrorClassStore && strings.Contains(e.Message, "not stored") && strings.Contains(e.Message, blobs) {
 			logged = true
 		}
 	}
@@ -233,7 +233,7 @@ func TestAScriptsResultStaysWithinFitWindowsRoom(t *testing.T) {
 	h := scriptHarness(t, Budget{}, scriptCall("s1", "a = read(path=\"mcp/token_budget.go\")\nfor i in range(400):\n    print(\"line\", i, \"of the long output\")\n"), goinfertest.Says("done"))
 	h.sess.cfg.FitWindow = true
 	h.sess = New(h.sess.cfg)
-	h.script.Window = 2000 // a request of about 100 tokens: room of a few thousand bytes
+	h.script.Window = 1300 // prompt 100, reply 20, max_tokens 256 and the 512 margin leave 412 tokens: at most 2,472 bytes
 	if _, err := h.sess.Turn(context.Background(), "print a lot"); err != nil {
 		t.Fatal(err)
 	}
@@ -241,7 +241,16 @@ func TestAScriptsResultStaysWithinFitWindowsRoom(t *testing.T) {
 	if !fin.Truncated || !strings.Contains(fin.Result, "to fit the window") {
 		t.Fatalf("not cut to the window: %d bytes", len(fin.Result))
 	}
-	storedOutputs(t, h, fin)
+	marker := regexp.MustCompile(`\n\[… cut [^\]]*…\]\n`).FindString(fin.Result)
+	// The room is at most 412 tokens at fitMaxRate bytes a token: what the script printed and its note stay within it.
+	if n := len(fin.Result) - len(marker); n > 412*int(fitMaxRate) {
+		t.Errorf("%d bytes besides the cut marker, over the room's %d", n, 412*int(fitMaxRate))
+	}
+	if m := regexp.MustCompile(`read_output (with handle )?"([^"]+)"`).FindAllStringSubmatch(fin.Result, -1); len(m) == 0 {
+		t.Errorf("no handle in %q", fin.Result)
+	} else if _, err := h.st.Blobs.Get(m[len(m)-1][2]); err != nil {
+		t.Errorf("the last handle does not open the stored outputs: %v", err)
+	}
 }
 
 // TestAScriptsLongNoteKeepsItsHandleWhole: a note over half the cap loses its prose first and keeps the read_output
@@ -277,6 +286,16 @@ func TestAScriptsLongNoteKeepsItsHandleWhole(t *testing.T) {
 			}
 		case strings.Contains(fin.Result, "[tack: "):
 			t.Errorf("cap %d: a cut note in %q", c.cap, fin.Result)
+		default: // the note was dropped: the log says where the outputs went
+			logged := false
+			for _, p := range h.payloads(proto.EvError) {
+				if e := p.(proto.ErrorEvent); e.Class == proto.ErrorClassStore && strings.Contains(e.Message, "no room to name them") {
+					logged = true
+				}
+			}
+			if !logged {
+				t.Errorf("cap %d: the note was dropped and the log does not say where the outputs are", c.cap)
+			}
 		}
 	}
 }

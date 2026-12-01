@@ -261,7 +261,7 @@ func TestAScriptThatAllocatesTooMuchIsStopped(t *testing.T) {
 	st := tool.(scriptTool)
 	st.allocMax = 32 << 20
 	r := runScriptCtx(t, passThrough(s, ws), st, ws, "x = []\nfor i in range(1000):\n    x.append(\"y\" * (8 << 20))\nprint(len(x))\n")
-	if !r.IsError || !strings.Contains(r.Text, "memory backstop stopped the script") || !strings.Contains(r.Text, "more than 32 MiB") {
+	if !r.IsError || !strings.Contains(r.Text, ScriptBackstopMessage) || !strings.Contains(r.Text, "more than 32 MiB") {
 		t.Errorf("result %.300q", r.Text)
 	}
 }
@@ -299,5 +299,16 @@ func TestCappedNeverCutsACharacter(t *testing.T) {
 	got := c.b.String()
 	if !utf8.ValidString(got) || !strings.HasPrefix(got, "abcd\n[… past 5 bytes") {
 		t.Errorf("capped %q", got)
+	}
+}
+
+// TestCappedBacksOffAtMostACharacter: on bytes that are all continuation bytes (binary, or invalid UTF-8), the cut backs
+// off at most utf8.UTFMax-1 bytes, never to the start.
+func TestCappedBacksOffAtMostACharacter(t *testing.T) {
+	c := &capped{max: 8}
+	c.write("ab" + strings.Repeat("\x80", 20))
+	kept, _, _ := strings.Cut(c.b.String(), "\n[… past")
+	if len(kept) < 8-(utf8.UTFMax-1) {
+		t.Errorf("kept %d bytes of the 8 allowed: %q", len(kept), kept)
 	}
 }
