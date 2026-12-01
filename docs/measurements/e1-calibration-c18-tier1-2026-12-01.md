@@ -16,8 +16,8 @@ any run), and Francis's decision of 08:17: if this fails, code mode stops for go
   > - To look at several files or searches at once, write one run_script that calls them and prints only what matters.
 
   The request dumps show it as the system prompt's last line in every request of every run; only `loop.New`
-  writes the system prompt. It is set in `core.build`, which every session goes through, a `task` subagent included,
-  so a subagent with `run_script` gets the line as well.
+  writes the system prompt. Whether a `task` subagent with `run_script` gets the line is not tested; no tier-1 run used
+  `task`.
 - **Build and server:** tack dbf8f4d, built clean from a pinned clone on both machines. goinfer v0.24.1 on nobara,
   Qwen3.6-35B-A3B `q4_k_m` at `-ctx 16384`, `-moe-cache-experts`, thinking off, `cuda-resident (int4)`. The 30-minute
   cap, snapshots on.

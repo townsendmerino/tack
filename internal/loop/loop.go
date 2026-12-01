@@ -94,7 +94,7 @@ type Config struct {
 	// as it was before the setting (docs/measurements/e1-window-estimate-2026-11-30.md). It does not change max_tokens.
 	FitReplyTokens int
 	// CodeModeHint ends the system prompt with CodeModeHint when Tools has run_script (tools.Options.CodeMode); without
-	// run_script it changes nothing.
+	// run_script it changes nothing. New checks it once, when it builds the system prompt.
 	CodeModeHint bool
 	// StopRepeats ends a turn with repeat_loop when one call repeats RepeatLimit times with an unchanged result
 	// (RepeatGuard; calibration pre-registration §4.5).
