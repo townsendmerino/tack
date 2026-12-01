@@ -50,6 +50,9 @@ const (
 	EvSessionHeld         EventType = "session.held"
 	EvSessionReleased     EventType = "session.released"
 	EvModelStatus         EventType = "model.status"
+	EvUserSteer           EventType = "user.steer"
+	EvFollowupQueued      EventType = "followup.queued"
+	EvFollowupResolved    EventType = "followup.resolved"
 )
 
 // EventSpec describes an event type: its payload, whether the log persists it (live-only events are streamed and
@@ -90,6 +93,9 @@ var EventTypes = map[EventType]EventSpec{
 	EvTripwireHit:         {reflect.TypeFor[TripwireHit](), true, true},
 	EvSessionHeld:         {reflect.TypeFor[SessionHeld](), true, true},
 	EvSessionReleased:     {reflect.TypeFor[SessionReleased](), true, true},
+	EvUserSteer:           {reflect.TypeFor[UserSteer](), true, false},
+	EvFollowupQueued:      {reflect.TypeFor[FollowupQueued](), true, false},
+	EvFollowupResolved:    {reflect.TypeFor[FollowupResolved](), true, false},
 }
 
 // ModelStatus is how a session's model server stands while a turn waits on it (DESIGN §8.2, §10), live only, for the
@@ -128,6 +134,26 @@ type SessionCreated struct {
 // UserMessage is the user's message that starts a turn.
 type UserMessage struct {
 	Content []ContentBlock `json:"content"`
+}
+
+// UserSteer is steering delivered to the running turn (session/steer): its text joined the user message that answers
+// the previous response's tool calls, after their results. Its cause is the turn's user.message.
+type UserSteer struct {
+	Content []ContentBlock `json:"content"`
+}
+
+// FollowupQueued is a prompt queued while a turn ran (session/prompt with queue, or steering the turn ended before
+// delivering): the next task, waiting. ID names it for session/followup and followup.resolved.
+type FollowupQueued struct {
+	ID      string         `json:"id"`
+	Content []ContentBlock `json:"content"`
+}
+
+// FollowupResolved takes a follow-up off the queue: Action "send" when it started as a turn (on its own after a turn
+// that ended normally, or by session/followup), "drop" when the user dropped it.
+type FollowupResolved struct {
+	ID     string `json:"id"`
+	Action string `json:"action"`
 }
 
 // ContextAssembled records a request's composition before it is sent: tokens by ledger kind (DESIGN §7.1) and their

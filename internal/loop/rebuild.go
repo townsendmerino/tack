@@ -38,12 +38,16 @@ func rebuild(evs []proto.Event, workspaceRoot string, base server.Conversation) 
 	cuts := &st.cuts
 	var made []int64 // the seq of every event that made or added to a message
 	turns := 0
+	// answered says every pending call has its result: the answer is made at the next event that is not user.steer, with
+	// the steering recorded between (steers), as the live loop joins it after the results (Session.deliverSteers).
+	answered := false
+	var steers []string
 	flush := func() error {
 		if len(results) == 0 {
 			return nil
 		}
-		err := conv.AnswerTools(results)
-		results = nil
+		err := conv.AnswerTools(results, steers...)
+		results, steers, answered = nil, nil, false
 		return err
 	}
 	for _, ev := range evs {
@@ -51,7 +55,20 @@ func rebuild(evs []proto.Event, workspaceRoot string, base server.Conversation) 
 		if err != nil {
 			return nil, st, fmt.Errorf("rebuild: seq %d: %w", ev.Seq, err)
 		}
+		if answered && ev.Type != proto.EvUserSteer {
+			if err := flush(); err != nil {
+				return nil, st, fmt.Errorf("rebuild: seq %d: %w", ev.Seq, err)
+			}
+		}
 		switch p := v.(type) {
+		case proto.UserSteer:
+			if !answered {
+				return nil, st, fmt.Errorf("rebuild: seq %d: steering outside a tool answer", ev.Seq)
+			}
+			made = append(made, ev.Seq)
+			for _, b := range p.Content {
+				steers = append(steers, b.Text)
+			}
 		case proto.UserMessage:
 			var text strings.Builder
 			for _, b := range p.Content {
@@ -71,11 +88,7 @@ func rebuild(evs []proto.Event, workspaceRoot string, base server.Conversation) 
 		case proto.ToolFinished:
 			made = append(made, ev.Seq)
 			results = append(results, server.ToolResult{ID: p.ID, Result: p.Result, IsError: p.Outcome != proto.OutcomeOK})
-			if len(results) == len(conv.Pending()) {
-				if err := flush(); err != nil {
-					return nil, st, fmt.Errorf("rebuild: seq %d: %w", ev.Seq, err)
-				}
-			}
+			answered = len(results) == len(conv.Pending())
 		case proto.Compaction:
 			for _, m := range p.Masked {
 				if !conv.ReplaceResult(m.ID, m.Stub) {
@@ -111,6 +124,11 @@ func rebuild(evs []proto.Event, workspaceRoot string, base server.Conversation) 
 			if err := conv.EndTurn(); err != nil {
 				return nil, st, fmt.Errorf("rebuild: seq %d: %w", ev.Seq, err)
 			}
+		}
+	}
+	if answered {
+		if err := flush(); err != nil {
+			return nil, st, fmt.Errorf("rebuild: the last tool answer: %w", err)
 		}
 	}
 	// A crash mid-turn: answer what finished, and mark the rest outcome unknown.

@@ -176,7 +176,8 @@ type Session struct {
 	pruned   bool        // Config.Snapshots has pruned its old checkpoints for this session
 	draining atomic.Bool // Drain was called: the running turn stops between steps
 	cfg      Config
-	declared verifiers // Config.VerifyCommands, resolved once by New
+	declared verifiers  // Config.VerifyCommands, resolved once by New
+	steers   steerQueue // steering waiting for the running turn's next request boundary (steer.go)
 	conv     *server.Conversation
 	requests int // requests sent in the session so far
 	tokens   int // tokens the server computed in the session so far (Budget)
@@ -743,7 +744,11 @@ func (s *Session) Run(ctx context.Context) (string, error) {
 				lastFailed = ""
 			}
 		}
-		if err := s.conv.AnswerTools(results); err != nil {
+		steers, err := s.deliverSteers(cause) // after this response's results, in the same message (DESIGN §6.3)
+		if err != nil {
+			return fail("internal", err)
+		}
+		if err := s.conv.AnswerTools(results, steers...); err != nil {
 			return fail("internal", err)
 		}
 		if finished {

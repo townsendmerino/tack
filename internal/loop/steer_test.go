@@ -1,0 +1,62 @@
+package loop
+
+import (
+	"context"
+	"encoding/json"
+	"testing"
+
+	"github.com/townsendmerino/tack/internal/proto"
+	"github.com/townsendmerino/tack/internal/server/goinfer/goinfertest"
+)
+
+// TestASteerEntersAfterTheToolResults: steering sent while the turn runs enters the next request after the results that
+// answer the response before it, in the same user message, never before them; it is recorded as user.steer, and the
+// log rebuilds the same conversation.
+func TestASteerEntersAfterTheToolResults(t *testing.T) {
+	h := newHarness(t, Budget{},
+		goinfertest.Calls("", "t1", "grep", `{"pattern":"func applyTokenBudget"}`),
+		goinfertest.Says("Looking at tests instead."))
+	h.sess.Steer("look at the tests instead") // sent mid-turn: it waits for the first boundary
+	if stop, err := h.sess.Turn(context.Background(), "Where is applyTokenBudget?"); err != nil || stop != proto.StopEndTurn {
+		t.Fatalf("stop %q, %v", stop, err)
+	}
+	if len(h.script.Requests) != 2 {
+		t.Fatalf("%d requests", len(h.script.Requests))
+	}
+	var req struct {
+		Messages []struct {
+			Content []map[string]any `json:"content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(h.script.Requests[1], &req); err != nil {
+		t.Fatal(err)
+	}
+	last := req.Messages[len(req.Messages)-1].Content
+	if len(last) != 2 || last[0]["type"] != "tool_result" || last[1]["type"] != "text" || last[1]["text"] != "look at the tests instead" {
+		t.Fatalf("the answer to t1 is %v; want its result, then the steer", last)
+	}
+	if got := h.payloads(proto.EvUserSteer); len(got) != 1 {
+		t.Fatalf("%d user.steer events", len(got))
+	}
+	if left := h.sess.TakeSteers(); len(left) != 0 {
+		t.Fatalf("delivered steering left in the queue: %q", left)
+	}
+	h.checkRebuild(t)
+}
+
+// TestASteerTheTurnDidNotReachStaysWithTheCaller: a turn that ends with no tool call has no boundary to deliver steering
+// at; it is not recorded, and TakeSteers returns it for the caller to queue as a follow-up.
+func TestASteerTheTurnDidNotReachStaysWithTheCaller(t *testing.T) {
+	h := newHarness(t, Budget{}, goinfertest.Says("done already"))
+	h.sess.Steer("also check the README")
+	if stop, err := h.sess.Turn(context.Background(), "hi"); err != nil || stop != proto.StopEndTurn {
+		t.Fatalf("stop %q, %v", stop, err)
+	}
+	if got := h.payloads(proto.EvUserSteer); len(got) != 0 {
+		t.Fatalf("recorded %v", got)
+	}
+	if left := h.sess.TakeSteers(); len(left) != 1 || left[0] != "also check the README" {
+		t.Fatalf("left %q", left)
+	}
+	h.checkRebuild(t)
+}
