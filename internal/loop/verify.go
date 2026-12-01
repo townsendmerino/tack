@@ -426,7 +426,7 @@ func RunsTest(eng *perms.Engine, test, command string) bool {
 	for _, s := range eng.Analyze(command) {
 		switch {
 		case s.Builtin == "cd":
-		case s.Program == want[0].Program && hasInOrder(s, want[0].Args) && !addsSelection(s.Args, want[0].Args):
+		case s.Program == want[0].Program && hasInOrder(s, want[0].Args) && !addsSelection(filepath.Base(want[0].Name), s.Args, want[0].Args):
 			ran++
 		default:
 			return false
@@ -449,22 +449,30 @@ func hasInOrder(s perms.Simple, args []string) bool {
 	return i == len(args)
 }
 
-// selectionFlags are test-runner flags that change which tests run, or whether and how: go test's (-run, -skip, -list,
-// -exec) and pytest's (-k, --deselect, --collect-only and its short --co).
-var selectionFlags = []string{"-run", "-skip", "-list", "-exec", "-k", "--deselect", "--collect-only", "--co"}
+// Test-runner flags that change which tests run, or whether and how, by runner: go test's (-c compiles and runs nothing,
+// -tags can bring back a file a build constraint dropped, -args passes the rest to the test binary), and pytest's,
+// which select, change its settings or plugins (-o, -p, --noconftest, --confcutdir), or skip what ran before (--sw,
+// --lf).
+var (
+	goSelection     = []string{"-run", "-skip", "-list", "-exec", "-c", "-tags", "-args"}
+	pytestSelection = []string{"-k", "-m", "-o", "-p", "--override-ini", "--deselect", "--collect-only", "--co", "--lf",
+		"--last-failed", "--noconftest", "--sw", "--stepwise", "--ignore", "--ignore-glob", "--confcutdir"}
+)
 
-// addsSelection reports whether a call's args change what the named test's args select: a selection flag more often
-// than the test has it (a second -run wins over the first), in either spelling (-run=X, go's --run), or -count 0, which
-// runs nothing.
-func addsSelection(args, test []string) bool {
+// addsSelection reports whether a call's args, to the runner prog (the program's name), change what the named test's
+// args select: a selection flag more often than the test has it (a second -run wins over the first), or go test's
+// -count 0, which runs nothing. Each runner's own spellings count: go's -run=X and --run; pytest's attached short
+// flags (-kEXPR, -pno:x) and its long options abbreviated, as argparse takes them (--desel). A runner other than go
+// and pytest is read with both lists.
+func addsSelection(prog string, args, test []string) bool {
+	goList, pyList := prog != "pytest" && prog != "py.test" && !slices.Contains(test, "pytest"), prog != "go"
 	count := func(as []string) map[string]int {
 		m := map[string]int{}
 		for _, a := range as {
-			name, _, _ := strings.Cut(a, "=")
-			if strings.HasPrefix(name, "--") && slices.Contains(selectionFlags, name[1:]) {
-				name = name[1:]
+			if name := selectionFlag(a, goSelection, false); goList && name != "" {
+				m[name]++
 			}
-			if slices.Contains(selectionFlags, name) {
+			if name := selectionFlag(a, pytestSelection, true); pyList && name != "" {
 				m[name]++
 			}
 		}
@@ -476,10 +484,32 @@ func addsSelection(args, test []string) bool {
 			return true
 		}
 	}
-	for i, a := range args {
-		if a == "-count=0" || a == "--count=0" || (a == "-count" || a == "--count") && i+1 < len(args) && args[i+1] == "0" {
-			return true
+	if goList {
+		for i, a := range args {
+			if a == "-count=0" || a == "--count=0" || (a == "-count" || a == "--count") && i+1 < len(args) && args[i+1] == "0" {
+				return true
+			}
 		}
 	}
 	return false
+}
+
+// selectionFlag is the flag of list that a is, in any spelling its runner takes (pytest's with pytest), or "".
+func selectionFlag(a string, list []string, pytest bool) string {
+	name, _, _ := strings.Cut(a, "=")
+	switch {
+	case slices.Contains(list, name):
+		return name
+	case strings.HasPrefix(name, "--") && slices.Contains(list, name[1:]): // go's --run
+		return name[1:]
+	case pytest && len(name) > 2 && name[1] != '-' && slices.Contains(list, name[:2]): // pytest's -kEXPR
+		return name[:2]
+	case pytest && len(name) >= 4 && strings.HasPrefix(name, "--"): // an abbreviated long option
+		for _, f := range list {
+			if strings.HasPrefix(f, name) {
+				return f
+			}
+		}
+	}
+	return ""
 }
