@@ -561,7 +561,8 @@ func TestWriteConfigPinsNoProfile(t *testing.T) {
 	}
 }
 
-// TestRunUnderTheDefaultProfile: tack run with a config that names no profile, so bundle-v1 applies. An explicit
+// TestRunUnderTheDefaultProfile: tack run with a config that names no profile, so bundle-v1 applies. A plain run, with
+// no --instructions, loads the instruction file's budgeted head, as the measured runs had it. An explicit
 // --instructions whole loads the whole file even though the profile turns on instructions_head; an instructions_head the
 // file sets still gives the head, as in the registered arms; and an old config with no_instructions = true still loads
 // and keeps the file out, over the profile's head.
@@ -570,7 +571,7 @@ func TestRunUnderTheDefaultProfile(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(ws, "CLAUDE.md"), []byte("# notes\n\n## Rules\n\nStage explicit paths.\n\n## Tests\n\nRun the canary.\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	first := func(run string) string {
+	first := func(run string, flags ...string) string {
 		t.Helper()
 		ts := httptest.NewServer(goinfertest.NewScripted("m", 16384, goinfertest.Says("ok")))
 		defer ts.Close()
@@ -588,18 +589,25 @@ func TestRunUnderTheDefaultProfile(t *testing.T) {
 			t.Fatalf("%q: applied %q, file's %q", run, c.Run.AppliedProfile(), c.Run.Profile)
 		}
 		var stdout, stderr bytes.Buffer
-		if code := dispatch([]string{"run", "--json", "--instructions", "whole", "--config", cfg, "--workspace", ws, "hi"}, &stdout, &stderr); code != exitOK {
-			t.Fatalf("%q: exit %d: %s", run, code, stderr.String())
+		args := append(append([]string{"run", "--json"}, flags...), "--config", cfg, "--workspace", ws, "hi")
+		if code := dispatch(args, &stdout, &stderr); code != exitOK {
+			t.Fatalf("%q %q: exit %d: %s", run, flags, code, stderr.String())
 		}
 		return userMessageLine(stdout.String())
 	}
-	if l := first(""); !strings.Contains(l, "Stage explicit paths.") || !strings.Contains(l, "Run the canary.") {
+	if l := first(""); !strings.Contains(l, "Stage explicit paths.") || strings.Contains(l, "Run the canary.") || !strings.Contains(l, "## Tests") {
+		t.Errorf("a plain run under bundle-v1: not the head, as the measured runs had it: %s", l)
+	}
+	if l := first("", "--instructions", "whole"); !strings.Contains(l, "Stage explicit paths.") || !strings.Contains(l, "Run the canary.") {
 		t.Errorf("--instructions whole under bundle-v1: not the whole file: %s", l)
 	}
-	if l := first("[run]\ninstructions_head = true\n"); !strings.Contains(l, "Stage explicit paths.") || strings.Contains(l, "Run the canary.") {
+	if l := first("[run]\ninstructions_head = true\n", "--instructions", "whole"); !strings.Contains(l, "Stage explicit paths.") || strings.Contains(l, "Run the canary.") {
 		t.Errorf("instructions_head set in the file: not the head: %s", l)
 	}
-	if l := first("[run]\nno_instructions = true\n"); strings.Contains(l, "Stage explicit paths.") || strings.Contains(l, "## Tests") {
+	if l := first("[run]\nno_instructions = true\n", "--instructions", "whole"); strings.Contains(l, "Stage explicit paths.") || strings.Contains(l, "## Tests") {
 		t.Errorf("no_instructions: the first message carries CLAUDE.md: %s", l)
+	}
+	if l := first("[run]\nno_instructions = true\n"); strings.Contains(l, "Stage explicit paths.") || strings.Contains(l, "## Tests") {
+		t.Errorf("no_instructions, plain run: the first message carries CLAUDE.md: %s", l)
 	}
 }

@@ -293,3 +293,34 @@ func TestDestroyedWorkAsksInAuto(t *testing.T) {
 		}
 	})
 }
+
+// TestAUserApprovedEditIsNotTolerated: with edit tolerances on, an edit whose old_string matches only with whitespace
+// ignored applies in auto mode, where no one is asked, and is refused when the user approved it in ask mode: the
+// question showed the user old_string, so what runs is that exact text or nothing.
+func TestAUserApprovedEditIsNotTolerated(t *testing.T) {
+	const orig = "package mcp\n\nfunc applyTokenBudget() {}\n"
+	replies := func() []goinfertest.Reply {
+		return []goinfertest.Reply{
+			goinfertest.Calls("", "r1", "read", `{"path":"mcp/token_budget.go"}`),
+			goinfertest.Calls("", "e1", "edit", `{"path":"mcp/token_budget.go","old_string":"func applyTokenBudget( ) {}","new_string":"func applyTokenBudget() int { return 0 }"}`),
+			goinfertest.Says("done"),
+		}
+	}
+	for _, c := range []struct {
+		mode    proto.Mode
+		applied bool
+	}{{proto.ModeAuto, true}, {proto.ModeAsk, false}} {
+		ap := &approver{answer: Approval{Allow: true}}
+		h := permHarness(t, c.mode, ap, true, replies()...)
+		cfg := h.sess.cfg
+		cfg.Tools = tools.New(tools.Options{Write: true, EditTolerances: true})
+		h.sess = New(cfg)
+		h.sess.Turn(context.Background(), "change it")
+		if applied := h.file(t) != orig; applied != c.applied {
+			t.Errorf("%s: applied %v (asked %d), want %v; result %+v", c.mode, applied, len(ap.asked), c.applied, h.finished("e1"))
+		}
+		if c.mode == proto.ModeAsk && len(ap.asked) != 1 {
+			t.Errorf("ask: asked %d times", len(ap.asked))
+		}
+	}
+}

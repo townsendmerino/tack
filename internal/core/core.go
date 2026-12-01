@@ -122,8 +122,8 @@ type Options struct {
 	// of the symbol aimed at (tools.Options.CurrentSymbol). Its spans come from the session's symbol index when it has
 	// one, else from OpenSpans, opened at the first note; with neither, there is no note.
 	CurrentSymbol bool
-	// EditTolerances lets an auto-mode session's edits of .go files apply where one tolerance places old_string uniquely
-	// (tools.Options.EditTolerances).
+	// EditTolerances lets a session's edits of .go files apply where one tolerance places old_string uniquely, except an
+	// edit the user approved at a question, which applies exactly what it showed (tools.Options.EditTolerances).
 	EditTolerances bool
 	// LeanResults cuts whole-file reads and grep shorter (tools.Options.LeanResults; calibration §16.1).
 	LeanResults bool

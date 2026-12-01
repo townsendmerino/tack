@@ -447,6 +447,10 @@ func Load(path string) (*Config, error) {
 		return nil, fmt.Errorf("config %s: %w", path, err)
 	}
 	if err := c.validate(); err != nil {
+		if on := slices.Sorted(maps.Keys(c.Run.fromProfile)); strings.HasPrefix(err.Error(), "run:") && len(on) > 0 {
+			// No rule today joins a profile's settings to another, but a [run] failure says what the profile turned on.
+			err = fmt.Errorf("%w (profile %s turned on %s; [run] profile = \"none\" turns them off)", err, c.Run.applied, strings.Join(on, ", "))
+		}
 		return nil, fmt.Errorf("config %s: %w", path, err)
 	}
 	return &c, nil

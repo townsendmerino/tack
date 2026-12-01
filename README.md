@@ -14,8 +14,8 @@ tack is pre-release. It is not yet usable as a daily tool, and nothing here shou
 well.
 
 **What works today.** `tack run` answers questions about a repository and makes edits with a local model, with shell
-commands under a macOS sandbox, through a per-user daemon. Its loop runs by default with the measured bundle of loop changes,
-under the E1 calibration conditions (`[run] profile = "bundle-v1"`; `none` turns it off). The terminal UI (`tack` on a terminal) runs turns with
+commands under a macOS sandbox, through a per-user daemon. Its loop runs by default with the bundle of loop changes, measured
+only under the E1 calibration conditions (`[run] profile = "bundle-v1"`; `none` turns it off). The terminal UI (`tack` on a terminal) runs turns with
 inline approvals, mode changes, `/` commands and todos, changes and inspector panes; its session picker is not built
 yet. The macOS app, the context ledger and its inspector, and editor integration are not built. [`DESIGN.md` §16.1](docs/design/DESIGN.md) has the full table.
 

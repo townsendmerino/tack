@@ -12,7 +12,9 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/townsendmerino/tack/internal/perms"
 	"github.com/townsendmerino/tack/internal/server"
+	"github.com/townsendmerino/tack/internal/shell"
 )
 
 // editTool replaces an exact string in a file the model has read, and refuses when the part it would change differs
@@ -167,8 +169,13 @@ func (t editTool) run(ctx context.Context, ws *Workspace, input json.RawMessage)
 
 // tolerate applies new in place of old, which is not in cur (the content of rel, abs), where MatchTolerances places old: only
 // when that place is unchanged since the model saw the file, and only when the file still parses as Go afterwards. It
-// reports false, changing nothing, otherwise.
+// reports false, changing nothing, otherwise, and always for an edit the user approved: the question showed them
+// old_string, so what they approved is that exact text, and a tolerance would replace another (CLAUDE.md, "What is
+// approved is what runs").
 func (t editTool) tolerate(ctx context.Context, ws *Workspace, rel, abs, seen, cur, old, new string) (Result, bool) {
+	if shell.ApprovedBy(ctx) == perms.ByUser {
+		return Result{}, false
+	}
 	m := MatchTolerances(cur, old, TolerancePunct)
 	if m.Name == "" {
 		return Result{}, false

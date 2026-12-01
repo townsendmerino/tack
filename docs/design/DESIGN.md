@@ -487,14 +487,18 @@ Around the turn:
 - **Profiles.** `[run] profile` names a measured combination of the loop's on-or-off settings
   (`internal/config/config.go:Profiles`). `bundle-v1` is the bundle as calibration §12.25 adopted it: `fit_window`,
   `stop_repeats`, `result_notes`, `instructions_head`, `refuse_duplicate_edits`, `verify_done` and `edit_tolerances`.
-  A config with no profile gets `bundle-v1`: the measured bundle of loop changes, under the E1 calibration conditions
-  (Qwen3-8B at 16k, Go edit tasks, the pilot's budgets and sampling); `none` turns all seven off. A setting the file
-  gives overrides its profile's value, and an explicit command-line flag beats a setting the profile turned on:
-  `tack run --instructions whole` loads the whole file even though `bundle-v1` turns on `instructions_head`, while an
-  `instructions_head` the file sets still wins, as in the registered arms. `snapshots` is its own setting, on by default; every other
-  switch stays off unless set. A measured profile is never edited; a changed combination gets a new name. The E1
-  runners pin `none` and name each arm's settings, so a re-run of a registered arm builds the request it did
-  (design review §5.6; Francis, 2026-11-30).
+  A config with no profile gets `bundle-v1`, measured only under the E1 calibration conditions (Qwen3-8B at 16k, Go
+  edit tasks in auto mode, the pilot's budgets and sampling); `none` turns all seven off. A setting the file gives
+  overrides its profile's value. `snapshots` is its own setting, on by default; every other switch stays off unless
+  set. A measured profile is never edited; a changed combination gets a new name. The E1 runners pin `none` and name
+  each arm's settings, so a re-run of a registered arm builds the request it did (design review §5.6; Francis,
+  2026-11-30).
+  - **Instructions.** A plain `tack run` under `instructions_head` loads the instruction file's budgeted head, as the
+    measured runs did (they passed `--instructions whole` with it on). An explicit `--instructions` beats a head the
+    profile turned on (`whole` loads the whole file), not one the file sets. `no_instructions` keeps the file out
+    either way. Daemon and TUI sessions load no instruction file yet, so `instructions_head` has no effect there.
+  - **Tolerances.** `edit_tolerances` applies only to an edit no user approved: an edit the user approved at a
+    question applies exactly the `old_string` it showed, or nothing (`internal/tools/edit.go:tolerate`).
 - **No request past the window.** Before each request, its prompt is estimated from the last reported prompt and
   the bytes added since, taken at 2 bytes a token so dense output errs toward counting; a resumed session restores
   that mark from its log. Past 90% of the served window it is counted with the server's `count_tokens`, and a request

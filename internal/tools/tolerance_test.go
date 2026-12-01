@@ -8,6 +8,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/townsendmerino/tack/internal/perms"
+	"github.com/townsendmerino/tack/internal/shell"
 )
 
 // serverGo has the two shapes §12.22's replay rescued: task 11's error return, and task 6's if block, indented as
@@ -172,6 +175,29 @@ func TestTolerancesReplayKeptRescues(t *testing.T) {
 		m := MatchTolerances(src, c.old, TolerancePunct)
 		if m.Name != c.tol || src[m.Start:m.End] != c.region {
 			t.Errorf("%s: %+v %q", c.tol, m, src[m.Start:m.End])
+		}
+	}
+}
+
+// TestEditTolerancesNotForAUserApprovedEdit: an edit the user approved applies exactly the old_string the question showed
+// them or nothing: no tolerance moves it to other text. Approved by mode or by a rule, it tolerates as before.
+func TestEditTolerancesNotForAUserApprovedEdit(t *testing.T) {
+	const old, new = `return "" , fmt.Errorf("No repo specified")`, `return "", fmt.Errorf("no repo specified")`
+	in, err := json.Marshal(map[string]string{"path": "mcp/server.go", "old_string": old, "new_string": new})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		by      string
+		applied bool
+	}{{perms.ByUser, false}, {perms.ByMode, true}, {perms.ByRule, true}} {
+		ws, e := tolerantEdit(t, true)
+		r, err := e.Run(shell.WithApproval(context.Background(), c.by), ws, in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if changed := fileText(t, ws, "mcp/server.go") != serverGo; changed != c.applied || r.IsError == c.applied {
+			t.Errorf("approved by %s: applied %v, result %+v; want applied %v", c.by, changed, r, c.applied)
 		}
 	}
 }

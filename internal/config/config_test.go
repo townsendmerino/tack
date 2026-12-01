@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -507,5 +508,36 @@ func TestVerifyCommands(t *testing.T) {
 		if _, err := load(t, base+body); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+}
+
+// TestRunFailuresNameTheProfile: no [run] rule fails because of the default profile: each switch alone loads under it,
+// as under none. A [run] failure under a profile names the profile and what it turned on.
+func TestRunFailuresNameTheProfile(t *testing.T) {
+	const server = "main = \"m\"\n[servers.m]\nkind = \"goinfer-remote\"\nurl = \"http://x\"\nmodel = \"q\"\n"
+	var r Run
+	v := reflect.ValueOf(&r).Elem()
+	for i := range v.NumField() {
+		f := v.Type().Field(i)
+		if f.Type.Kind() != reflect.Bool || !f.IsExported() {
+			continue
+		}
+		key := f.Tag.Get("toml")
+		extra := ""
+		if key == "summary_retrieve" {
+			extra = "summarize = true\n" // its own rule, profile or none
+		}
+		for _, profile := range []string{"", "profile = \"none\"\n"} {
+			if _, err := load(t, server+"[run]\n"+profile+key+" = true\n"+extra); err != nil {
+				t.Errorf("%s alone, %q: %v", key, profile, err)
+			}
+		}
+	}
+	_, err := load(t, server+"[run]\nsummary_retrieve = true\n")
+	if err == nil || !strings.Contains(err.Error(), "needs summarize") || !strings.Contains(err.Error(), "profile bundle-v1 turned on") {
+		t.Errorf("under the default profile: %v", err)
+	}
+	if _, err := load(t, server+"[run]\nprofile = \"none\"\nsummary_retrieve = true\n"); err == nil || strings.Contains(err.Error(), "profile") {
+		t.Errorf("under none: %v", err)
 	}
 }
