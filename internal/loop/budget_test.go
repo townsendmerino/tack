@@ -158,8 +158,9 @@ func TestTheScriptToolFitsTheBudget(t *testing.T) {
 	if _, ok := set.Get(tools.ScriptTool); !ok {
 		t.Fatal("no run_script in a set with CodeMode")
 	}
+	extra += len("\n" + CodeModeHint) // the hint line, which C18 adds with code mode
 	if err := checkBudget(n + extra/3); err != nil {
-		t.Errorf("with run_script and task (%d bytes of schema): %v", extra, err)
+		t.Errorf("with run_script, its hint and task (%d bytes): %v", extra, err)
 	}
-	t.Logf("fixed prompt with run_script and task: about %d tokens of %d", n+extra/3, FixedPromptBudget(DesignWindow))
+	t.Logf("fixed prompt with run_script, its hint and task: about %d tokens of %d", n+extra/3, FixedPromptBudget(DesignWindow))
 }
