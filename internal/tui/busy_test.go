@@ -50,9 +50,10 @@ func TestStatusShowsWhatIsInFlight(t *testing.T) {
 // the current phase began, so a new phase starts from 0; a tick re-arms the next, and with nothing in flight no time is
 // shown. The View alone, with no ticks, shows none, so recorded streams render the same frame every time.
 func TestTheClockTicksTheElapsedTime(t *testing.T) {
-	a := &App{Backend: &fakeBackend{}}
-	a.Update(tea.WindowSizeMsg{Width: 100, Height: 6})
 	t0 := time.Date(2026, 11, 30, 21, 0, 0, 0, time.UTC)
+	clock := t0 // when each event arrives, here at the tick before it
+	a := &App{Backend: &fakeBackend{}, Now: func() time.Time { return clock }}
+	a.Update(tea.WindowSizeMsg{Width: 100, Height: 6})
 	if _, cmd := a.Update(TickMsg(t0)); cmd == nil {
 		t.Fatal("a tick did not arm the next")
 	}
@@ -65,6 +66,7 @@ func TestTheClockTicksTheElapsedTime(t *testing.T) {
 	if f := a.Frame(); !strings.Contains(f, "· 1m15s") {
 		t.Errorf("after 75 s:\n%s", f)
 	}
+	clock = t0.Add(75 * time.Second)
 	a.Update(EventMsg(event(t, proto.EvAssistantDelta, proto.AssistantDelta{Kind: "text", Text: "x"})))
 	a.Update(TickMsg(t0.Add(77 * time.Second)))
 	if f := a.Frame(); !strings.Contains(f, "writing · ~0.9k prompt · 2s") {
@@ -118,5 +120,99 @@ func TestAToolCutOffByACrashShowsNoTime(t *testing.T) {
 	v.Apply(done)
 	if f := v.Render(80, 6); strings.Contains(f, "5m00s") {
 		t.Errorf("a written-off call shows a time:\n%s", f)
+	}
+}
+
+// TestNothingInFlightOutlivesItsEnd: a phase clears on every event that ends or interrupts it, not only turn.end: the
+// summarizer's usage or the compaction it made, an error the loop will not retry, a halt, a hold, a budget, so no clock
+// runs on for work that stopped. An error it will retry leaves the request in flight.
+func TestNothingInFlightOutlivesItsEnd(t *testing.T) {
+	summarizing := func(s *Status) {
+		s.Apply(event(t, proto.EvRequestSent, proto.RequestSent{Request: 0, Server: "s", Model: "m"}))
+	}
+	reading := func(s *Status) {
+		s.Apply(event(t, proto.EvRequestSent, proto.RequestSent{Request: 4, Server: "s", Model: "m"}))
+	}
+	for _, c := range []struct {
+		name  string
+		start func(*Status)
+		typ   proto.EventType
+		p     any
+		clear bool
+	}{
+		{"the summarizer's usage", summarizing, proto.EvUsage, proto.Usage{Request: 0, Server: "s", Prompt: 900}, true},
+		{"a compaction", summarizing, proto.EvCompaction, proto.Compaction{Request: 5, Trigger: "summary"}, true},
+		{"an error not retried", reading, proto.EvError, proto.ErrorEvent{Class: "server", Message: "x"}, true},
+		{"an error retried", reading, proto.EvError, proto.ErrorEvent{Class: "server", Message: "x", Retrying: true}, false},
+		{"a halt", reading, proto.EvDaemonHalted, proto.DaemonHalted{Trigger: proto.HaltByCommand}, true},
+		{"a hold", reading, proto.EvSessionHeld, proto.SessionHeld{Commands: []string{"rm"}}, true},
+		{"a budget", reading, proto.EvBudgetExceeded, proto.BudgetExceeded{Budget: "requests", Limit: 3}, true},
+	} {
+		var s Status
+		c.start(&s)
+		began := s.Began
+		s.Apply(event(t, c.typ, c.p))
+		if cleared := s.Phase == ""; cleared != c.clear || c.clear && s.Began == began {
+			t.Errorf("%s: phase %q (began %d, was %d), want cleared %v", c.name, s.Phase, s.Began, began, c.clear)
+		}
+	}
+}
+
+// TestParallelToolsRunTogether: tools started together show as one phase, named while one runs and counted while more
+// do, its clock running from the first start to the last finish; a start for a call the screen never saw is "a tool";
+// the turn's end forgets its calls.
+func TestParallelToolsRunTogether(t *testing.T) {
+	var s Status
+	apply := func(typ proto.EventType, p any) { s.Apply(event(t, typ, p)) }
+	apply(proto.EvToolCall, proto.ToolCall{ID: "c1", Name: "bash"})
+	apply(proto.EvToolCall, proto.ToolCall{ID: "c2", Name: "read"})
+	apply(proto.EvToolStarted, proto.ToolStarted{ID: "c1"})
+	began := s.Began
+	if s.Phase != "running bash" {
+		t.Errorf("one running: %q", s.Phase)
+	}
+	apply(proto.EvToolStarted, proto.ToolStarted{ID: "c2"})
+	if s.Phase != "running 2 tools" {
+		t.Errorf("two running: %q", s.Phase)
+	}
+	apply(proto.EvToolFinished, proto.ToolFinished{ID: "c1", Outcome: proto.OutcomeOK})
+	if s.Phase != "running read" || s.Began != began {
+		t.Errorf("one left: %q, began %d (was %d)", s.Phase, s.Began, began)
+	}
+	apply(proto.EvToolStarted, proto.ToolStarted{ID: "c9"})
+	if s.Phase != "running 2 tools" {
+		t.Errorf("an unseen call beside one: %q", s.Phase)
+	}
+	apply(proto.EvToolFinished, proto.ToolFinished{ID: "c2", Outcome: proto.OutcomeOK})
+	if s.Phase != "running a tool" {
+		t.Errorf("only the unseen call: %q", s.Phase)
+	}
+	apply(proto.EvToolFinished, proto.ToolFinished{ID: "c9", Outcome: proto.OutcomeOK})
+	if s.Phase != "" || s.Began == began {
+		t.Errorf("all finished: %q", s.Phase)
+	}
+	apply(proto.EvToolCall, proto.ToolCall{ID: "c3", Name: "grep"})
+	apply(proto.EvTurnEnd, proto.TurnEnd{StopReason: proto.StopEndTurn})
+	if len(s.tools) != 0 || len(s.running) != 0 {
+		t.Errorf("after the turn: %d calls, %d running", len(s.tools), len(s.running))
+	}
+}
+
+// TestTheClockCountsFromTheEventsArrival: a phase's time counts from when its event arrived (App.Now), not from the tick
+// before it, so a request that went out just before a tick does not show a second it has not had.
+func TestTheClockCountsFromTheEventsArrival(t *testing.T) {
+	t0 := time.Date(2026, 11, 30, 22, 0, 0, 0, time.UTC)
+	arrival := t0.Add(900 * time.Millisecond)
+	a := &App{Backend: &fakeBackend{}, Now: func() time.Time { return arrival }}
+	a.Update(tea.WindowSizeMsg{Width: 100, Height: 6})
+	a.Update(TickMsg(t0))
+	a.Update(EventMsg(event(t, proto.EvRequestSent, proto.RequestSent{Request: 1, Server: "s", Model: "m"})))
+	a.Update(TickMsg(t0.Add(1500 * time.Millisecond)))
+	if f := a.Frame(); strings.Contains(f, "· 1s") {
+		t.Errorf("0.6 s after it arrived:\n%s", f)
+	}
+	a.Update(TickMsg(t0.Add(2 * time.Second)))
+	if f := a.Frame(); !strings.Contains(f, "reading the prompt · 1s") {
+		t.Errorf("1.1 s after it arrived:\n%s", f)
 	}
 }

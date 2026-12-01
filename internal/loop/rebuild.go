@@ -172,6 +172,8 @@ func Resume(cfg Config, history []proto.Event) (*Session, error) {
 		if s.winPrompt, s.winBytes, err = lastWindowMark(history, cfg.WS.Root(), base); err != nil {
 			return nil, err
 		}
+		s.estPrompt, s.estBytes = s.winPrompt, s.winBytes // the display estimate's mark, from the same response
+
 	}
 	return s, nil
 }

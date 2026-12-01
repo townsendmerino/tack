@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -30,6 +31,7 @@ type Status struct {
 	Began   int
 	Elapsed time.Duration
 	tools   map[string]string // tool call id to its name, for "running <tool>"
+	running []string          // the ids of the tools started and not finished, in the order they started
 }
 
 // Phases a request goes through, as the status line names them.
@@ -38,13 +40,46 @@ const (
 	PhaseWriting = "writing"
 )
 
-// phase moves to p, counting the change.
+// phase moves to p. Began counts a change of what is in flight, not of its wording: tools running together are one
+// phase from the first start to the last finish, however many are left.
 func (s *Status) phase(p string) {
-	if p != s.Phase {
-		s.Phase = p
+	if kind(p) != kind(s.Phase) {
 		s.Began++
 	}
+	s.Phase = p
 }
+
+// kind is what a phase is for its clock: "running" for any tools, else the phase itself.
+func kind(p string) string {
+	if strings.HasPrefix(p, "running ") {
+		return "running"
+	}
+	return p
+}
+
+// runningPhase names the tools still running: the one by name ("a tool" for a call the screen never saw), more by count,
+// "" for none.
+func (s *Status) runningPhase() string {
+	switch len(s.running) {
+	case 0:
+		return ""
+	case 1:
+		if name := s.tools[s.running[0]]; name != "" {
+			return "running " + name
+		}
+		return "running a tool"
+	}
+	return fmt.Sprintf("running %d tools", len(s.running))
+}
+
+// stop clears what is in flight, the turn's tool calls with it.
+func (s *Status) stop() {
+	s.Est, s.tools, s.running = 0, nil, nil
+	s.phase("")
+}
+
+// PhaseSummarizing is the summarizer's request, outside the conversation.
+const PhaseSummarizing = "summarizing"
 
 // Apply updates the status from one of the session's events.
 func (s *Status) Apply(ev proto.Event) {
@@ -68,7 +103,7 @@ func (s *Status) Apply(ev proto.Event) {
 	case proto.RequestSent: // a server is serving: what a load or a move said is over
 		if e.Request == 0 { // compaction's summarizer, outside the conversation: not its model or prompt
 			s.Est = 0
-			s.phase("summarizing")
+			s.phase(PhaseSummarizing)
 			break
 		}
 		s.Model, s.Server, s.Load = e.Model, e.Server, ""
@@ -89,16 +124,28 @@ func (s *Status) Apply(ev proto.Event) {
 		}
 		s.tools[e.ID] = e.Name
 	case proto.ToolStarted:
-		s.phase("running " + s.tools[e.ID])
+		s.running = append(s.running, e.ID)
+		s.phase(s.runningPhase())
 	case proto.ToolFinished:
-		if strings.HasPrefix(s.Phase, "running ") {
+		s.running = slices.DeleteFunc(s.running, func(id string) bool { return id == e.ID })
+		if kind(s.Phase) == "running" {
+			s.phase(s.runningPhase())
+		}
+	case proto.Compaction: // the summarizer's work is done, whatever it made
+		if s.Phase == PhaseSummarizing {
 			s.phase("")
 		}
-	case proto.TurnEnd:
-		s.Est = 0
-		s.phase("")
+	case proto.ErrorEvent: // an error the loop will not retry ends what was in flight
+		if !e.Retrying {
+			s.stop()
+		}
+	case proto.TurnEnd, proto.DaemonHalted, proto.SessionHeld, proto.BudgetExceeded:
+		s.stop()
 	case proto.Usage:
 		if e.Request == 0 {
+			if s.Phase == PhaseSummarizing { // the summarizer answered
+				s.phase("")
+			}
 			break
 		}
 		s.Server, s.Prompt, s.Reused = e.Server, e.Prompt, e.Reused

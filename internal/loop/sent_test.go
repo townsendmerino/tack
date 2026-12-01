@@ -35,3 +35,31 @@ func TestRequestSentCarriesThePromptEstimate(t *testing.T) {
 		t.Errorf("first estimate %d for a %d-byte request", first.Prompt, len(h.script.Requests[0]))
 	}
 }
+
+// TestThePromptEstimateComesDownAfterACompaction: a request that a compaction made smaller than the last measured one
+// is estimated at the last reported prompt scaled to its bytes, not at the larger prompt before it, so a 30k prompt
+// compacted to 5k does not still show ~30k; one that grew adds its new bytes at fitDefaultRate.
+func TestThePromptEstimateComesDownAfterACompaction(t *testing.T) {
+	var s Session
+	s.estPrompt, s.estBytes = 30000, 60000 // 2 bytes a token, as dense code runs
+	if got := s.promptEstimate(12000); got != 6000 {
+		t.Errorf("a request compacted to a fifth: %d, want 6000", got)
+	}
+	if got := s.promptEstimate(63000); got != 31000 {
+		t.Errorf("a request grown by 3,000 bytes: %d, want 31000", got)
+	}
+}
+
+// TestNoWindowLeavesTheWindowStateAlone: with no window known, the window's own mark (winPrompt, winBytes, which
+// overWindow reads) stays unset, as before the estimate existed, so a window learned later starts checking from
+// scratch; only the display estimate's mark is kept.
+func TestNoWindowLeavesTheWindowStateAlone(t *testing.T) {
+	h := newHarness(t, Budget{}, goinfertest.Calls("", "r1", "read", `{"path":"mcp/token_budget.go"}`), goinfertest.Says("ok"))
+	h.script.Window = 0
+	if _, err := h.sess.Turn(context.Background(), "go"); err != nil {
+		t.Fatal(err)
+	}
+	if h.sess.winPrompt != 0 || h.sess.winBytes != 0 || h.sess.estPrompt <= 0 || h.sess.estBytes <= 0 {
+		t.Errorf("window mark %d/%d, estimate mark %d/%d", h.sess.winPrompt, h.sess.winBytes, h.sess.estPrompt, h.sess.estBytes)
+	}
+}

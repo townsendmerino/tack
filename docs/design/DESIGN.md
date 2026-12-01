@@ -1718,12 +1718,20 @@ and small, because tack's session model was drawn close to ACP's.
 commands; a status line (model and server, a model load in progress such as "loading model on nobara", what is in flight, mode, window fill and its reused share, ken state); toggled panes for the
 inspector, changes and todos. Approvals appear inline with one-key answers: allow, deny, always, edit rule. The e key opens a one-line editor holding the rule allowing for the session would add (more than one: Tab cycles); Enter sends it, and the daemon holds it to a narrowing of what it listed (§6.6; `permission/respond`'s `rule`).
 
-**What is in flight** shows on the status line while a turn runs. For a request it gives the request's number in the turn,
-its phase and the prompt's size: "request 2 · reading the prompt · ~2.4k prompt". The phase is "reading the prompt" until
-the first streamed token, then "writing". A running tool shows as "running bash", and the summarizer as "summarizing".
-The prompt's size is tack's estimate, made before the request is sent (`request.sent`'s `prompt`), from the last
-reported prompt plus the bytes added since. An elapsed time ticks beside the phase, every second, from when it began.
+**What is in flight** shows on the status line while a turn runs.
+- **A request** shows its number in the turn, its phase and the prompt's size: "request 2 · reading the prompt · ~2.4k
+  prompt". The phase is "reading the prompt" until the first streamed token, then "writing".
+- **Tools** show as "running bash" while one runs and as "running 3 tools" while more do; a call the screen never saw
+  is "a tool". Tools running together are one phase, from the first start to the last finish.
+- **The summarizer** shows as "summarizing".
+- **The prompt's size** is tack's estimate, made before the request is sent (`request.sent`'s `prompt`). It is taken
+  from the last reported prompt: a request grown since adds its new bytes, and one a compaction made smaller is that
+  prompt scaled to its size. The estimate keeps its own state, apart from the window's check (`overWindow`).
+- **Elapsed time** ticks beside the phase every second, from when its event arrived.
+- **Every phase clears** at the end of the turn, and also on an error the loop will not retry, a halt, a hold, a
+  budget, and the summarizer's answer or compaction, so no clock runs on for work that stopped.
 
+Notes:
 - **Where the time comes from.** The clock is the terminal layer's, a tick message into the model. The view stays a pure
   fold of the session's events, and a recorded stream renders the same frame every time.
 - **Finished tools.** A finished tool's line ends with how long it ran, from its `tool.started` and `tool.finished` times.

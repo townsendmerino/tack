@@ -61,8 +61,10 @@ type App struct {
 	input         []rune
 	width, height int
 	quit          bool
-	// The clock, from TickMsg: now is the last tick, and since when the status line's current phase began (by the last
-	// tick before it). The view keeps no clock; Frame gives it the elapsed time.
+	// Now reads the time an event arrives at, which is when the status line's phase it starts began; nil means time.Now.
+	Now func() time.Time
+	// The clock: now is the last TickMsg, and since when the current phase began. The view keeps no clock; Frame gives it
+	// the elapsed time, now less since.
 	now, since time.Time
 }
 
@@ -89,7 +91,7 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		began := a.Screen.Status.Began
 		a.Screen.Apply(proto.Event(m))
 		if a.Screen.Status.Began != began {
-			a.since = a.now // a new phase: its time counts from here
+			a.since = a.arrived() // a new phase: its time counts from its event's arrival
 		}
 		if _, open := a.Screen.Pending(); !open {
 			a.rule = nil // the question is gone, answered elsewhere or ended: a rule for it would go to nothing
@@ -326,3 +328,11 @@ func (a *App) composerRows() []string {
 
 // View renders Frame; it is the tea.Model method.
 func (a *App) View() string { return a.Frame() }
+
+// arrived is the time now, by Now.
+func (a *App) arrived() time.Time {
+	if a.Now != nil {
+		return a.Now()
+	}
+	return time.Now()
+}
