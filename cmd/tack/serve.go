@@ -73,7 +73,14 @@ func serveCmd(args []string, stdout, stderr io.Writer) int {
 	}
 	s := cfg.Servers[sc.Server]
 	idle := sc.IdleUnload.Duration
-	f, err := serve.New(serve.Options{Key: key, CheckLock: checkLock, Log: stderr, Child: models.ChildConfig{Binary: s.Binary,
+	holdLock := func() (func() error, error) {
+		l, err := eval.AcquireSharedTimingLock(sc.TimingLock, "tack serve: "+s.Model)
+		if err != nil {
+			return nil, err
+		}
+		return l.Release, nil
+	}
+	f, err := serve.New(serve.Options{Key: key, CheckLock: checkLock, HoldLock: holdLock, Log: stderr, Child: models.ChildConfig{Binary: s.Binary,
 		ModelPath: s.ModelPath, Model: s.Model, Ctx: s.Ctx, Args: s.Args, Dir: filepath.Join(stateDir, "serve", sc.Server),
 		IdleUnload: idle, IdleExit: idle, Admission: true, AllowDevel: s.AllowDevel}})
 	if err != nil {

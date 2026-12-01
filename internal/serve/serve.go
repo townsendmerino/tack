@@ -4,6 +4,8 @@
 //
 //   - the first request starts the child and loads the model, unless goinfer's timing lock is held: nothing of tack's
 //     runs beside a timed run, so the start is refused and the box reported busy;
+//   - while a model is loading or loaded, tack serve holds the timing lock shared, as a loader, so a timed run queues
+//     behind it instead of starting into its load; the hold ends once the model and the child have stopped;
 //   - requests are answered 503 while the model loads, and GET /tack/status says how it stands, so a client can show
 //     "loading model on nobara";
 //   - once ready, /v1/ is proxied to the child under the child's own key;
@@ -58,6 +60,9 @@ type Options struct {
 	Key string
 	// CheckLock reports goinfer's timing lock: an error naming the holder when a timed run holds it.
 	CheckLock func() error
+	// HoldLock takes goinfer's timing lock shared, as a loader, and returns its release. The front holds it from a start
+	// until no model is loading or loaded and the child has stopped. An error means a timed run holds the lock.
+	HoldLock func() (release func() error, err error)
 	// LoadTimeout bounds a start and load; 0 means 10 minutes.
 	LoadTimeout time.Duration
 	// Log is told of starts, refusals, loads and unloads; nil discards.
@@ -75,12 +80,13 @@ type Front struct {
 	active   time.Time // the last request, or the start
 	proxy    http.Handler
 	stopping context.CancelFunc // cancels a load in progress
+	release  func() error       // ends the shared hold of the timing lock; nil when none is held
 }
 
 // New returns a front with nothing started.
 func New(o Options) (*Front, error) {
-	if o.Key == "" || o.CheckLock == nil {
-		return nil, fmt.Errorf("serve: a key and a timing-lock check are required")
+	if o.Key == "" || o.CheckLock == nil || o.HoldLock == nil {
+		return nil, fmt.Errorf("serve: a key, a timing-lock check and a timing-lock hold are required")
 	}
 	if o.LoadTimeout == 0 {
 		o.LoadTimeout = 10 * time.Minute
@@ -116,6 +122,16 @@ func (f *Front) Start() Status {
 		fmt.Fprintln(f.o.Log, "tack serve: not starting:", f.st.Message)
 		return f.st
 	}
+	if f.release == nil {
+		release, err := f.o.HoldLock()
+		if err != nil {
+			f.st = Status{State: Busy, Message: "busy: a timed run holds goinfer's timing lock (" + err.Error() + ")"}
+			fmt.Fprintln(f.o.Log, "tack serve: not starting:", f.st.Message)
+			return f.st
+		}
+		f.release = release
+		fmt.Fprintln(f.o.Log, "tack serve: holding the timing lock shared")
+	}
 	f.st = Status{State: Loading, Message: "loading model " + f.o.Child.Model, Model: f.o.Child.Model}
 	fmt.Fprintln(f.o.Log, "tack serve:", f.st.Message)
 	ctx, cancel := context.WithTimeout(context.Background(), f.o.LoadTimeout)
@@ -136,6 +152,7 @@ func (f *Front) load(ctx context.Context, cancel context.CancelFunc) {
 	if err != nil {
 		f.st = Status{State: Failed, Message: err.Error(), Model: f.o.Child.Model}
 		fmt.Fprintln(f.o.Log, "tack serve: the load failed:", err)
+		f.settleHoldLocked()
 		return
 	}
 	plan, _ := f.sup.Plan()
@@ -172,6 +189,7 @@ func (f *Front) Tick(ctx context.Context) (exit bool) {
 		f.st, f.proxy = Status{State: Idle, Message: "unloaded after " + f.o.Child.IdleUnload.String() + " idle"}, nil
 		fmt.Fprintln(f.o.Log, "tack serve:", f.st.Message)
 	}
+	f.settleHoldLocked()
 	return f.st.State != Loading && f.st.State != Ready && !child && f.now().Sub(f.active) >= f.o.Child.IdleUnload
 }
 
@@ -183,7 +201,11 @@ func (f *Front) Stop() error {
 	}
 	f.st, f.proxy = Status{State: Idle}, nil
 	f.mu.Unlock()
-	return f.sup.Stop()
+	err := f.sup.Stop()
+	f.mu.Lock()
+	f.settleHoldLocked()
+	f.mu.Unlock()
+	return err
 }
 
 // Handler is the front's HTTP handler: /tack/status, /tack/start, and /v1/ proxied once ready.
@@ -231,6 +253,7 @@ func (f *Front) serveAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		f.mu.Lock() // the child went away (it crashed): start again
 		f.st, f.proxy = Status{State: Idle}, nil
+		f.settleHoldLocked()
 		f.mu.Unlock()
 	}
 	st := f.Start()
@@ -315,7 +338,27 @@ func (f *Front) yield() bool {
 			fmt.Fprintln(f.o.Log, "tack serve: stopping the child:", err)
 		}
 	}
+	f.mu.Lock()
+	f.settleHoldLocked()
+	f.mu.Unlock()
 	return true
+}
+
+// settleHoldLocked ends the shared hold of the timing lock once no model is loading or loaded and the child has
+// stopped, so a timed run waiting for it starts on a box tack has left. A start in between keeps the hold for its own
+// load. f.mu is held.
+func (f *Front) settleHoldLocked() {
+	if f.release == nil || f.st.State == Loading || f.st.State == Ready {
+		return
+	}
+	if child, _ := f.sup.Running(); child {
+		return
+	}
+	if err := f.release(); err != nil {
+		fmt.Fprintln(f.o.Log, "tack serve: releasing the timing lock:", err)
+	}
+	f.release = nil
+	fmt.Fprintln(f.o.Log, "tack serve: released the timing lock")
 }
 
 func (f *Front) activeAt() time.Time {

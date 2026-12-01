@@ -1609,6 +1609,15 @@ that led to this doc, where re-prefilling "only the stale spans" was floated.)
   measures on the same card.
   - The start refuses while goinfer's timing lock (`scripts/timing_lock.py`) is held. tack reports nobara as busy and
     offers the Mac's model.
+  - **From the start until its model is gone, `tack serve` holds the timing lock shared**, as a loader (`timing_lock.py
+    run --shared`; owner, 2026-12-01, #271). A timed run then queues behind the load instead of starting into it. The
+    hold ends when the model is stopped and the child has exited: the idle unload, a yield, a failed load once its
+    child is stopped, or tack serve's exit. The kernel drops the flock if tack serve dies, and goinfer-serve never has
+    the descriptor, so a crash leaves no hold; the record it leaves is removed by the next reader
+    (`internal/eval/timinglock.go:sharedHolders`).
+  - The yield stays for a timed run that gets the lock under a loaded model anyway, as one can if the lock file is
+    replaced under the hold. On every request and every tick tack serve checks the lock, and stops a loaded or loading
+    model while a timed run holds it (`internal/serve/serve.go:Front.yield`).
   - As a safety net, goinfer's night queue stops a tack-facing server that is still running when the queue starts
     (§13 G6).
 - tack does not manage the remote server's memory; goinfer's own guards on that box do (CUDA checks the KV against free
