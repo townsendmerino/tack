@@ -4,7 +4,8 @@
 
 Status: **proposed**, for the owner's review; on 2026-11-09 nothing here was built, registered or queued. **Since:**
 decision 8 (§5.1 to §5.3) is decided yes (Francis, 2026-11-21); §5.1 is built (`2e00c09`, `8142ab8`), §5.2 is on main
-(#211), and §5.3 is built and in review (#212). Written in the Claude app
+(#211), and §5.3 is built and in review (#212). Decisions 1, 6, 9, 10 and 11 are decided on these leans (Francis, 2026-11-30); the
+build is `docs/tasks/task-design-review-build-2026-11.md`. Written in the Claude app
 on Francis's word (2026-11-09: review the design, then "yes please" to one consolidated task doc). One doc, by his
 standing preference: the loop change with its draft registration (§2), the measurement changes (§3), the direction
 questions that need an ADR (§4), smaller fixes (§5), features (§6), the order (§7), and the decisions for Francis,
@@ -273,14 +274,14 @@ C12 waits behind step 4 (§2.3).
 
 | # | decision | recommendation |
 |---|---|---|
-| 1 | Build and screen the explore-then-edit handoff (§2) | yes; gate 0 and tier 1 first, which cost a day and no night |
+| 1 | Build and screen the explore-then-edit handoff (§2) | yes; gate 0 and tier 1 first, which cost a day and no night. **Decided yes, now** (Francis, 2026-11-30): the P1 screen it was to wait for ran on 2026-11-29 |
 | 2 | C12 before or after it | after: C12's own prediction is a small effect, and a working handoff changes its question |
 | 3 | The explore budget and the re-read budget (50% and 30% of the window) | start there; gate 0 may move the first once |
 | 4 | Re-mine the calibration set for the 35B (§3) | yes, keeping the old 12 frozen for the existing records |
 | 5 | An opencode row on the 35B at 32k (§3.1) | yes, one night, reported only |
-| 6 | ADR-008: center the design on the 35B, and state the Mac tiers (§4.1, §4.2) | yes, written after decisions 1 and 5 have read |
+| 6 | ADR-008: center the design on the 35B, and state the Mac tiers (§4.1, §4.2) | yes, written after decisions 1 and 5 have read. **Decided yes** (Francis, 2026-11-30), written after the handoff's screen reads; ADR-008 is now the repository-visibility record, so it takes the next free number |
 | 7 | P2 leads with the ledger and inspector, not auto-context (§4.3) | yes |
 | 8 | The three small fixes before the week of real use (§5.1–§5.3) | yes. **Decided yes** (Francis, 2026-11-21) |
-| 9 | Freeze the guard; extend snapshots to the index and refs (§5.4, §5.5) | freeze now; the snapshot work after P1's exit |
-| 10 | Profiles (§5.6) | yes, when the next arm setting is added |
-| 11 | Which features, and when (§6) | `tack fix` and the autopsy after P1's exit; overnight fixes once worktrees or workspace copies exist |
+| 9 | Freeze the guard; extend snapshots to the index and refs (§5.4, §5.5) | freeze now; the snapshot work after P1's exit. **Freeze decided yes, now** (Francis, 2026-11-30); the snapshot work stays after P1's exit |
+| 10 | Profiles (§5.6) | yes, when the next arm setting is added. **Decided yes, now** (Francis, 2026-11-30), with `bundle-v1` the default |
+| 11 | Which features, and when (§6) | `tack fix` and the autopsy after P1's exit; overnight fixes once worktrees or workspace copies exist. **Decided** (Francis, 2026-11-30): `tack fix` is pulled ahead of P1's exit; the run autopsy stays after it |
