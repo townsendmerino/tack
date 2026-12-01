@@ -264,6 +264,8 @@ type DaemonStatusResult struct {
 	// ConfigStale says the config file changed since the daemon read it: it runs with the older one, and refuses new
 	// sessions (CodeConfigChanged) until it is restarted.
 	ConfigStale bool `json:"config_stale,omitempty"`
+	// Profile is the [run] profile the daemon's config applied (config.Run.AppliedProfile), "" when it does not say.
+	Profile string `json:"profile,omitempty"`
 }
 
 // DaemonShutdownParams asks the daemon to drain and exit (DESIGN §6.1). It needs a privileged connection.

@@ -1,7 +1,7 @@
 {"dir":"c2d","msg":{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"client":{"name":"tack-cli","version":"0.2.0"},"protocol":2,"token":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}}}
 {"dir":"d2c","msg":{"jsonrpc":"2.0","id":1,"result":{"daemon":{"version":"0.1.0"},"protocol":1,"capabilities":{"ken":"","servers":["goinfer@local"]},"privileged":true}}}
 {"dir":"c2d","msg":{"jsonrpc":"2.0","id":2,"method":"daemon/status","params":{}}}
-{"dir":"d2c","msg":{"jsonrpc":"2.0","id":2,"result":{"version":"0.1.0","protocol":1,"pid":4242,"started":"2026-11-08T12:00:00Z","sessions":3,"running":1,"halted":false,"draining":false,"config_stale":true}}}
+{"dir":"d2c","msg":{"jsonrpc":"2.0","id":2,"result":{"version":"0.1.0","protocol":1,"pid":4242,"started":"2026-11-08T12:00:00Z","sessions":3,"running":1,"halted":false,"draining":false,"config_stale":true,"profile":"bundle-v1"}}}
 {"dir":"c2d","msg":{"jsonrpc":"2.0","id":3,"method":"daemon/shutdown","params":{}}}
 {"dir":"d2c","msg":{"jsonrpc":"2.0","id":3,"result":{}}}
 {"dir":"c2d","msg":{"jsonrpc":"2.0","id":4,"method":"session/prompt","params":{"session":"s_01JAFIXTURE0000000000000006","content":[{"type":"text","text":"one more"}]}}}
