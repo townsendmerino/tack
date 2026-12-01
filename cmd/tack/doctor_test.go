@@ -84,7 +84,7 @@ func TestDoctorBuild(t *testing.T) {
 		if edit == nil {
 			edit = kit(sh)
 		}
-		line, err := doctorBuild(context.Background(), edit, c.ws, time.Minute)
+		line, err := doctorBuild(context.Background(), edit, c.ws, nil, time.Minute)
 		got := line
 		if err != nil {
 			got = err.Error()
@@ -167,5 +167,21 @@ func TestOneLineCutsAtARune(t *testing.T) {
 	s := oneLine(strings.Repeat("a", 299) + "é and more")
 	if !utf8.ValidString(s) || !strings.HasSuffix(s, "…") || len(s) > 300+len("…") {
 		t.Fatalf("%q", s)
+	}
+}
+
+// TestDoctorBuildRunsTheDeclaredCheck: with a [[verify]] command declared for the workspace, the build check runs it, Go
+// workspace or not, and a workspace with neither a declaration nor a go.mod is n/a with the hint to declare one.
+func TestDoctorBuildRunsTheDeclaredCheck(t *testing.T) {
+	ws := t.TempDir()
+	sh := &scriptedShell{}
+	edit := func(string, sandbox.Target) (core.EditKit, error) { return core.EditKit{Shell: sh}, nil }
+	line, err := doctorBuild(context.Background(), edit, ws, []string{"make check", "make lint"}, time.Minute)
+	if err != nil || len(sh.ran) != 1 || sh.ran[0] != "make check" || !strings.HasPrefix(line, "make check passed") {
+		t.Fatalf("declared: %q, %v, ran %q", line, err, sh.ran)
+	}
+	if _, err := doctorBuild(context.Background(), edit, t.TempDir(), nil, time.Minute); !errors.Is(err, errNA) ||
+		!strings.Contains(err.Error(), "declare one in [[verify]]") {
+		t.Fatalf("neither: %v", err)
 	}
 }

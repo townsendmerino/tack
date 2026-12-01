@@ -74,3 +74,25 @@ func TestPreflightThroughTheCore(t *testing.T) {
 		}
 	}
 }
+
+// TestPreflightRunsTheDeclaredCheck: with Options.VerifyCommands declaring a check for the workspace, preflight runs the
+// first of them, in a workspace with no go.mod too, and records it.
+func TestPreflightRunsTheDeclaredCheck(t *testing.T) {
+	var ran []string
+	evs, _ := editTurn(t, gitWorkspace(t, ""), func(o *Options) {
+		o.Preflight = true
+		o.VerifyCommands = func(string) []string { return []string{"make check", "make lint"} }
+		o.Edit = func(root string, _ sandbox.Target) (EditKit, error) {
+			return EditKit{Shell: scriptShell{ran: &ran}, Engine: &perms.Engine{Root: root, Sandboxed: true}}, nil
+		}
+	}, goinfertest.Calls("", "d", "done", `{"reason":"x"}`), goinfertest.Calls("", "d2", "done", `{"reason":"x"}`))
+	var got []proto.Preflight
+	for _, ev := range evs {
+		if v, _ := ev.Decode(); ev.Type == proto.EvPreflight {
+			got = append(got, v.(proto.Preflight))
+		}
+	}
+	if len(got) != 1 || got[0].Command != "make check" || got[0].Outcome != proto.PreflightPassed || len(ran) == 0 || ran[0] != "make check" {
+		t.Fatalf("recorded %+v, ran %q", got, ran)
+	}
+}

@@ -115,7 +115,9 @@ func doctorChecks(cfg *config.Config, configDir, stateDir, ws string, load bool,
 			}
 			return "a command runs in it", nil
 		}},
-		doctorCheck{"build check", func(ctx context.Context) (string, error) { return doctorBuild(ctx, edit, ws, limit) }},
+		doctorCheck{"build check", func(ctx context.Context) (string, error) {
+			return doctorBuild(ctx, edit, ws, cfg.VerifyCommands(ws), limit)
+		}},
 	)
 	return checks
 }
@@ -170,12 +172,13 @@ func fromFirstError(out string) string {
 	return out
 }
 
-// doctorBuild runs ws's build check in the sandbox within limit. A failure says whether it is the environment's
-// (shell.EnvironmentFailure), a command that ran to the cap, or the code's.
-func doctorBuild(ctx context.Context, edit func(string, sandbox.Target) (core.EditKit, error), ws string, limit time.Duration) (string, error) {
-	cmd := tools.BuildCheck(ws)
+// doctorBuild runs ws's build check (tools.BuildCheck: its first declared [[verify]] command, else Go's build) in the
+// sandbox within limit. A failure says whether it is the environment's (shell.EnvironmentFailure), a command that ran
+// to the cap, or the code's.
+func doctorBuild(ctx context.Context, edit func(string, sandbox.Target) (core.EditKit, error), ws string, declared []string, limit time.Duration) (string, error) {
+	cmd := tools.BuildCheck(ws, declared)
 	if cmd == "" {
-		return "", fmt.Errorf("tack knows no build check for %s: %w", ws, errNA)
+		return "", fmt.Errorf("tack knows no build check for %s (declare one in [[verify]]): %w", ws, errNA)
 	}
 	start := time.Now()
 	res, err := sandboxRun(ctx, edit, ws, cmd, limit)

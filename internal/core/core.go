@@ -1008,7 +1008,7 @@ func (c *Core) build(id proto.SessionID, log *store.Log, ws *tools.Workspace, cr
 		cfg.Perms, cfg.Mode, cfg.EditTask = kit.Engine, created.Mode, c.opt.EditTask
 		cfg.BuildAfterEdit, cfg.Shell = c.opt.BuildAfterEdit, kit.Shell
 		if c.opt.Preflight && created.Parent == "" {
-			cfg.Preflight = preflightCheck(kit.Shell, ws.Root())
+			cfg.Preflight = preflightCheck(kit.Shell, ws.Root(), cfg.VerifyCommands)
 		}
 		s.kit = kit.Close
 		s.engine = kit.Engine
