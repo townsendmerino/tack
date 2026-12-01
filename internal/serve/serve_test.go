@@ -1,6 +1,7 @@
 package serve
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strings"
@@ -27,7 +29,15 @@ import (
 
 // The tests run this binary as goinfer-serve: with TACK_FAKE_GOINFER=1 it serves the flags, auth and admin routes the
 // supervisor uses, as internal/models' tests do.
+//
+// With TACK_TEST_TIMED_RUN=<lock path> it is a timed run in a process of its own, taking the lock as timing_lock.py's
+// acquire() does for one: open O_RDWR|O_CREAT, flock LOCK_EX|LOCK_NB, truncate and write its record. It says "held" on
+// stdout and waits to be killed, or prints why it could not and exits 75, as `timing_lock.py run` refuses.
 func TestMain(m *testing.M) {
+	if path := os.Getenv("TACK_TEST_TIMED_RUN"); path != "" {
+		timedRun(path)
+		return
+	}
 	if os.Getenv("TACK_FAKE_GOINFER") == "1" {
 		fakeGoinfer(os.Args[1:])
 		return
@@ -746,5 +756,89 @@ func TestTheMachinesOwnPressureReadingGuardsTheLoad(t *testing.T) {
 	}
 	if st.State != Ready {
 		t.Fatalf("pressure %v: status %+v; want ready", before, st)
+	}
+}
+
+func timedRun(path string) {
+	fd, err := syscall.Open(path, syscall.O_RDWR|syscall.O_CREAT, 0o644)
+	if err != nil {
+		fmt.Println(err)
+		os.Exit(1)
+	}
+	if err := syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		fmt.Println("refused:", err)
+		os.Exit(75)
+	}
+	host, _ := os.Hostname()
+	rec, _ := json.Marshal(map[string]any{"pid": os.Getpid(), "host": host, "label": "a timed run in its own process",
+		"token": fmt.Sprintf("%d-%d", os.Getpid(), time.Now().UnixNano()), "mode": "exclusive", "cmd": "bench",
+		"start": time.Now().Format("2006-01-02T15:04:05-07:00")})
+	syscall.Ftruncate(fd, 0)
+	syscall.Pwrite(fd, append(rec, '\n'), 0)
+	fmt.Println("held")
+	time.Sleep(time.Minute)
+	os.Exit(1)
+}
+
+// startTimedRun runs a timed run in a process of its own (TestMain's TACK_TEST_TIMED_RUN) on the lock at path. It
+// returns once the run holds the lock, with a stop that kills it; or, when the run was refused, nil and what it said.
+func startTimedRun(t *testing.T, path string) (stop func(), refused string) {
+	t.Helper()
+	cmd := exec.Command(os.Args[0], "-test.run=^$")
+	cmd.Env = append(os.Environ(), "TACK_TEST_TIMED_RUN="+path, "GOINFER_TIMING_LOCK=")
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	line, _ := bufio.NewReader(out).ReadString('\n')
+	if line != "held\n" {
+		cmd.Wait()
+		if code := cmd.ProcessState.ExitCode(); code != 75 {
+			t.Fatalf("the timed run said %q and exited %d; want held, or refused with 75", line, code)
+		}
+		return nil, line
+	}
+	stop = func() {
+		cmd.Process.Kill()
+		cmd.Wait()
+	}
+	t.Cleanup(stop)
+	return stop, ""
+}
+
+// TestARealTimedRunKeepsTackServeOff: the yield path with real files and a real second process. A timed run that takes
+// the lock exclusive, in its own process with the flock calls timing_lock.py makes, before tack serve loads: tack serve
+// starts nothing and says busy, naming the run, to a start and to a model request. Once the run has exited, a start
+// holds the lock shared and loads, and a second timed run is then refused (it would queue) until the model is gone.
+func TestARealTimedRunKeepsTackServeOff(t *testing.T) {
+	l := timingLock(t)
+	f, ts := newFront(t, time.Hour, l.setup(nil))
+	stop, refused := startTimedRun(t, l.path)
+	if stop == nil {
+		t.Fatalf("the first timed run was refused: %s", refused)
+	}
+	if code, body := get(t, ts, "POST", "/tack/start", key); code != 200 || !strings.Contains(body, `"busy"`) || !strings.Contains(body, "a timed run in its own process") {
+		t.Fatalf("a start under the timed run: %d %s; want busy, naming it", code, body)
+	}
+	if code, body := get(t, ts, "GET", "/v1/models", key); code != http.StatusServiceUnavailable || !strings.Contains(body, "a timed run holds") {
+		t.Fatalf("a model request under the timed run: %d %s; want 503 busy", code, body)
+	}
+	if child, _ := f.sup.Running(); child || len(l.loaders()) != 0 {
+		t.Fatalf("under the timed run: child %v, loaders %d; want nothing started and no hold", child, len(l.loaders()))
+	}
+	stop()
+	get(t, ts, "POST", "/tack/start", key)
+	waitState(t, f, Ready)
+	if stop2, refused := startTimedRun(t, l.path); stop2 != nil || !strings.Contains(refused, "refused") {
+		t.Fatalf("a timed run with the model loaded: %q; want refused, the run queueing behind tack serve", refused)
+	}
+	if err := f.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	if stop3, refused := startTimedRun(t, l.path); stop3 == nil {
+		t.Fatalf("a timed run once tack serve stopped: refused %q; want it to hold the lock", refused)
 	}
 }
