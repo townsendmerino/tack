@@ -313,6 +313,10 @@ type Run struct {
 	// passes the changed packages' own tests (cmd/tack/bestof.go; calibration §15.3). 0 or 1 is one attempt, the default.
 	// It needs a clean git workspace: between attempts tack restores the tree to where it started.
 	BestOf int `toml:"best_of"`
+	// FitReplyTokens is the reply fit_window's reserve allows for, in max_tokens' place (loop.Config.FitReplyTokens;
+	// docs/measurements/e1-window-estimate-2026-11-30.md). 0, the default, is max_tokens: the reserve as it was before
+	// the setting, so every registered arm and profile is unchanged. It does not change max_tokens. Not in any profile.
+	FitReplyTokens int `toml:"fit_reply_tokens"`
 	// Preflight runs the workspace's build check (go build where there is a go.mod) once in the sandbox before a session's
 	// first request; when the environment fails it (the sandbox, a missing toolchain, the network) tack says so and ends that
 	// turn before any request, recorded as a preflight event, so it is never charged to the model (core.Options.Preflight).
@@ -613,6 +617,9 @@ func (c *Config) validate() error {
 	}
 	if r.BestOf < 0 || r.BestOf > MaxBestOf {
 		return fmt.Errorf("run: best_of is %d; it must be 0 to %d", r.BestOf, MaxBestOf)
+	}
+	if r.FitReplyTokens < 0 || r.FitReplyTokens > 1<<20 {
+		return fmt.Errorf("run: fit_reply_tokens is %d; it must be 0 (max_tokens) to %d", r.FitReplyTokens, 1<<20)
 	}
 	if c.Run.SummaryRetrieveShare == 0 { // on c.Run: r is a copy
 		c.Run.SummaryRetrieveShare, r.SummaryRetrieveShare = DefaultSummaryRetrieveShare, DefaultSummaryRetrieveShare

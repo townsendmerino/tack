@@ -244,6 +244,10 @@ func TestArmsResolveAsRegistered(t *testing.T) {
 		arms[name] = []string{name}
 	}
 	arms["summary_retrieve"] = []string{"summarize", "summary_retrieve"} // it needs summarize
+	if !RunSettings["fit_reply_1024"] {
+		t.Error("fit_reply_1024 is not an arm setting")
+	}
+	arms["C16 B"] = append(slices.Clone(bundle), "fit_reply_1024")
 	for name, settings := range arms {
 		out := t.TempDir()
 		p := filepath.Join(out, "config.toml")
@@ -256,18 +260,23 @@ func TestArmsResolveAsRegistered(t *testing.T) {
 			t.Fatalf("arm %q: %v", name, err)
 		}
 		var want []string
-		bestOf := 0
+		bestOf, fitReply := 0, 0
 		for _, s := range settings {
-			if s == "best_of_3" {
+			switch s {
+			case "best_of_3":
 				bestOf = 3
+				continue
+			case "fit_reply_1024":
+				fitReply = 1024
 				continue
 			}
 			want = append(want, s)
 		}
 		slices.Sort(want)
 		got := c.Run.On()
-		if !slices.Equal(got, want) || c.Run.BestOf != bestOf {
-			t.Errorf("arm %q resolves to %v, best_of %d; registered %v, best_of %d", name, got, c.Run.BestOf, want, bestOf)
+		if !slices.Equal(got, want) || c.Run.BestOf != bestOf || c.Run.FitReplyTokens != fitReply {
+			t.Errorf("arm %q resolves to %v, best_of %d, fit_reply_tokens %d; registered %v, best_of %d, fit_reply_tokens %d",
+				name, got, c.Run.BestOf, c.Run.FitReplyTokens, want, bestOf, fitReply)
 		}
 	}
 }
