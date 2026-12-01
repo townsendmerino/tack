@@ -47,6 +47,10 @@ func editKit(stateDir, configDir string, read []string) func(root string, group 
 		}
 		// GOPROXY=off: the sandbox has no network, so a module missing from the cache fails as missing.
 		env := []string{"TMPDIR=" + tmp, "GOCACHE=" + gocache, "GOPROXY=off"}
+		gowork, note := goWorkEnv(root, read) // a go.work naming directories the sandbox cannot read: GOWORK=off, never a wider sandbox
+		if gowork != "" {
+			env = append(env, gowork)
+		}
 		cfg := sandbox.Config{Workspace: root, Temp: tmp, GoCache: gocache, Home: home, Tack: []string{stateDir, configDir},
 			Read: append(sandbox.ReadPaths(append(os.Environ(), env...), exe, home), read...)}
 		eng := &perms.Engine{Root: root, Path: os.Getenv("PATH"), Sandboxed: true}
@@ -57,6 +61,6 @@ func editKit(stateDir, configDir string, read []string) func(root string, group 
 				return sandbox.Wrap(cc, c)
 			},
 			Sweep: func(t sandbox.Target) (sandbox.Report, error) { return sandbox.Sweep(t, false) }}
-		return core.EditKit{Shell: sh, Engine: eng, Close: func() error { return os.RemoveAll(tmp) }}, nil
+		return core.EditKit{Shell: sh, Engine: eng, Close: func() error { return os.RemoveAll(tmp) }, Notice: note}, nil
 	}
 }
