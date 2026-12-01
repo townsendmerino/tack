@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -555,4 +556,32 @@ func TestMaskStubsNameHistoryWhenTheSessionHasIt(t *testing.T) {
 	if f := summaryMessage("/w", Summary{Text: "x"}, false); strings.Contains(f, "history") {
 		t.Fatalf("the summary without the tool names it: %q", f)
 	}
+}
+
+// TestAMaskedStubsRequestFindsItThroughHistory: through the real loop, a read masked with the history tool on is
+// stubbed naming the request that made it, and history with that request number returns the read, paged within its cap.
+func TestAMaskedStubsRequestFindsItThroughHistory(t *testing.T) {
+	h := maskHarness(t, true, 120,
+		goinfertest.Calls("", "t1", "read", bigRead), goinfertest.Calls("", "t2", "read", bigRead),
+		goinfertest.Calls("", "h1", "history", `{"request":1,"limit":400}`), goinfertest.Says("ok"))
+	cfg := h.sess.cfg
+	cfg.History, cfg.Tools = true, tools.New(tools.Options{History: h.log.Events})
+	h.sess = New(cfg) // the tool list is the session's, fixed when it is made
+	if _, err := h.sess.Turn(context.Background(), "read it twice"); err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`call history with request (\d+)`).FindStringSubmatch(string(h.script.Requests[2]))
+	if m == nil || m[1] != "1" {
+		t.Fatalf("request 3's stub names %v:\n%.600s", m, h.script.Requests[2])
+	}
+	for _, p := range h.payloads(proto.EvToolFinished) {
+		if f := p.(proto.ToolFinished); f.ID == "h1" {
+			if !strings.Contains(f.Result, "[request 1, read") || !strings.Contains(f.Result, "line 001 of the big file") ||
+				!strings.Contains(f.Result, "call history again with request 1") {
+				t.Errorf("history request 1:\n%.600s", f.Result)
+			}
+			return
+		}
+	}
+	t.Fatal("history never ran")
 }

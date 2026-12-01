@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -71,7 +72,7 @@ func TestHistoryFindsWhatWasSetAside(t *testing.T) {
 		!strings.Contains(r.Text, "call history again with request 1 and offset") {
 		t.Fatalf("request 1, capped with the hint (%d bytes):\n%s", len(r.Text), r.Text[:min(len(r.Text), 400)])
 	}
-	if r := historyRun(t, evs, `{"request":1,"offset":5,"limit":2}`); strings.Count(r.Text, "\n") > 3 || strings.Contains(r.Text, "FAIL") {
+	if r := historyRun(t, evs, `{"request":1,"offset":5,"limit":2}`); r.Text != "Running the tests.\n\n[cut at line 6 of 409: call history again with request 1 and offset 7]\n" {
 		t.Fatalf("request 1 from line 5, two lines:\n%s", r.Text)
 	}
 	if r := historyRun(t, evs, `{"request":2}`); !strings.Contains(r.Text, "func TestFlaky") || strings.Contains(r.Text, "zebra") {
@@ -97,7 +98,97 @@ func TestHistorySearchIsCapped(t *testing.T) {
 		evs = append(evs, e)
 	}
 	r := historyRun(t, evs, `{"words":"needle"}`)
-	if len(r.Text) > historyCap+400 || strings.Count(r.Text, "[request ") != historyHits || !strings.Contains(r.Text, "[cut to fit") {
+	if len(r.Text) > historyCap+len("[cut to fit: call history with one result's request number for all of it]\n") || strings.Count(r.Text, "[request ") != historyHits || !strings.Contains(r.Text, "[cut to fit") {
 		t.Fatalf("%d bytes, %d items:\n%s", len(r.Text), strings.Count(r.Text, "[request "), r.Text[:min(len(r.Text), 300)])
+	}
+}
+
+// TestHistoryPagesPastALongLine: a line longer than the cap is shown cut, and the hint moves on past it, so following
+// the hints always makes progress.
+func TestHistoryPagesPastALongLine(t *testing.T) {
+	var evs []proto.Event
+	for i, p := range []struct {
+		typ proto.EventType
+		v   any
+	}{
+		{proto.EvRequestSent, proto.RequestSent{Request: 1}},
+		{proto.EvAssistantMessage, proto.AssistantMessage{Request: 1, Content: []proto.ModelBlock{{Type: "tool_use", ID: "t1", Name: "bash", Input: json.RawMessage(`{"command":"cat big.json"}`)}}}},
+		{proto.EvToolFinished, proto.ToolFinished{ID: "t1", Outcome: proto.OutcomeOK, Result: strings.Repeat("x", 9000) + "\nafter"}},
+	} {
+		e, err := proto.NewEvent(int64(i+1), time.Unix(0, 0), p.typ, 0, p.v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		evs = append(evs, e)
+	}
+	seen := map[int]bool{}
+	offset, found := 0, false
+	for range 10 {
+		r := historyRun(t, evs, `{"request":1,"offset":`+strconv.Itoa(offset)+`}`)
+		if r.IsError || len(r.Text) > historyCap+200 || strings.TrimSpace(r.Text) == "" {
+			t.Fatalf("offset %d: %d bytes, %+v", offset, len(r.Text), r.IsError)
+		}
+		found = found || strings.Contains(r.Text, "after")
+		i := strings.LastIndex(r.Text, "and offset ")
+		if i < 0 {
+			break
+		}
+		next, _ := strconv.Atoi(strings.TrimRight(r.Text[i+len("and offset "):], "]\n"))
+		if next <= offset || seen[next] {
+			t.Fatalf("offset %d leads to %d: no progress", offset, next)
+		}
+		seen[next], offset = true, next
+	}
+	if !found {
+		t.Error("never reached the line after the long one")
+	}
+}
+
+// TestHistorySkipsItsOwnResults: an earlier history call's result is not an item, so a repeated search does not find its
+// own previous output.
+func TestHistorySkipsItsOwnResults(t *testing.T) {
+	evs := historyLog(t)
+	for i, p := range []struct {
+		typ proto.EventType
+		v   any
+	}{
+		{proto.EvRequestSent, proto.RequestSent{Request: 3}},
+		{proto.EvAssistantMessage, proto.AssistantMessage{Request: 3, Content: []proto.ModelBlock{{Type: "tool_use", ID: "h1", Name: "history", Input: json.RawMessage(`{"words":"zebra"}`)}}}},
+		{proto.EvToolFinished, proto.ToolFinished{ID: "h1", Outcome: proto.OutcomeOK, Result: "[request 1, bash]\n(zebra)"}},
+	} {
+		e, err := proto.NewEvent(int64(50+i), time.Unix(0, 0), p.typ, 0, p.v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		evs = append(evs, e)
+	}
+	if r := historyRun(t, evs, `{"words":"zebra"}`); strings.Contains(r.Text, "[request 3") {
+		t.Errorf("found its own earlier result:\n%s", r.Text)
+	}
+}
+
+// TestHistorySearchCountsLongHeaders: matches whose headers are long (a tool call with a long input) still come back
+// within the cap: each header counts against its item's share.
+func TestHistorySearchCountsLongHeaders(t *testing.T) {
+	var evs []proto.Event
+	seq := int64(0)
+	add := func(typ proto.EventType, p any) {
+		seq++
+		e, err := proto.NewEvent(seq, time.Unix(0, 0), typ, 0, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		evs = append(evs, e)
+	}
+	for i := 1; i <= 8; i++ {
+		id := "c" + strconv.Itoa(i)
+		cmd, _ := json.Marshal(map[string]string{"command": "go test -run '" + strings.Repeat("TestLongName", 20) + "' ./..."})
+		add(proto.EvRequestSent, proto.RequestSent{Request: i})
+		add(proto.EvAssistantMessage, proto.AssistantMessage{Request: i, Content: []proto.ModelBlock{{Type: "tool_use", ID: id, Name: "bash", Input: cmd}}})
+		add(proto.EvToolFinished, proto.ToolFinished{ID: id, Outcome: proto.OutcomeOK, Result: strings.Repeat("needle haystack ", 400)})
+	}
+	r := historyRun(t, evs, `{"words":"needle"}`)
+	if len(r.Text) > historyCap+len("[cut to fit: call history with one result's request number for all of it]\n") {
+		t.Errorf("%d bytes over a %d-byte cap", len(r.Text), historyCap)
 	}
 }

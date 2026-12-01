@@ -73,6 +73,7 @@ func historyItems(evs []proto.Event) []historyItem {
 	var out []historyItem
 	cur := 0
 	calls := map[string]string{} // call id: its tool and input, as the reply named them
+	skip := map[string]bool{}    // calls of history itself: their results are this tool's own output, never an item
 	for _, ev := range evs {
 		v, err := ev.Decode()
 		if err != nil {
@@ -93,12 +94,16 @@ func historyItems(evs []proto.Event) []historyItem {
 					text.WriteString(b.Text)
 				case "tool_use":
 					calls[b.ID] = b.Name + " " + runeCut(string(b.Input), 200)
+					skip[b.ID] = b.Name == "history"
 				}
 			}
 			if strings.TrimSpace(text.String()) != "" {
 				out = append(out, historyItem{request: cur, what: "assistant reply", text: text.String()})
 			}
 		case proto.ToolFinished:
+			if skip[p.ID] {
+				continue
+			}
 			what := calls[p.ID]
 			if what == "" {
 				what = "tool call " + p.ID
@@ -145,6 +150,10 @@ func historyRequest(items []historyItem, n, offset, limit int) Result {
 	shown := from
 	for _, l := range lines[from:to] {
 		if out.Len()+len(l)+1 > historyCap {
+			if shown == from { // a first line longer than the cap: show what fits of it and go past it, so paging moves on
+				fmt.Fprintf(&out, "%s [line %d is %d bytes; cut]\n", runeCut(l, historyCap-80), shown+1, len(l))
+				shown++
+			}
 			break
 		}
 		out.WriteString(l + "\n")
@@ -194,11 +203,12 @@ func historySearch(items []historyItem, words string) Result {
 	cut := false
 	for _, h := range hits {
 		it := items[h.i]
-		text := it.text
-		if len(text) > share-80 {
-			text, cut = runeCut(text, max(share-80, 0)), true
+		head := fmt.Sprintf("[request %d, %s]\n", it.request, it.what)
+		text, room := it.text, max(share-len(head)-2-len("…"), 0) // the header, the cut's ellipsis and the blank line count against the share
+		if len(text) > room {
+			text, cut = runeCut(text, room), true
 		}
-		fmt.Fprintf(&out, "[request %d, %s]\n%s\n\n", it.request, it.what, text)
+		out.WriteString(head + text + "\n\n")
 	}
 	switch {
 	case cut:
