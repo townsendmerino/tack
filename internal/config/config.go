@@ -53,8 +53,24 @@ type Config struct {
 type Verify struct {
 	// Workspace is the workspace's root, absolute or under ~/; it is stored cleaned, with symlinks resolved when it exists.
 	Workspace string `toml:"workspace"`
-	// Commands are its verification command lines, one or more, each a single line; a refusal of done asks for the first.
+	// Commands are its verification command lines, each a single line; a refusal of done asks for the first.
 	Commands []string `toml:"commands"`
+	// Build is its build check, one command line that builds and runs no tests: what `tack doctor` and [run] preflight
+	// run in the sandbox (tools.BuildCheck). They never run Commands, which may hold the task's own tests: a suite that
+	// fails before the fix would read as the environment's failure. Empty means Go's build where there is a go.mod.
+	Build string `toml:"build"`
+}
+
+// VerifyBuild is the build check the owner declared for the workspace at root ([[verify]] build), "" for none. root
+// matches as VerifyCommands matches it.
+func (c *Config) VerifyBuild(root string) string {
+	root = realPath(root)
+	for _, v := range c.Verify {
+		if v.Workspace == root {
+			return v.Build
+		}
+	}
+	return ""
 }
 
 // VerifyCommands is the verification commands the owner declared for the workspace at root, nil for none. root matches
@@ -719,8 +735,11 @@ func (c *Config) validateVerify() error {
 			return fmt.Errorf("verify[%d] workspace = %q: named twice", i, v.Workspace)
 		}
 		seen[w] = true
-		if len(v.Commands) == 0 {
-			return fmt.Errorf("verify[%d] (%s): no commands", i, v.Workspace)
+		if len(v.Commands) == 0 && v.Build == "" {
+			return fmt.Errorf("verify[%d] (%s): no commands and no build", i, v.Workspace)
+		}
+		if v.Build != "" && (strings.TrimSpace(v.Build) == "" || strings.ContainsAny(v.Build, "\r\n")) {
+			return fmt.Errorf("verify[%d] (%s): build %q is not one command line", i, v.Workspace, v.Build)
 		}
 		for _, cmd := range v.Commands {
 			if strings.TrimSpace(cmd) == "" || strings.ContainsAny(cmd, "\r\n") {

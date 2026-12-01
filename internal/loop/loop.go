@@ -326,7 +326,6 @@ func (s *Session) Run(ctx context.Context) (string, error) {
 	cause := s.userSeq
 	first := s.turns == 0
 	s.turns++
-	start := s.cfg.Now() // before preflight: every way out, an early one too, measures from the turn's start
 	// turn.end is the turn's last act: once it is emitted the session may start the next turn (core's emitTurn), so
 	// nothing of this one may write shared state after it. ended keeps the deferred snapshot reset off that path.
 	ended := false
@@ -378,6 +377,10 @@ func (s *Session) Run(ctx context.Context) (string, error) {
 		return stopped()
 	}
 	env, err := s.preflight(ctx, first, cause)
+	// budgetFrom is the wall budget's clock. It starts after preflight's check, which is never the model's time, and it
+	// is the turn's only clock: the early ends above and below (an error, a cancel, environment) compute no duration,
+	// and turn.end records none.
+	budgetFrom := s.cfg.Now()
 	switch {
 	case err != nil:
 		return fail("internal", err)
@@ -424,7 +427,7 @@ func (s *Session) Run(ctx context.Context) (string, error) {
 		if s.draining.Load() {
 			return end(proto.StopShutdown)
 		}
-		switch el := s.cfg.Now().Sub(start); {
+		switch el := s.cfg.Now().Sub(budgetFrom); {
 		case requests >= bud.MaxRequests:
 			return trip("requests", float64(bud.MaxRequests), float64(requests))
 		case el >= bud.MaxWall:

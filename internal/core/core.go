@@ -117,6 +117,9 @@ type Options struct {
 	// VerifyCommands gives a workspace's own verification commands, from the owner's config (config.Config.VerifyCommands):
 	// loop.Config.VerifyCommands for a session in root. Nil gives none.
 	VerifyCommands func(root string) []string
+	// VerifyBuild gives a workspace's declared build check (config.Config.VerifyBuild), which [run] preflight runs in
+	// place of Go's build; never its VerifyCommands, which may be tests. Nil gives none.
+	VerifyBuild func(root string) string
 	// FixTest makes every session a fix task's (tack fix): the named test's command line is done's check
 	// (loop.Config.FixTest). "" for none.
 	FixTest string
@@ -1012,7 +1015,7 @@ func (c *Core) build(id proto.SessionID, log *store.Log, ws *tools.Workspace, cr
 		cfg.Perms, cfg.Mode, cfg.EditTask = kit.Engine, created.Mode, c.opt.EditTask
 		cfg.BuildAfterEdit, cfg.Shell = c.opt.BuildAfterEdit, kit.Shell
 		if c.opt.Preflight && created.Parent == "" {
-			cfg.Preflight = preflightCheck(kit.Shell, ws.Root())
+			cfg.Preflight = preflightCheck(kit.Shell, ws.Root(), c.verifyBuild(ws.Root()))
 		}
 		s.kit = kit.Close
 		s.engine = kit.Engine
@@ -1641,4 +1644,12 @@ func (c *Core) currentSymbol(root string, symbols tools.Symbols) tools.Symbols {
 		c.spans[root] = l
 	}
 	return l
+}
+
+// verifyBuild is Options.VerifyBuild for root, "" without one.
+func (c *Core) verifyBuild(root string) string {
+	if c.opt.VerifyBuild == nil {
+		return ""
+	}
+	return c.opt.VerifyBuild(root)
 }

@@ -553,3 +553,32 @@ func TestRunFailuresNameTheProfile(t *testing.T) {
 		t.Errorf("under none: %v", err)
 	}
 }
+
+// TestVerifyBuild: [[verify]] build is the workspace's build check, apart from its commands; an entry may hold only a
+// build; a blank or multi-line build is refused, and so is an entry with neither.
+func TestVerifyBuild(t *testing.T) {
+	base := "[servers.a]\nkind = \"goinfer-remote\"\nurl = \"u\"\n"
+	ws := t.TempDir()
+	c, err := load(t, base+"[[verify]]\nworkspace = "+strconv.Quote(ws)+"\ncommands = [\"make test\"]\nbuild = \"make build\"\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := c.VerifyBuild(ws); got != "make build" {
+		t.Errorf("build: %q", got)
+	}
+	if got := c.VerifyBuild(t.TempDir()); got != "" {
+		t.Errorf("another workspace: %q", got)
+	}
+	if c, err := load(t, base+"[[verify]]\nworkspace = \"/x\"\nbuild = \"make\"\n"); err != nil || c.VerifyBuild("/x") != "make" {
+		t.Errorf("a build alone: %v", err)
+	}
+	for name, body := range map[string]string{
+		"a blank build":    "[[verify]]\nworkspace = \"/x\"\nbuild = \" \"\n",
+		"a two-line build": "[[verify]]\nworkspace = \"/x\"\nbuild = \"make\\nrm -rf /\"\n",
+		"neither":          "[[verify]]\nworkspace = \"/x\"\n",
+	} {
+		if _, err := load(t, base+body); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
