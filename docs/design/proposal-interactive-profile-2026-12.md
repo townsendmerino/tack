@@ -129,14 +129,13 @@ Not measured, and what the decision turns on:
    `tools/replaycontext`'s pattern: feed each session's recorded requests and results through `lean_results`, masking and
    the summarizer's trigger, and report the prompt size per request and where `window_full` would have come. It answers
    "would it have helped in these two" in minutes. *Recommended.* It settles nothing about quality.
-   **Done 2026-12-01** (`docs/measurements/e1-interactive-replay-2026-12-01.md`, `tools/replayinteractive`): over the two
-   logged sessions, at 16,384 and at 32,768, the profile's settings (`interactive-v1`) kept every request under 90% of
-   the window and ended no turn `window_full`, where the bundle alone ended the first session's turn 2 at 16,384 and the
-   second session's turn 2 at 32,768 `window_full`, and could not start the second session's turn 2 at 16,384. The
-   replay's prompt map fits the recorded prompts to a few hundred tokens in-sample, the first session fails the registered validity check on a
-   one-word turn at the window's edge (its rows are shown under a labelled amendment), and nothing is said about quality or
-   time: the calls are the recorded model's and the summary is filler. So the mechanism fires and makes room; whether the
-   answers stay good is item 3.
+   **Attempted 2026-12-01; the replay did not validate, so it gives no answer**
+   (`docs/measurements/e1-interactive-replay-2026-12-01.md`, `tools/replayinteractive`). An earlier version of that record
+   reported that the profile's settings kept every request under 90% of the window; that reading is withdrawn, because it
+   rested on a defect in the tool's prompt fit. With the defect fixed, arm A does not reproduce either log's turn endings, so
+   by the replay's own registered check no arm B row is read. The log does not hold each request's wire bytes, which the
+   replay needs; recording them in `request.sent` and replaying newer sessions would make the question answerable. Nothing is
+   said about quality or time in any case.
 
 3. **A measured interactive screen is a separate decision.** It would be multi-turn (for example three scripted turns on
    a calibration task) and would need a registration, since a default is what it would decide. Not recommended until
@@ -157,6 +156,6 @@ Two related findings are not part of this decision and are listed so they are no
 | item | decision | built in |
 |---|---|---|
 | 1. Add `interactive-v1` | **yes** (Francis, 2026-12-01 08:17). Default unchanged (`bundle-v1`); in no eval arm. | `internal/config/config.go:Profiles`; DESIGN §6.3 "Profiles" |
-| 2. A no-model replay of the two sessions | **yes** (Francis, 2026-12-01) | `tools/replayinteractive`; the record `docs/measurements/e1-interactive-replay-2026-12-01.md` |
+| 2. A no-model replay of the two sessions | **yes** (Francis, 2026-12-01); **attempted, no answer** | `tools/replayinteractive`; the record `docs/measurements/e1-interactive-replay-2026-12-01.md` (validity failed) |
 | 3. A measured interactive screen | not decided | — |
 | 4. Keep the window the server's; `tack doctor` prints each server's window | **yes** (Francis, 2026-12-01 08:17) | `tack doctor` (its own pull request) |
