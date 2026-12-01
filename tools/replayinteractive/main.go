@@ -17,6 +17,21 @@
 //	go run ./tools/replayinteractive [-windows 16384,32768] [-recorded N,N] [-root DIR] [-summary-bytes 3270] SESSION...
 //
 // A SESSION is a session directory or its events.jsonl; -recorded gives each session's recorded window, in order.
+//
+// Known defects: fix these before reusing this tool for a reading. The record
+// (docs/measurements/e1-interactive-replay-2026-12-01.md) is "no answer", so they were left as found.
+//
+//   - fitOLS guards only a zero variance of the bytes. It does not bound the slope or the intercept, so a fit on a few
+//     nearly collinear requests can give a negative or absurd slope, and every prompt estimate then follows it. The first
+//     session's map is the one-point fallback for this reason.
+//   - A replay's requests are paired with the log's recorded requests by position (turn, then index within the turn), in
+//     fitFor, checkValidity and historyMatches. When a replay turn ends sooner or later than the log's, or sends a different
+//     number of requests, the pairs are no longer the same request, and the residuals and the fit read mismatched rows.
+//   - When a turn asks for more requests than the script holds, the scripted server answers "done" as end_turn
+//     (scripted.ServeHTTP). That is not a model's reply: the turn's ending, and an arm B's "ended normally" at the end of a
+//     script, are the script running out and not a finding.
+//   - The usage line above names a -summary-bytes flag that does not exist; the summary's size is the constant
+//     summaryBodyBytes.
 package main
 
 import (
