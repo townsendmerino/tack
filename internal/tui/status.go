@@ -30,8 +30,10 @@ type Status struct {
 	Est     int
 	Began   int
 	Elapsed time.Duration
-	tools   map[string]string // tool call id to its name, for "running <tool>"
-	running []string          // the ids of the tools started and not finished, in the order they started
+	// OldConfig says the daemon runs with an older config than its file holds (ConfigMsg).
+	OldConfig bool
+	tools     map[string]string // tool call id to its name, for "running <tool>"
+	running   []string          // the ids of the tools started and not finished, in the order they started
 }
 
 // Phases a request goes through, as the status line names them.
@@ -162,6 +164,9 @@ func (s Status) Line() string {
 	parts = append(parts, strings.TrimSpace(who))
 	if s.Load != "" {
 		parts = append(parts, s.Load)
+	}
+	if s.OldConfig {
+		parts = append(parts, "daemon running with an older config")
 	}
 	if s.Phase != "" {
 		busy := s.Phase
