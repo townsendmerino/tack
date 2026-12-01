@@ -1,3 +1,6 @@
+> **WITHDRAWN: NOT A READING.** `-cut-replies-as-recorded` replays each recorded `max_tokens` reply as the log's server cut it, so a
+> `window_full` it produces at the end of a turn comes from that scripted stop, not from the window being modeled. Arm B rows printed
+> below end the same way and are not a reading. The mode exists only to reproduce the earlier run.
 
 ## Session s_01M8QVM5RJTFMWQ6F6GJSF4F0D (3 turns, recorded window 16384)
 

@@ -167,7 +167,7 @@ On mbp2: `~/goinfer-work/replay-run/replayinteractive [-knife-edge 3] [-cut-repl
 -recorded 16384,32768 SESSION1 SESSION2`, with the two logs under `~/goinfer-work/replay-run/sessions/` and the tool built from
 `tools/replayinteractive` at this head. The outputs are kept beside this record in
 `e1-interactive-replay-2026-12-01/`: `replayinteractive-strict.md`, `-edge3.md`, `-edge3-as-recorded.md` and
-`-strict-as-recorded.md`, **all regenerated at the commit that adds the banner and the tool allowlist (see the branch's last
-code commit)**; an earlier set was made at `a0d4bc8` on mbp2, after an earlier set had been produced at an intermediate commit with the older
+`-strict-as-recorded.md`, **all regenerated at commit `e362a35`**, the branch's last code commit (it adds the tool allowlist and the banner, and lists `history` as not
+applicable); the numbers are those of the set made at `a0d4bc8`, and only the two as-recorded files differ, by the banner on mbp2, after an earlier set had been produced at an intermediate commit with the older
 residual label. `-previous-code-edge3.md` is kept as it was: it is the tool before the review round (`e971118`), for the
 platform comparison, and carries that tool's wording.
