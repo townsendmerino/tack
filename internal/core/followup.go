@@ -113,7 +113,7 @@ func (s *session) queueFollowup(content []proto.ContentBlock, only, waiting bool
 	s.mu.Unlock()
 	if err := s.appendAside(proto.EvFollowupQueued, proto.FollowupQueued{ID: f.id, Content: content, Waiting: waiting}); err != nil {
 		s.mu.Lock()
-		s.queue.remove(f.id) // never queued, as the log says; unless a sender has it already, which starts it
+		s.queue.remove(f.id) // never queued, as the log says; no sender can have taken it, since senders take wmu first
 		s.mu.Unlock()
 		return "", err
 	}
@@ -165,16 +165,21 @@ func (c *Core) afterTurn(s *session, stop string, turn uint64, left []string) {
 // send, when nothing would retry it: waitIfRefused (afterTurn's own start), or no turn running or ending, whose
 // afterTurn would see it (that turn's afterTurn may have run while it was out of the queue).
 func (c *Core) sendFollowup(s *session, id string, waitIfRefused bool) (int64, *proto.Error) {
+	// wmu first: queueFollowup holds it from putting a follow-up in the queue until its followup.queued is recorded or,
+	// failing that, the follow-up is taken out again. So a follow-up is taken only once the log says it was queued.
+	s.wmu.Lock()
 	s.mu.Lock()
 	i := slices.IndexFunc(s.queue.items, func(f queuedFollowup) bool { return f.id == id })
 	if i < 0 {
 		s.mu.Unlock()
+		s.wmu.Unlock()
 		return 0, &proto.Error{Code: proto.CodeNoFollowup, Message: fmt.Sprintf("no follow-up %q is queued in %s", id, s.id)}
 	}
 	f := s.queue.items[i]
 	s.queue.items = slices.Delete(s.queue.items, i, i+1)
 	s.mu.Unlock()
-	s.recordAside(proto.EvFollowupResolved, proto.FollowupResolved{ID: id, Action: proto.FollowupSend})
+	s.appendAside(proto.EvFollowupResolved, proto.FollowupResolved{ID: id, Action: proto.FollowupSend})
+	s.wmu.Unlock() // before the prompt, whose turn records under wmu
 	res, perr := c.prompt(proto.SessionPromptParams{Session: s.id, Content: f.content})
 	if perr != nil {
 		s.mu.Lock()
@@ -205,13 +210,16 @@ func (c *Core) followup(p proto.SessionFollowupParams) (any, *proto.Error) {
 		}
 		return proto.SessionFollowupResult{Seq: seq}, nil
 	case proto.FollowupDrop:
+		s.wmu.Lock() // as sendFollowup: a follow-up whose queuing is still being recorded is not there yet
 		s.mu.Lock()
 		_, ok := s.queue.remove(p.ID)
 		s.mu.Unlock()
 		if !ok {
+			s.wmu.Unlock()
 			return nil, &proto.Error{Code: proto.CodeNoFollowup, Message: fmt.Sprintf("no follow-up %q is queued in %s", p.ID, s.id)}
 		}
-		s.recordAside(proto.EvFollowupResolved, proto.FollowupResolved{ID: p.ID, Action: proto.FollowupDrop})
+		s.appendAside(proto.EvFollowupResolved, proto.FollowupResolved{ID: p.ID, Action: proto.FollowupDrop})
+		s.wmu.Unlock()
 		return proto.SessionFollowupResult{}, nil
 	}
 	return nil, &proto.Error{Code: proto.CodeInvalidParams, Message: fmt.Sprintf("action %q: want %q or %q", p.Action, proto.FollowupSend, proto.FollowupDrop)}

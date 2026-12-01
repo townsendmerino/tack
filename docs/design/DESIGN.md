@@ -2498,7 +2498,7 @@ App Store.
 | `model.status` | no (live only) | server, state (loading, ready), message such as "loading model on nobara": the status line |
 | `user.message` | yes | content blocks, attachments |
 | `context.assembled` | yes | composition by kind, items added, items now stale |
-| `request.sent` | yes | server, model, request seq, the prompt's estimated tokens (display only; §10) |
+| `request.sent` | yes | server, model, request seq, the prompt's estimated tokens (display only; §10), the request body's exact size in bytes (`bytes`, when the server says it; logs from before 2026-12-01 lack it) |
 | `assistant.delta` | no (live only) | raw text for the open block |
 | `assistant.block` | no (live only; folded into `assistant.message`) | one parsed block |
 | `assistant.message` | yes | the model's exact raw content blocks, thinking included; rendered blocks are derived, not stored here |

@@ -139,6 +139,12 @@ func toWire(req server.Request) wireRequest {
 	return w
 }
 
+// WireBytes implements server.Sizer: the length of the body Stream posts for req.
+func (c *Client) WireBytes(req server.Request) (int, error) {
+	b, err := json.Marshal(toWire(req))
+	return len(b), err
+}
+
 // Stream implements server.Server: POST /v1/chat/completions with stream on.
 func (c *Client) Stream(ctx context.Context, req server.Request, onDelta func(server.Delta)) (*server.Response, error) {
 	if err := server.Validate(req); err != nil {

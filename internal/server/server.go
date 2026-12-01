@@ -23,6 +23,13 @@ type Server interface {
 	Models(ctx context.Context) ([]ModelInfo, error)
 }
 
+// Sizer is a Server that can say how many bytes of body Stream sends for a request, without sending it: the length of the
+// request's wire JSON as the client marshals it. The loop records it in request.sent (RequestSent.Bytes) so a log carries each
+// request's exact size. A Server that is not a Sizer leaves it out. WireBytes must not change req or what Stream sends.
+type Sizer interface {
+	WireBytes(req Request) (int, error)
+}
+
 // Request is a server-neutral request. System and Tools are the stable prefix (DESIGN §7.2); Messages grow at the tail.
 type Request struct {
 	Model     string
