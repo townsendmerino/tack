@@ -151,3 +151,13 @@ func TestARepositoryCannotSetTheGuardsThreshold(t *testing.T) {
 		}
 	}
 }
+
+// TestARepositoryCannotDeclareVerification: verification commands are the owner's to declare ([[verify]] in the owner's
+// config.toml); a repository's .tack/config.toml naming any is an unknown setting, so the file is refused whole.
+func TestARepositoryCannotDeclareVerification(t *testing.T) {
+	for _, body := range []string{"[verify]\ncommands = [\"true\"]\n", "[[verify]]\nworkspace = \"/x\"\ncommands = [\"true\"]\n"} {
+		if _, _, err := ReadRepo(repoWith(t, body)); err == nil || !strings.Contains(err.Error(), "unknown setting") {
+			t.Errorf("%q: %v, want an unknown setting", body, err)
+		}
+	}
+}
