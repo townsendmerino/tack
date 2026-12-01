@@ -1028,3 +1028,45 @@ func TestEnvForNeverUndoesTheCommandsOwnExport(t *testing.T) {
 		t.Fatalf("the command's own export was rolled back: %q", r.Output)
 	}
 }
+
+// TestEnvForOverrideIsRestoredUnlessTheCommandKeptItsOwn: the per-command override (EnvFor's GOWORK=off) comes back
+// off after each command, back to the saved export, unless the command itself set or unset GOWORK in the session
+// shell, where it lasts. An assignment that does not last there does not count: one in a subshell, behind a condition,
+// in a function nobody calls, or a valueless export; one in a function the command calls does.
+func TestEnvForOverrideIsRestoredUnlessTheCommandKeptItsOwn(t *testing.T) {
+	for _, c := range []struct {
+		cmd, want string
+	}{
+		{"export GOWORK=off", "off"},
+		{"true; export GOWORK=off", "off"},
+		{"{ export GOWORK=off; }", "off"},
+		{"f() { export GOWORK=off; }; f", "off"},
+		{"( export GOWORK=off )", "/saved/go.work"},
+		{"false && export GOWORK=off", "/saved/go.work"},
+		{"true || export GOWORK=off", "/saved/go.work"},
+		{"f() { export GOWORK=off; }", "/saved/go.work"},
+		{"export GOWORK", "/saved/go.work"},
+		{"export GOWORK=off | cat", "/saved/go.work"},
+		{"if false; then export GOWORK=off; fi", "/saved/go.work"},
+		{"unset GOWORK", ""},
+		{"( unset GOWORK )", "/saved/go.work"},
+		{"unset -f GOWORK", "/saved/go.work"},
+		{"echo plain", "/saved/go.work"},
+	} {
+		s := session(t, false)
+		off := false
+		s.EnvFor = func(string, func(string) string) []string {
+			if off {
+				return []string{"GOWORK=off"}
+			}
+			return nil
+		}
+		runOK(t, s, "export GOWORK=/saved/go.work")
+		off = true
+		s.Run(context.Background(), c.cmd, time.Minute)
+		off = false
+		if r := runOK(t, s, "echo after:$GOWORK"); strings.TrimSpace(r.Output) != "after:"+c.want {
+			t.Errorf("%q: %q, want after:%s", c.cmd, strings.TrimSpace(r.Output), c.want)
+		}
+	}
+}

@@ -252,6 +252,11 @@ type session struct {
 	running bool
 	cancel  context.CancelCauseFunc // the running turn's
 	queue   followups               // follow-ups waiting for a turn to end (followup.go)
+
+	// beforeAside, when set (tests), runs in appendAside with wmu held, just before the append; an error it returns
+	// fails that append as a failed write would, leaving the log as it was.
+	beforeAside func(proto.EventType) error
+
 	// steers is the running turn's own steering queue (loop.Session.Steers, a fresh one each turn), which session/steer
 	// adds to while running; the turn's goroutine takes what is left of it after Run returns. Under mu.
 	steers *loop.SteerQueue
@@ -1664,9 +1669,14 @@ func (s *session) appendAside(typ proto.EventType, payload any) error {
 	if haltHook != nil {
 		haltHook()
 	}
-	e, err := s.log.Append(typ, 0, payload)
+	if s.beforeAside != nil {
+		err = s.beforeAside(typ)
+	}
 	if err == nil {
-		s.emit(e)
+		var e proto.Event
+		if e, err = s.log.Append(typ, 0, payload); err == nil {
+			s.emit(e)
+		}
 	}
 	s.mu.Lock() // the check and the idle together, as a turn's end does them
 	if !s.running {
