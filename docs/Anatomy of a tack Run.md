@@ -1,40 +1,28 @@
 > **As of 2026-10-20: Qwen3-8B at 16k, before the bundle was adopted; every number is that morning's.** The loop has changed since; the table near the end says what became of each change it lists.
 
-1. [0The loop](#overview)
-2. [1The request](#request)
-3. [2Messages to tokens](#tokens)
-4. [3Prefill and KV cache](#prefill)
-5. [4Decoding and sampling](#decode)
-6. [5Forcing a tool call](#forcing)
-7. [6The tool runs](#tool)
-8. [7The window fills](#window)
-9. [8How a run ends](#ending)
-10. [·Glossary](#glossary)
-
-A primer, built from one real run
-
 # Anatomy of a tack Run
 
-What actually passes between tack and goinfer, from the first request to the grader's verdict. Every number and every snippet here comes from one run on your machines this morning.
+*A primer, built from one real run.*
+
+What actually passes between tack and goinfer, from the first request to the grader's verdict. Every number and snippet here comes from one run on 2026-10-20: task 11, arm B, run 2 of the 4.1 screen. The two exceptions are the cache table and the window-fill table, which also use task 2, arm A, run 1 of the same screen. What has changed since is under [What became of each change since 2026-10-20](#what-became-of-each-change-since-2026-10-20).
 
 Run **task 11, arm B, run 2** of the 4.1 screen Model **Qwen3-8B Q4_K_M** on nobara **9** requests · **22 s** · **passed**
 
 **Steps**
 
-1. [The loop](#overview)
-2. [The request](#request)
-3. [Messages to tokens](#tokens)
-4. [Prefill and KV cache](#prefill)
-5. [Decoding and sampling](#decode)
-6. [Forcing a tool call](#forcing)
-7. [The tool runs](#tool)
-8. [The window fills](#window)
-9. [How a run ends](#ending)
+0. [The loop](#0-the-loop-in-one-paragraph)
+1. [The request](#1-the-request-what-tack-sends)
+2. [Messages to tokens](#2-from-messages-to-tokens)
+3. [Prefill and KV cache](#3-prefill-and-the-kv-cache)
+4. [Decoding and sampling](#4-decoding-and-sampling)
+5. [Forcing a tool call](#5-forcing-a-tool-call)
+6. [The tool runs](#6-the-tool-runs-and-the-result-goes-back)
+7. [The window fills](#7-the-window-fills)
+8. [How a run ends](#8-how-a-run-ends-and-how-its-graded)
+9. [What became of each change since 2026-10-20](#what-became-of-each-change-since-2026-10-20)
 10. [Glossary](#glossary)
 
-0
-
-## The loop, in one paragraph
+## 0. The loop, in one paragraph
 
 The model never acts, and the harness never thinks. tack (the harness) writes a request: instructions, the task, the list of tools, and everything that has happened so far. goinfer (the inference engine) runs the model over that text and streams back new text, which here must be a tool call such as "grep for `resolveRepo`". tack runs that tool on your machine, inside its sandbox, appends the result to the conversation, and sends the whole thing again. Repeat until the model calls `done` or something stops it.
 
@@ -48,11 +36,11 @@ How text becomes tokens, how fast the prompt is read and remembered, which token
 
 One turn of the loop. In this run it went round 9 times in 22 seconds.
 
-Almost every problem we have chased over the last week sits at one of these handoffs. The rest of this page walks through them in order.
+Almost every problem we had chased in the week to 2026-10-20 sat at one of these handoffs. The rest of this page walks through them in order.
 
-1 · tack
+## 1. The request: what tack sends
 
-## The request: what tack sends
+*Where: tack.*
 
 Each turn, tack sends one HTTP request to goinfer, in the same JSON shape Anthropic's API uses. It has four parts.
 
@@ -130,9 +118,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 The task itself is about 600 characters. Everything after "Project instructions" is ken's `CLAUDE.md`, written for Claude Code sessions. That is change 4.8's subject.
 
-2 · goinfer
+## 2. From messages to tokens
 
-## From messages to tokens
+*Where: goinfer.*
 
 The model does not see JSON, roles or separate messages. goinfer flattens the whole request into one long string using the model's **chat template**, the exact layout the model was trained on. Qwen's is called ChatML: each message is wrapped in start and end markers with its role, and the tool definitions go into the system part.
 
@@ -159,9 +147,9 @@ So "a 16k window" means 16,384 tokens of this flattened text, roughly 50,000 cha
 
 In this run the first request came to **4,064 tokens**. Of those, 3,180 were ken's `CLAUDE.md` and 884 were tack's prompt, the tool list and the task.
 
-3 · goinfer
+## 3. Prefill and the KV cache
 
-## Prefill and the KV cache
+*Where: goinfer.*
 
 Before writing anything, the model has to read the whole prompt. That pass is called **prefill**. All prompt tokens go through the network's 36 layers together, which is fast per token because the GPU can work on many at once.
 
@@ -175,23 +163,32 @@ Every request starts with exactly the same text as the previous one, plus a litt
 
 | Same first prompt | Tokens | Reused from cache | Time to first token |
 | --- | --- | --- | --- |
-| Task 11, first run of the morning (cold) | 4,064 | 758 | 3.56 s |
-| Task 11, this run (warm) | 4,064 | 4,060 | 0.10 s |
+| Task 11, first run of 2026-10-20's screen (cold) | 4,064 | 758 | 3.56 s |
+| Task 11, this run (warm) | 4,064 | 4,060 | about 0.1 s |
 | Task 2, cold (goinfer's long CLAUDE.md) | 11,626 | 758 | 15.65 s |
 | Task 2, warm | 11,626 | 11,622 | 0.14 s |
 
 That is a factor of 35 to 110. A model that can't reuse its prefix pays the cold price on *every* request, which is what E0's probe seemed to show for Qwen3.5-9B and Mellum. (For Mellum it turned out to be the probe rewriting the end of the prompt, which tack's real loop never does.)
 
-Show this run's nine requests: prompt size, reuse, and wait
+This run's nine requests: prompt size, reuse, and wait (from the run's request log and goinfer's log; time to first token is goinfer's `ttft`, rounded):
 
 | Req | Prompt tokens | Reused | New to read | First token |
 | --- | --- | --- | --- | --- |
+| 1 | 4,064 | 4,060 | 4 | 0.09 s |
+| 2 | 4,140 | 4,060 | 80 | 0.19 s |
+| 3 | 4,268 | 4,136 | 132 | 0.29 s |
+| 4 | 4,585 | 4,264 | 321 | 0.49 s |
+| 5 | 4,688 | 4,581 | 107 | 0.21 s |
+| 6 | 5,693 | 4,684 | 1,009 | 1.39 s |
+| 7 | 5,807 | 5,689 | 118 | 0.23 s |
+| 8 | 6,779 | 5,803 | 976 | 1.49 s |
+| 9 | 6,930 | 6,775 | 155 | 0.36 s |
 
 The two slower requests (6 and 8) follow `go test`, whose output added about 1,000 tokens each time.
 
-4 · goinfer
+## 4. Decoding and sampling
 
-## Decoding and sampling
+*Where: goinfer.*
 
 After prefill, the model writes its reply **one token at a time**. For each step it produces a score for all 151,936 possible next tokens; the chosen token is appended, its key and value go into the cache, and the next step runs. On nobara, Qwen3-8B does this at about 79 tokens per second. This run's final reply was 57 tokens.
 
@@ -200,15 +197,15 @@ Choosing the token is **sampling**, and tack sets three knobs on every request:
 | `top_k 20` | Only the 20 most likely tokens are candidates. |
 | --- | --- |
 | `top_p 0.8` | Of those, keep the smallest group that covers 80% of the probability. |
-| `temperature 0.7` | Sharpen the odds toward the favourite, but still pick at random among the survivors. |
+| `temperature 0.7` | Sharpen the odds toward the favorite, but still pick at random among the survivors. |
 
-That randomness is why the same task, prompt and build can pass in one run and fail in the next. Task 11 passed 4 times out of 6 this morning with identical inputs. With sampling off ("greedy": always take the favourite), goinfer's two builds produced bit-identical output, which is how we knew arm A's drop on Monday night was chance.
+That randomness is why the same task, prompt and build can pass in one run and fail in the next. Task 11 passed 4 times out of 6 on 2026-10-20 with identical inputs. With sampling off ("greedy": always take the favorite), goinfer's two builds produced bit-identical output, which is how we knew arm A's drop on the night of Monday 2026-10-19 was chance.
 
 **Thinking.** Qwen3 can write a hidden "thinking" passage before answering. tack sends `"thinking": {"type": "disabled"}`, because that passage would sit in the window for the rest of the task and cost time on every turn.
 
-5 · goinfer
+## 5. Forcing a tool call
 
-## Forcing a tool call
+*Where: goinfer.*
 
 tack sends `tool_choice: any`: the reply *must* be a call to one of the seven tools, never chatty prose. A small model left to itself often answers in prose or writes a tool call that doesn't parse. goinfer has two ways to enforce it.
 
@@ -245,35 +242,50 @@ event: message_stop
 
 Note the usage line: 6,775 tokens came from the cache and only 155 had to be read. Also note the claim "verified by running the tests". The tests had in fact failed, for a reason step 6 explains.
 
-6 · tack
+## 6. The tool runs, and the result goes back
 
-## The tool runs, and the result goes back
+*Where: tack.*
 
 tack reads the streamed call, checks it against the permission rules, runs it inside the macOS sandbox, and turns the outcome into text: file lines, search hits, command output, or an error. That text is appended as the next message, and tack may add a short note of its own in square brackets (change 4.4). Then the loop goes round again.
 
 Two things in this run are worth a closer look.
 
-**The failing tests weren't the model's fault.** `go test` failed with `bind: operation not permitted`: one of ken's tests opens a local network port, and tack's sandbox refuses that. That is exactly what change 4.3 (loopback in the sandbox) is for.
+**The failing tests weren't the model's fault.** `go test` failed with `bind: operation not permitted`: one of ken's tests opens a local network port, and tack's sandbox refuses that. That is exactly what change 4.3 (loopback in the sandbox) is for. 4.3 is held and not built; see [the list below](#what-became-of-each-change-since-2026-10-20).
 
 **The model repeated itself.** After the tests failed, it sent the identical edit twice more, even though the file already had that text. That is the pattern 4.1 measured: this model resends the same call rather than acting on the error message.
 
-7 · both
+## 7. The window fills
 
-## The window fills
+*Where: both.*
 
-Because every request carries everything so far, the prompt only grows. Each bar below is one request. The amber block at the bottom is the repo's `CLAUDE.md`; the dashed line is the 16,384-token limit.
+Because every request carries everything so far, the prompt only grows. The limit is 16,384 tokens.
 
-Task 11 (ken): passed in 9 requests, never past 7k.
+**Task 11 (ken)** passed in 9 requests and never went past 7k: the prompt sizes are in the table in step 3. About 3,180 of the first request's 4,064 tokens are ken's `CLAUDE.md` (step 2).
 
-Task 2 (goinfer), arm A run 1: started at 11.6k, looped on a failing edit, and was stopped by the repeat rule at 15.9k, with under 500 tokens left.
+**Task 2 (goinfer), arm A run 1** started at 11.6k, looped on a failing edit, and was stopped by the repeat rule at 15.9k, with under 500 tokens left. Prompt tokens per request (28 requests):
 
-CLAUDE.md tack's prompt, tools and task the conversation so far
+| Req | Prompt tokens | Req | Prompt tokens |
+| --- | --- | --- | --- |
+| 1 | 11,626 | 15 | 13,902 |
+| 2 | 11,699 | 16 | 14,088 |
+| 3 | 11,808 | 17 | 14,206 |
+| 4 | 11,879 | 18 | 14,392 |
+| 5 | 11,950 | 19 | 14,510 |
+| 6 | 12,032 | 20 | 14,696 |
+| 7 | 12,112 | 21 | 14,814 |
+| 8 | 12,359 | 22 | 15,000 |
+| 9 | 12,432 | 23 | 15,118 |
+| 10 | 12,539 | 24 | 15,304 |
+| 11 | 12,614 | 25 | 15,422 |
+| 12 | 13,553 | 26 | 15,608 |
+| 13 | 13,635 | 27 | 15,726 |
+| 14 | 13,784 | 28 | 15,912 |
 
-On goinfer's tasks the model starts with two-thirds of its window already spent on rules written for Claude Code sessions. Change 4.6 (`fit_window`) shrinks tool output to fit what's left; change 4.8, next, measures what removing `CLAUDE.md` gives back.
+On goinfer's tasks the model starts with two-thirds of its window already spent on rules written for Claude Code sessions. Change 4.6 (`fit_window`) shrinks tool output to fit what's left; change 4.8 (screened on 2026-10-20; see [the list below](#what-became-of-each-change-since-2026-10-20)) measures what removing `CLAUDE.md` gives back.
 
-8 · tack
+## 8. How a run ends, and how it's graded
 
-## How a run ends, and how it's graded
+*Where: tack.*
 
 The model never decides alone that it's finished. tack ends the run on whichever of these comes first:
 
@@ -292,7 +304,7 @@ Then the **grader** (the "oracle") takes the repo as the run left it and runs th
 +	return "", fmt.Errorf("no repo specified and no default index. Pass an https:// or http:// git URL or local directory path as `repo`.")
 ```
 
-`TestServer_NoRepoNoDefault_ReturnsValidationText` passed, so the run counts as a pass. Look closely, though: the task also asked to drop the trailing full stop, and the edit left it. The grader checks what its test checks, and this one only checked the first letter. That is a useful reminder that a pass rate is only as good as the tests behind it.
+`TestServer_NoRepoNoDefault_ReturnsValidationText` passed, so the run counts as a pass. Look closely, though: the task also asked to drop the trailing period, and the edit left it. The grader checks what its test checks, and this one only checked the first letter. That is a useful reminder that a pass rate is only as good as the tests behind it.
 
 ### Where each change in C6 sits in this loop
 
@@ -304,21 +316,21 @@ Then the **grader** (the "oracle") takes the repo as the run left it and runs th
 | 4.5 · stop repeated identical calls | 8 | Adopted: stops loops, never stopped a passing run |
 | 4.4 · notes on empty and repeated results | 6 | Into the bundle: glob-after-empty-glob 73% → 23% |
 | 4.1 · better failed-edit messages | 6 | Not shown: the model resends regardless |
-| 4.8 · instructions file whole vs none | 1, 7 | Registered; screen next |
-| 4.2 · `done` needs a build or test | 8 | To build |
-| 4.3 · loopback in the sandbox | 6 | To build; needs your yes |
+| 4.8 · instructions file whole vs none | 1, 7 | Registered; screen next (screened since; see the list below) |
+| 4.2 · `done` needs a build or test | 8 | To build (built since; see the list below) |
+| 4.3 · loopback in the sandbox | 6 | To build; needs your yes (4.3 is held; see the list below) |
 
-**Since 2026-10-20** (records in `docs/measurements/`, the registrations in `e1-calibration-preregistration-2026-10-18.md` §12):
+### What became of each change since 2026-10-20
+
+(records in `docs/measurements/`, the registrations in `e1-calibration-preregistration-2026-10-18.md` §12):
 - **4.6, `fit_window`:** in the adopted bundle (§12.25). A pre-send check on the window (2026-11) now also refuses a request the server would count as over it.
 - **4.5, `stop_repeats`:** in the adopted bundle, with the amended rule (the replay stopped 98 of 406 runs and no passing one).
 - **4.4, `result_notes`:** in the adopted bundle.
 - **4.1, `edit_messages`:** screened 2026-10-20 and not shown (the model resends the same text whatever the message says). It stays built, off, outside the bundle. `edit_tolerances`, a different fix for failed edits, is in the bundle.
 - **4.8, instruction files:** `no_instructions` never enters the bundle. The budgeted head, `instructions_head`, is in it; section loading (`section_search`) is built and off by default.
-- **4.2, `verify_done`:** built and screened 2026-10-20, and adopted in the bundle at the floor.
-- **4.3, loopback in the sandbox:** still held. ADR-005 chose per-port loopback, but Seatbelt cannot restrict listening to 127.0.0.1 (a sandboxed test server was reachable from nobara over Tailscale), so the code stays on branch `c6-43-loopback` and is not on main; tests that start a local server still fail in the sandbox (`e1-calibration-c6-43-held-2026-10-21.md`).
+- **4.2, `verify_done`:** built on 2026-10-20 (`c45573b`) and registered as §12.15 the same day. Its first launch was stopped at 41 of 72 runs (`e1-calibration-c6-42-stopped-2026-10-20.md`); the restart ran 20:12–21:51 on 2026-10-20 and 4.2 entered the bundle at the floor (d = −1; `e1-calibration-c6-42-2026-10-20.md`). The adopted bundle is the later two-night comparison of 2026-10-30 (§12.25).
+- **4.3, loopback in the sandbox: held, not built.** ADR-005 chose per-port loopback, but Seatbelt cannot restrict listening to 127.0.0.1 (a sandboxed test server was reachable from nobara over Tailscale), so the code stays on branch `c6-43-loopback` and is not on main; tests that start a local server still fail in the sandbox (`e1-calibration-c6-43-held-2026-10-21.md`).
 - **The bundle** is `fit_window`, `stop_repeats`, `result_notes`, `instructions_head`, `refuse_duplicate_edits`, `verify_done` and `edit_tolerances`, adopted on Qwen3-8B at 16k by the two-night comparison (`e1-calibration-c6-powered-2026-10-31.md`).
-
-·
 
 ## Glossary
 
@@ -388,7 +400,7 @@ A hidden reasoning passage some models write before answering. tack turns it off
 
 Quantized (Q4_K_M, int4)
 
-Weights stored in about 4 bits per number instead of 16, so an 8B model fits in 4.3 GB.
+Weights stored in about 4 bits per number instead of 16. goinfer's converted file for Qwen3-8B Q4_K_M has 4.3 GB of weights (the fit line in this run's goinfer log).
 
 Resident
 
