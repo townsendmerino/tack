@@ -1,6 +1,6 @@
 # tack — design
 
-> **Status, 2026-11-09: P0 is built and P1 is in progress; §16.1 says what is built, what is behind a setting and what
+> **Status, 2026-11-30: P0 is built and P1 is in progress; §16.1 says what is built, what is behind a setting and what
 > is planned.** First drafted 2026-10-16 for the owner's review, before anything was built; sections without an "as
 > built" note still describe the plan. Scope: a Go daemon with a CLI and TUI, then a
 > native macOS app. A Qt Linux app follows later and is designed for here, not built. One consolidated doc by request:
@@ -540,6 +540,26 @@ refusal: the rule that refuses `done` (`verify_done`) still counts any `go test`
 screen's runs stay what they were. A run counts as having run nothing only when every package says so: `go test ./... -run
 X` reports `[no tests to run]` for the packages without `X` beside the ones that ran it, and a build or vet in the same
 command line is a verification whatever the tests did.
+
+**What counts as a verification** (`internal/loop/verify.go:IsVerification`): a bash call whose command line, parsed by
+the permission engine's own parser, runs one of
+- `go build`, `go vet` or `go test`;
+- in a workspace with no `go.mod` at its root, a short built-in list: `pytest` and `py.test` (and `python -m pytest`);
+  `npm test`, `npm t` and `pnpm test` (and `run test`, `run-script test`); `cargo build` and `cargo test`; `make test`
+  and `gmake test`. Flags are read conservatively: a valued flag the list does not know (`npm --workspace web test`)
+  makes the command not count. In a Go workspace none of these count, so every registered arm (each a Go repository)
+  reads as it did;
+- one of the workspace's own verification commands, which only the owner declares, in the owner's `config.toml`:
+  `[[verify]]` with `workspace` and `commands`. A call counts when it runs the same program with the declared arguments
+  first and in order; anything after them is allowed, so a declared bare program (`make`) counts with any arguments
+  (`make clean`), and `make check` counts `make check -n` but not `make -j4 check`. tack resolves the declared lines once
+  per session, and a line naming no program it finds is a notice for the owner and a line in the refusal, not a silent
+  drop. A repository's `.tack/config.toml` cannot name any, so an untrusted repository can't declare its own check. A
+  refusal of `done` in that workspace asks for the first usable command instead of `go build`.
+
+Counting a command decides nothing else: whether the call may run, and in what sandbox, is the permission engine's
+decision as for any call. A workspace with no declared commands gets Go's refusal text byte for byte, and a Go command
+line counts as it did.
 
 The report reads the shell's own record of what ran and each file's net change over the turn, so a test added and removed again, a scratch
 test written and deleted, and a narrower `-run` followed by a full run say nothing. It is a report and not a boundary: what a
@@ -2133,29 +2153,31 @@ Through P5 that is roughly 23–32 weeks. **Worktree-parallel sessions** — eac
 back through the Changes tab, as the Codex app does — sit in P5 but can move earlier if one writing session per workspace
 chafes. On one local model, parallel sessions share one decoder, so worktrees buy isolation more than speed.
 
-### 16.1 Where the build stands (2026-11-09)
+### 16.1 Where the build stands (2026-11-30)
 
-Read from the tree at main after PR #138; the protocol row and the CLI and TUI row were read again at `e0a7801` on
-2026-11-21. "Behind a setting" means built, off by default in `config.toml`'s `[run]`,
+Read from the tree at main `24b2074` on 2026-11-30, row by row (the earlier readings were at PR #138, 2026-11-09, and at
+`e0a7801`, 2026-11-21). "Behind a setting" means built, off by default in `config.toml`'s `[run]`,
 and not adopted by a screen unless the row says so. `docs/design/p1-notes.md` has each step's detail.
 
 | area | built | behind a setting | not built |
 |---|---|---|---|
-| protocol, store (§6.2, §9) | event log, blobs, JSON-RPC types, Swift generator, fixtures; `session/new`, `session/subscribe`, `session/prompt`, `session/cancel`, `session/fork`, `session/setMode`, `session/release`, `permission/respond`, `workspace/complete`, `workspace/trust`, `daemon/status`, `daemon/shutdown`, `usage/summary` | — | `session/list` (the last of `proposal-tui-protocol.md`'s five, in review); the rest of §9.2's methods |
-| daemon (§6.1) | lock, socket, peer check, client token, auto-spawn, crash recovery, drain | — | LaunchAgent install; `tack doctor` |
-| model servers (§6.4, §8) | goinfer client and supervised child, admission by `fit` (G2) and a memory-pressure check before a load, the OpenAI-compatible adapter, nobara on demand (shape awaiting the owner) | — | the run-time memory guard (unload at *critical*); the model registry; roles beyond `main` and the summarizer's alias |
-| loop (§6.3) | turns, the four modes, budgets, halt, the `done` report on tests | the bundle (adopted, §12.25 of the calibration pre-registration): `fit_window`, `stop_repeats`, `result_notes`, `instructions_head`, `refuse_duplicate_edits`, `verify_done`, `edit_tolerances`; also `subagents`, `best_of`, `build_after_edit`, `restate_task` | steering; `session/cancel` |
-| tools (§6.5) | `read`, `glob`, `grep`, `edit`, `write`, `bash`, `read_output`, `search`, `symbol`, `todo`, `ask_user`, `done`; `task` with `subagents` | `edit_lines`, `current_symbol`, `recently_changed`, `find_related`, `lean_results` | `web_fetch`, MCP tools (P5) |
-| permissions and sandbox (§6.6) | modes, rules on parsed commands, `tackd shell` with its run-time check, the Seatbelt profile with escape tests, the read allowlist, the always-ask guard, redaction, the control-character escape, the short environment for commands, the prompt-text scan, repo trust for `.tack/config.toml` | — | one-spawn grants and the network proxy (P5); trusted hooks and MCP servers (P5) |
+| protocol, store (§6.2, §9) | event log, blobs, JSON-RPC types, Swift generator, fixtures; `session/new`, `session/subscribe`, `session/prompt`, `session/cancel`, `session/fork`, `session/setMode`, `session/release`, `session/rewind`, `session/list`, `permission/respond`, `workspace/complete`, `workspace/trust`, `daemon/status`, `daemon/shutdown`, `usage/summary` | — | the rest of §9.2's methods |
+| daemon (§6.1) | lock, socket, peer check, client token, auto-spawn, crash recovery, drain | — | LaunchAgent install; `tack doctor` (planned, with a session-start probe: `docs/tasks/task-design-review-build-2026-11.md`, Track P) |
+| model servers (§6.4, §8) | goinfer client and supervised child, admission by `fit` (G2) and a memory-pressure check before a load, the run-time memory guard (the model unloads at *critical* pressure), the OpenAI-compatible adapter, nobara on demand (shape awaiting the owner) | — | the model registry; roles beyond `main` and the summarizer's alias |
+| loop (§6.3) | turns, the four modes, budgets, halt, the `done` report on tests, the pre-send window check (on whenever the server reports the window and a prompt size; no setting gates it, `fit_window` included: a request the server counts as over the window is not sent) | the bundle (adopted, §12.25 of the calibration pre-registration): `fit_window`, `stop_repeats`, `result_notes`, `instructions_head`, `refuse_duplicate_edits`, `verify_done`, `edit_tolerances`; also `subagents`, `best_of`, `build_after_edit`, `restate_task`, `edit_messages`, `no_instructions` | mid-turn steering (a message into a running turn; `session/cancel`, which ends a running turn, is built); named profiles and `tack fix` (planned in the build task above, not built); `[run] handoff`: gate 0 missed on 2026-11-30 and the build stopped there (`docs/measurements/e1-handoff-gate0-2026-11-30.md`); it is now on a new trigger (R3), building toward tier 1, and the direction is the owner's |
+| tools (§6.5) | `read`, `glob`, `grep`, `edit`, `write`, `bash`, `read_output`, `search`, `symbol`, `todo`, `ask_user`, `done`; `task` with `subagents` | `edit_lines`, `current_symbol`, `recently_changed`, `find_related`, `lean_results` | `web_fetch`, MCP tools (P5); a verification command that is not Go's (planned) |
+| permissions and sandbox (§6.6) | modes, rules on parsed commands, `tackd shell` with its run-time check, the Seatbelt profile with escape tests, the read allowlist, the always-ask guard, redaction, the control-character escape, the short environment for commands, the prompt-text scan, the tripwire (`[guard] tripwire_threshold`, on at 3 unless the owner sets another; eval runs leave it off), repo trust for `.tack/config.toml` | — | one-spawn grants and the network proxy (P5); trusted hooks and MCP servers (P5) |
 | checkpoints (§6.8) | shadow-repository snapshots before `bash`, edit and write pre-images, `tack rewind` restoring files and forking the conversation | `snapshots` (on by default) | — |
 | instructions (§6.7) | head and sections of instruction files | `knowledge` (ADR-007), `section_search` | memory pins on code hashes; dreaming; skills, hooks, slash commands |
 | context (§7) | — | turn-1 injection (`inject_context`), the repo map (`repo_map`), masking (`mask_observations`, `compact_at_cliff`, `widen_repeats`), summarizing and re-retrieval (`summarize`, `summary_retrieve`) | the ledger and inspector; staleness (ken K3 is open); auto-context's modes; pinning what faults; the dead-weight trigger |
-| CLI and TUI (§10) | `tack run`, `daemon`, `serve`, `halt`, `resume`, `rewind`, `usage`, `eval`; the TUI: screen model and terminal layer (`internal/tui`, `tack` on a terminal) with inline approvals (a, s, d, and e to edit the rule), Esc to cancel, `@` path completion, Shift+Tab to change mode (auto asks first), a multi-line composer, `/` commands (`/help`, `/cancel`, `/release`, `/quit`, and one per pane), and the todos, changes and inspector panes; `tack trust` | — | the TUI's start picker (it needs `session/list`); `sessions`, `ctx`, `models`, `servers`, `doctor`, `acp` |
+| CLI and TUI (§10) | `tack run`, `daemon`, `serve`, `halt`, `resume`, `rewind`, `usage`, `eval`; the TUI: screen model and terminal layer (`internal/tui`, `tack` on a terminal) with inline approvals (a, s, d, and e to edit the rule), Esc to cancel, `@` path completion, Shift+Tab to change mode (auto asks first), a multi-line composer, `/` commands (`/help`, `/cancel`, `/release`, `/quit`, and one per pane), and the todos, changes and inspector panes; `tack trust` | — | the TUI's start picker (`session/list` is built; the picker is not); `sessions`, `ctx`, `models`, `servers`, `doctor`, `acp` |
 | clients (§9.4, §11) | generated Swift protocol types | — | `internal/render`, `internal/acp`, the macOS app |
-| evaluation (§15) | E0, the E1 pilot and calibration runners, the task miner, `calreport` and the replay tools | — | the P1 screen (registered, amended 2026-11-18) |
+| evaluation (§15) | E0, the E1 pilot and calibration runners (the pilot's `-screen` runs the P1 screen's two arms on one server), the task miner, `calreport`, the replay tools, `tools/p1screen` (the screen's read, as registered) | — | the P1 screen's record. The screen is registered (`docs/measurements/e1-full-run-p1-rule-registration-2026-11-16.md`, amended 2026-11-18, 2026-11-21 and 2026-11-22) and **ran on 2026-11-29 (night)**; its results are in `~/tack-runs/e1/p1-screen-2026-11-25/runs/results.jsonl` on the Mac (the directory is named for the registration date, not the run date). The record and the read are not written; this table states no verdict |
 
 **What the measurements have changed since the draft** (the records are in `docs/measurements/`; §0, §2.3 and §8.4 are
-not yet rewritten for them, and `proposal-design-review-2026-11-09.md` proposes how):
+not yet rewritten for them; `proposal-design-review-2026-11-09.md` proposes how). The owner decided on 2026-11-30
+that the next ADR centers the design on the 35B and states the Mac tiers, and that it is written after the handoff's
+screen reads or after the handoff stops:
 - Qwen2.5-7B, the draft's one working configuration, passed 0 of 20 pilot runs (R13).
 - Qwen3-8B at 16k passes 9 of 168 calibration runs without the bundle and 26 of 168 with it.
 - Qwen3.6-35B-A3B at 16k on nobara passes 12 of 36 with the bundle, and 13 of 36 at 32k. It is the model the C8 to C12
@@ -2205,6 +2227,46 @@ calibration pre-registration (C9) before it runs.
 | 4 | restart from notes, not stop | M | on `stop_repeats` or a nearly full window, start a fresh conversation with the task and the notes block instead of ending the run | runs that end on `repeat_loop` or a full window with no edit |
 | 5 | best of N, with the task's test as verifier | M (wall time) | k independent attempts (fresh context, a different seed), keeping the first that passes the task's own named test | harder tasks at about 1/3 a run: 3 independent attempts would give about 70%. A screen reports the per-attempt rate and any-of-k, and the verifier is only the named test a user would have |
 | 6 | a plan turn before edits | S | one short "write your plan" turn, then execution | exploration without a plan, ending in loops |
+
+**Candidate 1 as built is a command, not a `[run]` setting** (`cmd/tack/fix.go:fixCmd`; proposal-design-review-2026-11-09
+§6, feature 2). `tack fix [-task TEXT] "<test command>"`:
+- **Before the session.** The test, which must be one command running one program, is run in the sandbox. If it passes,
+  or runs no test (a `-run` that matches nothing), tack says so and stops.
+- **The first message.** Otherwise the session starts in auto mode. Its first message carries the task, the test and the
+  test's failing output (about 6 KiB at most, start and end kept). ken's hits come through `inject_context`'s path,
+  which searches with that message. `tack fix` turns that injection on whatever `[run]` says, so a fix run is not the
+  same arm as a `tack run` with the same config.
+- **`done`'s check** (`loop.Config.FixTest`). After a change, `done` is refused until a call has run the named test since
+  (`loop.RunsTest`: the same program with the test's arguments in order, with no flag added that changes what runs, such
+  as a second `-run`, `-skip`, `-list`, `-exec`, `-count=0`, pytest's `-k`, `--deselect` or `--collect-only`). `done`
+  then says whether that run passed. The check does not follow a `cd`, so it is a report.
+- **The verdict.** After the session tack runs the test again. A pass needs exit 0, some test run (go test's
+  `[no tests to run]` counts only when no package ran one) and not only skips. tack also reads the workspace's test
+  files against what they were before the session (`loop.SnapshotTests`). A named test that was removed, renamed (even
+  to a name the pattern still matches), skipped or changed in its body makes the run no pass. Other edits to test
+  files are listed beside the verdict. The exit code is 0 for a pass; otherwise it is the session's own code when that
+  was not 0, else 10.
+- **With `best_of`**, an attempt counts only by its changes to files that are not tests. The first attempt whose
+  non-test change makes the named test pass, unchanged, is kept.
+
+It is not an eval arm. It does not yet hand off to `[run] handoff`.
+
+**A worked example, from the tier-0 tests' behavior (`cmd/tack/fix_test.go`); not a real run, so no output is quoted.**
+In a Go module where `TestA` in `pkg/a_test.go` fails, `tack fix "go test -run TestA ./pkg"` runs the test first and
+sees exit 1. The first message is `This test fails: go test -run TestA ./pkg (run from the repository root). Find the
+cause in the code it exercises and fix it, then run the test and call done.` followed by the failing output in a fenced
+block.
+- Suppose the model edits `pkg/a.go` and calls `done` without running the test. `done` is refused (`done refused: the
+  test this task fixes has not run since your change at call N … Run go test -run TestA ./pkg, as its own command, then
+  call done.`).
+- A `go build ./...` does not lift that refusal; `go test -v -run TestA ./pkg` does.
+- After the session tack runs the test once more and exits 0 with `tack fix: go test -run TestA ./pkg passes now`.
+- If the model had instead weakened `TestA`'s assertion or added `t.Skip()`, the verdict would be `the change touched
+  the named test (changed TestA in pkg/a_test.go)`, and the exit code 10.
+
+For pytest the named test is a node id: `tack fix "pytest tests/test_m.py::test_x"` names `test_x` alone. Editing
+`test_y` in the same file is reported beside the verdict, while a `@pytest.mark.skip` on `test_x` makes the run no
+pass. A summary of only skips (`1 skipped`) is no pass either.
 
 Costs: S is about a day of product code with tier-0 tests; M is several days. A candidate's screen states its own
 wall time.

@@ -2,9 +2,13 @@ package loop
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -15,7 +19,8 @@ import (
 // The done-verification rule (Config.VerifyDone; e1-calibration-preregistration-2026-10-18.md §4.2): after an edit or
 // write succeeds, an edit task's done is refused until a verification has run since, at most VerifyRefusals times in a
 // turn. A verification is a bash call whose parsed command line (perms.Engine.Analyze) runs go build, go vet or go
-// test; it need not pass.
+// test, one of a short list of other toolchains' builds and tests (otherVerification) outside a Go workspace, or one of
+// the workspace's own verification commands (Config.VerifyCommands); it need not pass.
 
 // VerifyRefusals is how many times a turn refuses done for want of a verification; the next done ends the turn.
 const VerifyRefusals = 3
@@ -51,12 +56,16 @@ type verification struct {
 }
 
 // verifyState is a turn's record for the rule: the call number of its latest successful edit or write (0 for none),
-// its latest verification, how many times done has been refused, and what the turn did to the tests.
+// its latest verification, how many times done has been refused, what the turn did to the tests, and what counts as a
+// verification in the workspace this turn (the session's resolved declared commands, the go.mod check made once).
 type verifyState struct {
 	change   int
 	last     *verification
 	refusals int
 	tests    testChanges
+	counted  verifiers
+	fix      string        // Config.FixTest
+	fixRun   *verification // the latest call that ran fix
 }
 
 var exitStatusRe = regexp.MustCompile(`\[exit status (\d+)\]\n?$`)
@@ -76,23 +85,32 @@ func (v *verifyState) observe(call int, name string, input json.RawMessage, ran 
 			return
 		}
 		v.tests.commands(eng, in.Command, ran)
-		if !IsVerification(eng, in.Command) {
+		if v.fix != "" && RunsTest(eng, v.fix, in.Command) {
+			v.fixRun = ranAs(call, in.Command, ran)
+		}
+		if !v.counted.counts(eng, in.Command) {
 			return
 		}
-		exit := 0
-		if ran.IsError {
-			exit = -1
-			if m := exitStatusRe.FindStringSubmatch(ran.Text); m != nil {
-				exit, _ = strconv.Atoi(m[1])
-			}
-		}
-		lines := strings.Split(strings.TrimRight(ran.Text, "\n"), "\n")
-		if len(lines) > verifyTailLines {
-			lines = lines[len(lines)-verifyTailLines:]
-		}
-		v.last = &verification{call: call, command: in.Command, exit: exit, tail: strings.Join(lines, "\n"),
-			nothing: readableGoTest(eng, in.Command) && ranNothing(ran.Text)}
+		v.last = ranAs(call, in.Command, ran)
+		v.last.nothing = readableGoTest(eng, v.counted, in.Command) && ranNothing(ran.Text)
 	}
+}
+
+// ranAs is the record of call, a bash call running command that returned ran: its exit status (-1 when it was stopped)
+// and the last verifyTailLines lines of its output.
+func ranAs(call int, command string, ran tools.Result) *verification {
+	exit := 0
+	if ran.IsError {
+		exit = -1
+		if m := exitStatusRe.FindStringSubmatch(ran.Text); m != nil {
+			exit, _ = strconv.Atoi(m[1])
+		}
+	}
+	lines := strings.Split(strings.TrimRight(ran.Text, "\n"), "\n")
+	if len(lines) > verifyTailLines {
+		lines = lines[len(lines)-verifyTailLines:]
+	}
+	return &verification{call: call, command: command, exit: exit, tail: strings.Join(lines, "\n")}
 }
 
 // verified reports whether a verification has run since the latest change (true when nothing has changed).
@@ -103,6 +121,9 @@ func (v *verifyState) verified() bool {
 // refusal is done's answer when the latest change is unverified: the call that made it, the latest verification before
 // it, if any, and what to do.
 func (v *verifyState) refusal() string {
+	if v.fix != "" {
+		return v.fixRefusal()
+	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s your change at call %d.", VerifyRefusal, v.change)
 	if l := v.last; l != nil {
@@ -114,7 +135,14 @@ func (v *verifyState) refusal() string {
 	} else {
 		b.WriteString(" ")
 	}
-	b.WriteString(VerifyAdvice)
+	for _, l := range v.counted.unusable {
+		fmt.Fprintf(&b, "The declared verification command %s names no program tack finds here, so it cannot count.\n", l)
+	}
+	if v.counted.first != "" {
+		fmt.Fprintf(&b, "Run %s, this workspace's verification command, then call done.", v.counted.first)
+	} else {
+		b.WriteString(VerifyAdvice)
+	}
 	return b.String()
 }
 
@@ -131,18 +159,157 @@ func (v *verifyState) finish() string {
 	return "done"
 }
 
-// IsVerification reports whether command, as eng parses it, runs go build, go vet or go test in one of its simple
-// commands. Text that only names them (echo go test) does not; without an engine nothing does.
-func IsVerification(eng *perms.Engine, command string) bool {
+// verifiers is what counts as a verification in a workspace: its declared verification commands (Config.VerifyCommands)
+// as resolved once (resolveVerifiers), and whether the built-in list beside Go's counts (othersCount).
+type verifiers struct {
+	declared []perms.Simple // the declared lines' simple commands that run a program, every argument literal
+	first    string         // the first declared line that has one: what a refusal of done asks for; "" for none
+	unusable []string       // the declared lines that have none, which can never count
+	others   bool
+}
+
+// resolveVerifiers resolves lines, the declared verification commands, as eng parses them in its workspace. A builtin in a
+// line (the cd in "cd web && make check") is where the program runs, not what verifies, and is left out; a line left
+// with nothing (a program not found, an argument that expands at run time) is unusable.
+func resolveVerifiers(eng *perms.Engine, lines []string) verifiers {
+	v := verifiers{others: othersCount(eng)}
+	for _, line := range lines {
+		n := len(v.declared)
+		for _, s := range eng.Analyze(line) {
+			if s.Program != "" && wellFormed(s) && !slices.Contains(s.Literal, false) {
+				v.declared = append(v.declared, s)
+			}
+		}
+		switch {
+		case len(v.declared) == n:
+			v.unusable = append(v.unusable, line)
+		case v.first == "":
+			v.first = line
+		}
+	}
+	return v
+}
+
+// IsVerification reports whether command, as eng parses it, runs a verification in one of its simple commands: go build,
+// go vet or go test; another toolchain's build or test (otherVerification), in a workspace with no go.mod (othersCount);
+// or one of declared, the workspace's own verification command lines (declaredVerification), resolved now. Text that
+// only names them (echo go test) does not; without an engine nothing does.
+func IsVerification(eng *perms.Engine, declared []string, command string) bool {
+	if eng == nil {
+		return false
+	}
+	return resolveVerifiers(eng, declared).counts(eng, command)
+}
+
+// counts reports whether command, as eng parses it, runs one of v's verifications in one of its simple commands. Without an
+// engine nothing does.
+func (v verifiers) counts(eng *perms.Engine, command string) bool {
 	if eng == nil {
 		return false
 	}
 	for _, s := range eng.Analyze(command) {
-		if sub, _ := goSubcommand(s); sub == "build" || sub == "vet" || sub == "test" {
+		if isGoVerification(s) || v.others && otherVerification(s) || declaredVerification(s, v.declared) {
 			return true
 		}
 	}
 	return false
+}
+
+// isGoVerification reports whether s runs go build, go vet or go test.
+func isGoVerification(s perms.Simple) bool {
+	sub, _ := goSubcommand(s)
+	return sub == "build" || sub == "vet" || sub == "test"
+}
+
+// declaredVerification reports whether s runs one of ds: the same program, resolved, with ds's arguments first and in
+// order. Any arguments after them are allowed, so a declared bare program (make) counts with any arguments (make clean),
+// and a declared make check counts make check -n, while make -j4 check does not.
+func declaredVerification(s perms.Simple, ds []perms.Simple) bool {
+	if !wellFormed(s) {
+		return false
+	}
+	for _, d := range ds {
+		if s.Program != d.Program || len(s.Args) < len(d.Args) {
+			continue
+		}
+		if slices.Equal(s.Args[:len(d.Args)], d.Args) && !slices.Contains(s.Literal[:len(d.Args)], false) {
+			return true
+		}
+	}
+	return false
+}
+
+// wellFormed reports whether s has a Literal entry for each argument, as perms.Engine.Analyze makes it. One that does not
+// is never read, rather than indexed out of range.
+func wellFormed(s perms.Simple) bool { return len(s.Literal) == len(s.Args) }
+
+// othersCount reports whether otherVerification's list counts in eng's workspace: only when it has no go.mod at its
+// root. In a Go workspace a verification is Go's or a declared one, as it was before the list, so a registered arm (a
+// Go repository) reads as it did.
+func othersCount(eng *perms.Engine) bool {
+	_, err := os.Stat(filepath.Join(eng.Root, "go.mod"))
+	return errors.Is(err, fs.ErrNotExist)
+}
+
+// pythonName matches a Python interpreter's name: python, python3, python3.12.
+var pythonName = regexp.MustCompile(`^python(\d+(\.\d+)?)?$`)
+
+// otherVerification reports whether s runs one of the short built-in list of builds and tests beside Go's: pytest
+// (python -m pytest too), npm test and pnpm test (and their run test), cargo build and cargo test, and make test. The
+// program is read by the name it was written as, since a package manager's resolved path is often a script under
+// another name. Only the arguments up to the first that expands at run time are read. It reads flags conservatively: a
+// valued flag it does not list (npm --workspace web test, make -l 4 test) is taken for a positional, and the command
+// does not count, which errs toward claiming less.
+func otherVerification(s perms.Simple) bool {
+	if s.Program == "" || !wellFormed(s) {
+		return false
+	}
+	args := s.Args
+	if i := slices.Index(s.Literal, false); i >= 0 {
+		args = args[:i]
+	}
+	switch name := filepath.Base(s.Name); {
+	case name == "pytest" || name == "py.test":
+		return true
+	case pythonName.MatchString(name):
+		for i, a := range args { // python [flags] -m pytest
+			if a == "-m" {
+				return i+1 < len(args) && args[i+1] == "pytest"
+			}
+			if !strings.HasPrefix(a, "-") {
+				return false
+			}
+		}
+	case name == "npm" || name == "pnpm":
+		pos := positionals(args, "--prefix", "-C", "--dir", "--filter")
+		return len(pos) > 0 && (pos[0] == "test" || name == "npm" && pos[0] == "t") ||
+			len(pos) > 1 && (pos[0] == "run" || pos[0] == "run-script") && pos[1] == "test"
+	case name == "cargo":
+		pos := positionals(args, "-C", "--config", "-Z")
+		if len(pos) > 0 && strings.HasPrefix(pos[0], "+") { // cargo +nightly test
+			pos = pos[1:]
+		}
+		return len(pos) > 0 && (pos[0] == "build" || pos[0] == "test")
+	case name == "make" || name == "gmake":
+		return slices.Contains(positionals(args, "-C", "-f", "-I", "-o", "-W", "--directory", "--file", "--makefile"), "test")
+	}
+	return false
+}
+
+// positionals is args without its flags: an argument starting with - is a flag, and one of valued, written apart from its
+// value, takes the next argument with it.
+func positionals(args []string, valued ...string) []string {
+	var out []string
+	for i := 0; i < len(args); i++ {
+		switch a := args[i]; {
+		case slices.Contains(valued, a):
+			i++
+		case strings.HasPrefix(a, "-"):
+		default:
+			out = append(out, a)
+		}
+	}
+	return out
 }
 
 // goSubcommand is the go subcommand s runs and the arguments after it, "" when s is not go or the subcommand expands at
@@ -161,9 +328,10 @@ func goSubcommand(s perms.Simple) (string, []string) {
 	return args[0], args[1:]
 }
 
-// readableGoTest reports whether command's output can say go test ran nothing: a build or vet beside it verified
-// something whatever the test run did, and a pipe may have taken away the lines that said a test ran.
-func readableGoTest(eng *perms.Engine, command string) bool {
+// readableGoTest reports whether command's output can say go test ran nothing: any other verification beside it (a go
+// build or vet, another toolchain's, a declared one) verified something whatever the test run did, and a pipe may have
+// taken away the lines that said a test ran.
+func readableGoTest(eng *perms.Engine, v verifiers, command string) bool {
 	if perms.HasPipe(command) {
 		return false
 	}
@@ -171,6 +339,147 @@ func readableGoTest(eng *perms.Engine, command string) bool {
 		if sub, _ := goSubcommand(s); sub == "build" || sub == "vet" {
 			return false
 		}
+		if sub, _ := goSubcommand(s); sub != "test" && (v.others && otherVerification(s) || declaredVerification(s, v.declared)) {
+			return false
+		}
 	}
 	return true
+}
+
+// The fix task's done check (Config.FixTest): after a change, done is refused until the named test has run since, at
+// most VerifyRefusals times in a turn (counted with the done-verification rule's refusals); done then says whether
+// it passed. Other verifications do not count for it.
+
+// FixRefusal begins every refusal of done for want of a run of the named test.
+const FixRefusal = "done refused: the test this task fixes has not run since"
+
+// What done answers in a fix task when it ends the turn: whether the named test's latest run since the last change
+// passed, or that none ran.
+const (
+	DoneFixPassed = "done (the named test passed after the last change)"
+	DoneFixFailed = "done (the named test failed after the last change)"
+	DoneFixNotRun = "done (the named test has not run since the last change)"
+)
+
+// refuses reports whether done is refused now: in a fix task, for want of a run of the named test since the change;
+// otherwise, with the done-verification rule on (verifyDone), for want of a verification. Neither refuses more than
+// VerifyRefusals times.
+func (v *verifyState) refuses(verifyDone bool) bool {
+	switch {
+	case v.refusals >= VerifyRefusals:
+		return false
+	case v.fix != "":
+		return !v.fixVerified()
+	}
+	return verifyDone && !v.verified()
+}
+
+// fixVerified reports whether the named test has run since the latest change (true when nothing has changed).
+func (v *verifyState) fixVerified() bool {
+	return v.change == 0 || v.fixRun != nil && v.fixRun.call > v.change
+}
+
+// fixRefusal is done's answer in a fix task when the named test has not run since the change: the call that made it,
+// the test's latest run before it, if any, and what to do.
+func (v *verifyState) fixRefusal() string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s your change at call %d.", FixRefusal, v.change)
+	if l := v.fixRun; l != nil {
+		status := fmt.Sprintf("exited %d", l.exit)
+		if l.exit < 0 {
+			status = "was stopped"
+		}
+		fmt.Fprintf(&b, " Its last run, at call %d, %s:\n%s\n", l.call, status, l.tail)
+	} else {
+		b.WriteString(" ")
+	}
+	fmt.Fprintf(&b, "Run %s, as its own command, then call done.", v.fix)
+	return b.String()
+}
+
+// fixFinish is done's answer in a fix task when it ends the turn.
+func (v *verifyState) fixFinish() string {
+	switch {
+	case v.fixRun == nil || v.fixRun.call < v.change:
+		return DoneFixNotRun
+	case v.fixRun.exit == 0:
+		return DoneFixPassed
+	}
+	return DoneFixFailed
+}
+
+// RunsTest reports whether command, as eng parses it, runs the named test test, one simple command running a program
+// with literal arguments (any other test is run by nothing), and nothing that could hide its exit status: no pipe,
+// every simple command a cd or the test, and the test once. A call runs the test when it runs the same program,
+// resolved, with the test's arguments in order, others allowed between them (go test -v -run TestX ./p runs go test
+// -run TestX ./p) unless they change what runs (addsSelection). It does not follow a cd: the done check it serves is a
+// report, and tack fix runs the test itself after the turn. Without an engine nothing does.
+func RunsTest(eng *perms.Engine, test, command string) bool {
+	if eng == nil || perms.HasPipe(command) {
+		return false
+	}
+	want := eng.Analyze(test)
+	if len(want) != 1 || want[0].Program == "" || !wellFormed(want[0]) || slices.Contains(want[0].Literal, false) {
+		return false
+	}
+	ran := 0
+	for _, s := range eng.Analyze(command) {
+		switch {
+		case s.Builtin == "cd":
+		case s.Program == want[0].Program && hasInOrder(s, want[0].Args) && !addsSelection(s.Args, want[0].Args):
+			ran++
+		default:
+			return false
+		}
+	}
+	return ran == 1
+}
+
+// hasInOrder reports whether s's literal arguments hold args in order, not necessarily next to each other.
+func hasInOrder(s perms.Simple, args []string) bool {
+	if !wellFormed(s) {
+		return false
+	}
+	i := 0
+	for j, a := range s.Args {
+		if i < len(args) && s.Literal[j] && a == args[i] {
+			i++
+		}
+	}
+	return i == len(args)
+}
+
+// selectionFlags are test-runner flags that change which tests run, or whether and how: go test's (-run, -skip, -list,
+// -exec) and pytest's (-k, --deselect, --collect-only and its short --co).
+var selectionFlags = []string{"-run", "-skip", "-list", "-exec", "-k", "--deselect", "--collect-only", "--co"}
+
+// addsSelection reports whether a call's args change what the named test's args select: a selection flag more often
+// than the test has it (a second -run wins over the first), in either spelling (-run=X, go's --run), or -count 0, which
+// runs nothing.
+func addsSelection(args, test []string) bool {
+	count := func(as []string) map[string]int {
+		m := map[string]int{}
+		for _, a := range as {
+			name, _, _ := strings.Cut(a, "=")
+			if strings.HasPrefix(name, "--") && slices.Contains(selectionFlags, name[1:]) {
+				name = name[1:]
+			}
+			if slices.Contains(selectionFlags, name) {
+				m[name]++
+			}
+		}
+		return m
+	}
+	had := count(test)
+	for name, n := range count(args) {
+		if n > had[name] {
+			return true
+		}
+	}
+	for i, a := range args {
+		if a == "-count=0" || a == "--count=0" || (a == "-count" || a == "--count") && i+1 < len(args) && args[i+1] == "0" {
+			return true
+		}
+	}
+	return false
 }
