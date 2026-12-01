@@ -527,3 +527,32 @@ func TestAResumedSessionMasksWhatTheLiveOneDid(t *testing.T) {
 		t.Fatal("the live session masked nothing; the check above would prove nothing")
 	}
 }
+
+// TestMaskStubsNameHistoryWhenTheSessionHasIt: with the history tool (Config.History) a stub ends by naming it and the
+// request to give it; without it the stub is exactly as before, so sessions without the tool, every E1 arm included,
+// are told of nothing they cannot call and send the same bytes.
+func TestMaskStubsNameHistoryWhenTheSessionHasIt(t *testing.T) {
+	long := strings.Repeat("output line\n", 40)
+	stub := func(history bool) string {
+		s := &Session{cfg: Config{History: history}, obs: []observation{
+			observe("old", "bash", []byte(`{"command":"go test ./..."}`), 1, long, true)}}
+		got := s.maskStubs(5, false)
+		if len(got) != 1 {
+			t.Fatalf("history %v: masked %+v", history, got)
+		}
+		return got[0].Stub
+	}
+	with, without := stub(true), stub(false)
+	if !strings.HasSuffix(with, "; or call history with request 1]") {
+		t.Fatalf("with the tool: %q", with)
+	}
+	if strings.Contains(without, "history") || without != strings.Replace(with, "; or call history with request 1", "", 1) {
+		t.Fatalf("without the tool the stub changed: %q", without)
+	}
+	if f := summaryMessage("/w", Summary{Text: "x"}, true); !strings.Contains(f, "call history with words, or a request number") {
+		t.Fatalf("the summary with the tool: %q", f)
+	}
+	if f := summaryMessage("/w", Summary{Text: "x"}, false); strings.Contains(f, "history") {
+		t.Fatalf("the summary without the tool names it: %q", f)
+	}
+}

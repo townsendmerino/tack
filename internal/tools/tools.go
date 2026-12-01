@@ -89,6 +89,9 @@ type Options struct {
 	// Shell adds bash, which runs command lines in it. Like Write, only where the permission engine decides each call.
 	Shell Shell
 	Blobs BlobReader // adds read_output, which pages outputs the loop truncated into the blob store
+	// History adds history, which searches the session's own log for what masking and summarizing set aside
+	// (history.go); nil adds none.
+	History HistoryReader
 	// Plan adds todo and ask_user; Ask answers ask_user, and nil answers that no one is attached.
 	Plan bool
 	Ask  Asker
@@ -151,6 +154,9 @@ func New(o Options) *Set {
 	}
 	if o.Shell != nil {
 		ts = append(ts, bashTool{sh: o.Shell})
+	}
+	if o.History != nil {
+		ts = append(ts, historyTool{read: o.History})
 	}
 	if o.Blobs != nil {
 		ts = append(ts, readOutputTool{blobs: o.Blobs})

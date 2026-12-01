@@ -290,6 +290,10 @@ type Run struct {
 	// LeanResults cuts a whole-file read at 80 lines and grep at 30 matches, each with its narrowing hint, so exploring
 	// takes less of the window (tools.Options.LeanResults; calibration §16.1). Default off.
 	LeanResults bool `toml:"lean_results"`
+	// History gives sessions the history tool, which searches the session's own log for what mask_observations and
+	// summarize set aside, and points their stubs and summaries at it (core.Options.History). In interactive-v1; not an
+	// E1 arm setting.
+	History bool `toml:"history"`
 	// Knowledge reads the workspace's .agents/knowledge/ pages on demand (core.Options.Knowledge; ADR-007). Default off,
 	// and no E1 arm may turn it on (pilot.RunSettings leaves it out): one run's notes must never reach another.
 	Knowledge bool `toml:"knowledge"`
@@ -359,13 +363,14 @@ const DefaultProfile = "bundle-v1"
 // combination is a new name. none is the do-nothing arm, which the E1 runners pin (pilot.TackConfig). interactive-v1 is
 // bundle-v1 plus lean_results, mask_observations and summarize, for the owner's TUI and daemon sessions
 // (docs/design/proposal-interactive-profile-2026-12.md, decided 2026-12-01): each of the three was screened on one-turn
-// tasks only, so it is chosen by name, never a default, and in no eval arm.
+// tasks only, so it is chosen by name, never a default, and in no eval arm. It also has history, the tool that gets back
+// what masking and summarizing set aside (Francis, 2026-12-01).
 var Profiles = map[string][]string{
 	"none": nil,
 	"bundle-v1": {"fit_window", "stop_repeats", "result_notes", "instructions_head", "refuse_duplicate_edits", "verify_done",
 		"edit_tolerances"},
 	"interactive-v1": {"fit_window", "stop_repeats", "result_notes", "instructions_head", "refuse_duplicate_edits", "verify_done",
-		"edit_tolerances", "lean_results", "mask_observations", "summarize"},
+		"edit_tolerances", "lean_results", "mask_observations", "summarize", "history"},
 }
 
 // profileFields are the settings a profile may name, by their [run] key.
@@ -374,7 +379,7 @@ func (r *Run) profileFields() map[string]*bool {
 		"fit_window": &r.FitWindow, "stop_repeats": &r.StopRepeats, "result_notes": &r.ResultNotes,
 		"instructions_head": &r.InstructionsHead, "refuse_duplicate_edits": &r.RefuseDuplicateEdits,
 		"verify_done": &r.VerifyDone, "edit_tolerances": &r.EditTolerances,
-		"lean_results": &r.LeanResults, "mask_observations": &r.MaskObservations, "summarize": &r.Summarize,
+		"lean_results": &r.LeanResults, "mask_observations": &r.MaskObservations, "summarize": &r.Summarize, "history": &r.History,
 	}
 }
 

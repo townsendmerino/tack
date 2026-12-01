@@ -41,6 +41,7 @@ func coreOptions(cfg *config.Config, name, stateDir string, st *store.Store, hc 
 		CurrentSymbol:        cfg.Run.CurrentSymbol,
 		EditTolerances:       cfg.Run.EditTolerances,
 		LeanResults:          cfg.Run.LeanResults,
+		History:              cfg.Run.History,
 		CompactAtCliff:       cfg.Run.CompactAtCliff,
 		WidenRepeats:         cfg.Run.WidenRepeats,
 		CodeMode:             cfg.Run.CodeMode,

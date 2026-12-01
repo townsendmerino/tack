@@ -174,23 +174,27 @@ func (s *Session) maskStubs(next int, wide bool) []proto.MaskedResult {
 			continue
 		}
 		var stub string
+		back := "" // how to get it back with the history tool, when the session has it (Config.History)
+		if s.cfg.History {
+			back = fmt.Sprintf("; or call history with request %d", o.req)
+		}
 		cover := -1 // the read that supersedes this one, pinned if the stub is kept
 		if o.tool == "read" && o.key != "" {
 			cover = s.coveredLater(i)
 		}
 		switch {
 		case cover >= 0:
-			stub = fmt.Sprintf("[masked to fit the window: this read of %s%s (request %d, %d bytes) is superseded by a later read of the same file]",
-				o.key, o.span(), o.req, o.bytes)
+			stub = fmt.Sprintf("[masked to fit the window: this read of %s%s (request %d, %d bytes) is superseded by a later read of the same file%s]",
+				o.key, o.span(), o.req, o.bytes, back)
 		case o.tool == "bash" && old(o):
-			stub = fmt.Sprintf("[masked to fit the window: the output of `%s` (request %d, %d bytes; its first line: %s). Run it again if you need it]",
-				cut(o.key, 80), o.req, o.bytes, o.first)
+			stub = fmt.Sprintf("[masked to fit the window: the output of `%s` (request %d, %d bytes; its first line: %s). Run it again if you need it%s]",
+				cut(o.key, 80), o.req, o.bytes, o.first, back)
 		case wide && (o.tool == "grep" || o.tool == "glob") && old(o):
-			stub = fmt.Sprintf("[masked to fit the window: the output of %s for `%s` (request %d, %d bytes). Run it again, narrower, if you need it]",
-				o.tool, cut(o.key, 80), o.req, o.bytes)
+			stub = fmt.Sprintf("[masked to fit the window: the output of %s for `%s` (request %d, %d bytes). Run it again, narrower, if you need it%s]",
+				o.tool, cut(o.key, 80), o.req, o.bytes, back)
 		case wide && o.tool == "read" && o.key != "" && o.from == 0 && o.n == 0 && !o.pinned && old(o):
-			stub = fmt.Sprintf("[masked to fit the window: this whole read of %s (request %d, %d bytes). Read a range with offset and limit if you need it]",
-				o.key, o.req, o.bytes)
+			stub = fmt.Sprintf("[masked to fit the window: this whole read of %s (request %d, %d bytes). Read a range with offset and limit if you need it%s]",
+				o.key, o.req, o.bytes, back)
 		default:
 			continue
 		}
