@@ -140,6 +140,7 @@ func daemonRun(cfg *config.Config, cfgPath, stateDir string, stderr io.Writer) i
 				return nil, err
 			}
 			opts := coreOptions(cfg, cfg.Main, stateDir, st, nil, stderr)
+			sessionInstructions(&opts, &cfg.Run)
 			opts.ClientToken, opts.Shutdown = token, shutdown
 			opts.Edit = editKit(stateDir, filepath.Dir(cfgPath), cfg.Sandbox.Read)
 			// The usage table from index.db; without it (a file it cannot open), usage/summary reads the logs.
@@ -326,3 +327,18 @@ func spawnWaitFor(stateDir string, grace time.Duration) time.Duration {
 // tuiClient is the screen's identity at initialize: attended, since a person is at it and can answer a permission question. Every
 // other client of the daemon is headless, so a question it would raise is denied at once rather than waited on.
 var tuiClient = proto.ClientInfo{Name: "tack-tui", Version: version, Attended: true}
+
+// sessionInstructions sets how the daemon's sessions (the TUI's, tack run --daemon's) load the workspace's instruction
+// file, the first of AGENTS.md, CLAUDE.md and CONTEXT.md at its root (DESIGN §6.7). tack run decides that from its own
+// --instructions flag instead (instructionsMode), so a measured arm's requests do not depend on this. Under
+// no_instructions, none; with instructions_head on, as bundle-v1 has it, the file's budgeted head; otherwise the file by
+// section (§2.3), its other sections arriving with the tool calls they bear on.
+func sessionInstructions(opts *core.Options, run *config.Run) {
+	switch {
+	case run.NoInstructions:
+	case run.InstructionsHead:
+		opts.WholeInstructions = true
+	default:
+		opts.SectionInstructions = true
+	}
+}

@@ -562,3 +562,62 @@ func stopAsAnotherStarts(t *testing.T, atInit bool) {
 		t.Fatalf("the next daemon (pid %d) no longer holds the lock; stop should have left it", pid)
 	}
 }
+
+// TestDaemonSessionsLoadTheInstructionFile: a session the daemon hosts (as the TUI's are) loads the workspace's
+// CLAUDE.md as DESIGN §6.7 says, with the profile's instructions_head applied: its budgeted head under bundle-v1, the
+// file by section with instructions_head off, and nothing under no_instructions.
+func TestDaemonSessionsLoadTheInstructionFile(t *testing.T) {
+	ws := t.TempDir()
+	if err := os.WriteFile(filepath.Join(ws, "CLAUDE.md"), []byte("# notes\n\n## Rules\n\nStage explicit paths.\n\n## Tests\n\nRun the canary.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	first := func(run string) string {
+		t.Helper()
+		ts := httptest.NewServer(goinfertest.NewScripted("m", 16384, goinfertest.Says("ok")))
+		defer ts.Close()
+		dir, err := os.MkdirTemp("/tmp", "tack-") // short: the daemon's socket path must fit
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer os.RemoveAll(dir)
+		cfg := filepath.Join(dir, "config.toml")
+		body := "state_dir = \"" + filepath.Join(dir, "s") + "\"\n[daemon]\nshutdown_grace = \"1s\"\n" +
+			"[servers.local]\nkind = \"goinfer-remote\"\nurl = \"" + ts.URL + "\"\n" + run
+		if err := os.WriteFile(cfg, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ran := make(chan int, 1)
+		go func() { ran <- dispatch([]string{"daemon", "run", "-config", cfg}, &bytes.Buffer{}, &bytes.Buffer{}) }()
+		defer func() {
+			dispatch([]string{"daemon", "stop", "-config", cfg}, &bytes.Buffer{}, &bytes.Buffer{})
+			select {
+			case <-ran:
+			case <-time.After(10 * time.Second):
+				t.Error("the daemon did not stop")
+			}
+		}()
+		for deadline := time.Now().Add(5 * time.Second); ; {
+			if dispatch([]string{"daemon", "status", "-config", cfg}, &bytes.Buffer{}, &bytes.Buffer{}) == exitOK {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("the daemon did not start")
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		var out, errb bytes.Buffer
+		if code := dispatch([]string{"run", "--daemon", "--json", "--config", cfg, "--workspace", ws, "hi"}, &out, &errb); code != exitOK {
+			t.Fatalf("%q: exit %d: %s", run, code, errb.String())
+		}
+		return userMessageLine(out.String())
+	}
+	if l := first(""); !strings.Contains(l, "Stage explicit paths.") || strings.Contains(l, "Run the canary.") || !strings.Contains(l, "## Tests") {
+		t.Errorf("bundle-v1: not the head: %s", l)
+	}
+	if l := first("[run]\ninstructions_head = false\n"); !strings.Contains(l, "Stage explicit paths.") || strings.Contains(l, "Other sections of CLAUDE.md, to read when you need one") {
+		t.Errorf("instructions_head off: not by section: %s", l)
+	}
+	if l := first("[run]\nno_instructions = true\n"); strings.Contains(l, "Stage explicit paths.") || strings.Contains(l, "## Tests") {
+		t.Errorf("no_instructions: the file came in: %s", l)
+	}
+}

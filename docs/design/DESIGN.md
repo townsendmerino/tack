@@ -499,7 +499,9 @@ Around the turn:
     `cmd/tack/pilot_request_sandbox_test.go`). An explicit `--instructions whole` beats a head the profile turned on and
     loads the whole file; a head the file sets still wins. `--instructions sections` reads the file by section whether
     or not `instructions_head` is on: the head applies only to a whole-file load. `no_instructions` keeps the file out
-    in every case. Daemon and TUI sessions load no instruction file yet, so `instructions_head` has no effect there.
+    in every case. Daemon sessions (the TUI's, `tack run --daemon`'s), which have no such flag, load the file's head
+    under `instructions_head`, else the file by section, and none under `no_instructions`
+    (`cmd/tack/daemon.go:sessionInstructions`). The user-level and subdirectory files of §6.7 are not loaded yet.
   - **Tolerances.** `edit_tolerances` applies only to an edit the session's mode allowed (auto or edits mode, where no
     one is shown the call). It fails closed on everything else: an edit the user approved at a question (once, for the
     session, or by a rule added from it) applies exactly the `old_string` it showed or nothing, and so does a call whose
