@@ -19,9 +19,11 @@ and, if Francis picks it, the re-mined set (§3 item 2).
 `tools/fitceiling` counts four things for each task in `eval/e1/calibration.jsonl`:
 - **Gold:** `pilot.FixGold`'s widened spans, the fix's non-test hunks at base widened to their enclosing symbols, as text.
 - **Tests:** the named tests' source at the fix commit, doc comments included.
-- **Output:** the named tests' output at base, with the commit's test files in place. It is run as the miner's oracle
-  runs them (`GOWORK=off GOFLAGS=-mod=mod CGO_ENABLED=0 go test -count=1 -run '^(…)$'`, without `-json`), with the
-  module cache's download lines dropped. It is cut to `tack fix`'s 6 KiB cap, which none reached.
+- **Output:** the named tests' output at base, with the commit's test files in place. It runs in the miner's environment
+  as `GOWORK=off GOFLAGS=-mod=mod CGO_ENABLED=0 go test -count=1 -timeout 120s -buildvcs=false -run '^(…)$' <packages>`,
+  without `-json`, with the module cache's download lines dropped. It is cut to `tack fix`'s 6 KiB cap, which none
+  reached. A run whose named tests pass at base, that was stopped, or that go test timed out is refused and named in the
+  tool's verdict; none of the 12 was.
 - **Fixed prompt:** the 1,316 tokens `TestFixedPromptBudget` recorded with goinfer's `count_tokens` and the Qwen2.5
   tokenizer, for the edit system prompt and the widest tool set.
 
@@ -29,11 +31,18 @@ The minimum is their sum. "+ statement" adds the task statement.
 
 ## Readings
 
-Tokens are counted two ways. The tool's report, `~/tack-runs/fitceiling-2026-11-30/report.md` on mbp2, uses bytes/3.6
-(the estimate) for every count but the fixed prompt. The "Qwen2.5" columns count the same texts (`-dump`) with goinfer's
-GGUF tokenizer from `qwen2.5-coder-0.5b-instruct-q4_k_m.gguf`, using a throwaway program outside tack's tree
-(`~/tack-runs/fitceiling-2026-11-30/tokcount/`, output `qwen-tokens.tsv`). Over all the texts, the real rate is 3.29
-bytes a token, so bytes/3.6 undercounts by about 9%.
+Tokens are counted two ways.
+- **The tool's report** (`fit-ceiling-calibration-2026-11-30/report.md`) uses bytes/3.6, an estimate, for every count but
+  the fixed prompt.
+- **The "Qwen2.5" columns** count the same texts (`-dump`) with goinfer's GGUF tokenizer, from
+  `qwen2.5-coder-0.5b-instruct-q4_k_m.gguf`.
+  - The counting program runs outside tack's tree, since tack does not link goinfer. It is kept beside this record as
+    `tokcount.go.txt`, with its `go.mod` as `tokcount.go.mod.txt`.
+  - Its output, one line per text with bytes, tokens and their ratio, is `qwen-tokens.tsv`.
+
+Over all the texts the real rate is 3.29 bytes a token, so bytes/3.6 undercounts by about 9%. The undercount varies
+widely by task, from within 2% (tasks 5, 6 and 11) to 19–23% (tasks 4, 12 and 9) of the part that is not the fixed prompt.
+So bytes/3.6 should not be read per task; the verdict above rests on the Qwen2.5 counts.
 
 | task | repo | gold lines | minimum, bytes/3.6 | minimum, Qwen2.5 | + statement, Qwen2.5 | fits |
 |---:|---|---:|---:|---:|---:|:---:|
@@ -72,3 +81,7 @@ On mbp2 (Linux), 2026-11-30, about 100 seconds:
 - The tool ran as `go run ./tools/fitceiling -mirrors ~/tack-runs/fitceiling-2026-11-30/mirrors -dump
   ~/tack-runs/fitceiling-2026-11-30/dump`, ending `VERDICT: PASS — fitceiling: 12 tasks measured`.
 - An earlier run that kept `go: downloading` lines in the output is superseded; it gave the same 12 of 12.
+- After the follow-up that refuses a passing, stopped or timed-out base run, the tool ran again over the same mirrors. It
+  still ended `VERDICT: PASS — fitceiling: 12 tasks measured`, with the same table. Its texts differ from the first
+  run's only in the test timings on `FAIL` lines. That run's report is `report.md` here; its dumps and log are in
+  `~/tack-runs/fitceiling-2026-11-30/rerun/` on mbp2.

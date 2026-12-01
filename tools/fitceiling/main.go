@@ -8,13 +8,15 @@
 //
 // Tokens are bytes/3.6, except the fixed prompt's, which is the count goinfer's count_tokens recorded with the Qwen2.5
 // tokenizer for TestFixedPromptBudget. -dump writes each task's texts, so a real tokenizer can count them elsewhere.
-// It ends with VERDICT: PASS when every task was measured, and FAIL when one could not be; the ceiling's own reading is
-// the report's, not the verdict's.
+// It ends with VERDICT: PASS when every task was measured, and FAIL when one could not be: an error, or a task refused
+// because its base run gave no failing output to count (its named tests pass at base, or the run was stopped), each
+// refused task named in the verdict. The ceiling's own reading is the report's, not the verdict's.
 package main
 
 import (
 	"bytes"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"go/ast"
@@ -73,9 +75,14 @@ func run(args []string, w, logw io.Writer) int {
 		return 1
 	}
 	var rows []row
+	var refusals []string
 	for _, t := range ts {
 		fmt.Fprintf(logw, "task %d (%s %s)\n", t.N, t.Repo, t.Base[:8])
 		r, err := measure(context.Background(), *mirrors, t)
+		if why, ok := errors.AsType[refused](err); ok {
+			refusals = append(refusals, fmt.Sprintf("task %d: %s", t.N, why))
+			continue
+		}
 		if err != nil {
 			fmt.Fprintln(w, gate.Verdict(gate.Fail, fmt.Sprintf("fitceiling: task %d: %v", t.N, err)))
 			return 1
@@ -89,6 +96,11 @@ func run(args []string, w, logw io.Writer) int {
 		rows = append(rows, r)
 	}
 	report(w, rows, fixedTokens, *window)
+	if len(refusals) > 0 {
+		fmt.Fprintln(w, gate.Verdict(gate.Fail, fmt.Sprintf("fitceiling: %d tasks measured, %d refused: %s", len(rows), len(refusals),
+			strings.Join(refusals, "; "))))
+		return 1
+	}
 	fmt.Fprintln(w, gate.Verdict(gate.OK, fmt.Sprintf("fitceiling: %d tasks measured", len(rows))))
 	return 0
 }
@@ -115,7 +127,9 @@ func measure(ctx context.Context, mirrors string, t pilot.Task) (row, error) {
 	if err != nil {
 		return r, err
 	}
-	r.gold, r.goldLines = spanText(base, gold)
+	if r.gold, r.goldLines, err = spanText(base, gold); err != nil {
+		return r, err
+	}
 	gitDir := filepath.Join(mirrors, t.Repo+".git")
 	commitFiles := map[string]string{}
 	for _, f := range t.TestFiles {
@@ -129,24 +143,56 @@ func measure(ctx context.Context, mirrors string, t pilot.Task) (row, error) {
 	if err != nil {
 		return r, err
 	}
-	r.output, r.exit, err = failingOutput(ctx, gitDir, t.Base, commitFiles, t.Tests, t.Packages)
-	return r, err
+	var stopped bool
+	r.output, r.exit, stopped, err = failingOutput(ctx, gitDir, t.Base, commitFiles, t.Tests, t.Packages)
+	if err != nil {
+		return r, err
+	}
+	if why := refusal(r.exit, r.output, stopped); why != "" {
+		return r, refused(why)
+	}
+	return r, nil
 }
 
-// spanText is the text of spans in tree, each headed by its place, and how many lines it holds.
-func spanText(tree map[string]string, spans []pilot.LineSpan) (string, int) {
+// refused is a task the ceiling cannot read: its base run gave no failing output to count.
+type refused string
+
+func (r refused) Error() string { return string(r) }
+
+// refusal says why a base run of the named tests gives no failing output to count, or is "": they pass at base (exit
+// 0, so the task is mis-specified), the run was stopped (timeout or kill, so its output is partial), or go test's own
+// timeout panicked.
+func refusal(exit int, output string, stopped bool) string {
+	switch {
+	case stopped || exit < 0:
+		return "the base run was stopped, so its output is partial"
+	case strings.Contains(output, "panic: test timed out"):
+		return "the base run timed out, so its output is partial"
+	case exit == 0:
+		return "the named tests pass at base, so the task is mis-specified"
+	}
+	return ""
+}
+
+// spanText is the text of spans in tree, each headed by its place, and how many lines it holds. A span naming a file
+// tree does not hold, or lines past its end, is an error: dropping it would make the minimum smaller than it is.
+func spanText(tree map[string]string, spans []pilot.LineSpan) (string, int, error) {
 	var b strings.Builder
 	n := 0
 	for _, s := range spans {
-		lines := strings.SplitAfter(tree[s.File], "\n")
-		if s.Start < 1 || s.End > len(lines) || s.Start > s.End {
-			continue
+		content, ok := tree[s.File]
+		lines := strings.SplitAfter(content, "\n")
+		if lines[len(lines)-1] == "" {
+			lines = lines[:len(lines)-1]
+		}
+		if !ok || s.Start < 1 || s.End > len(lines) || s.Start > s.End {
+			return "", 0, fmt.Errorf("gold span %s:%d-%d is not in the base tree", s.File, s.Start, s.End)
 		}
 		fmt.Fprintf(&b, "%s:%d-%d\n", s.File, s.Start, s.End)
 		b.WriteString(strings.Join(lines[s.Start-1:s.End], ""))
 		n += s.End - s.Start + 1
 	}
-	return b.String(), n
+	return b.String(), n, nil
 }
 
 // testFuncs is the source of the Go test functions named, from files (path to content), in file order; a named test no
@@ -187,32 +233,34 @@ func testFuncs(files map[string]string, names []string) (string, error) {
 	return b.String(), nil
 }
 
-// failingOutput runs the named tests at base with the fix commit's test files in place, as the miner's oracle does
-// (internal/eval/mine/verify.go:checkCmd) but without -json, so the output is what a person, or tack fix, sees.
-func failingOutput(ctx context.Context, gitDir, base string, testFiles map[string]string, tests, pkgs []string) (string, int, error) {
+// failingOutput runs the named tests at base with the fix commit's test files in place, in the miner's environment
+// (internal/eval/mine/verify.go:checkCmd: GOWORK=off GOFLAGS=-mod=mod CGO_ENABLED=0) as go test -count=1 -timeout
+// 120s -buildvcs=false -run '^(names)x27 packages, without -json, so the output is what a person, or tack fix, sees.
+// stopped says testTimeout ended the run, so its output is partial.
+func failingOutput(ctx context.Context, gitDir, base string, testFiles map[string]string, tests, pkgs []string) (output string, exit int, stopped bool, err error) {
 	tmp, err := os.MkdirTemp("", "tack-fitceiling-*")
 	if err != nil {
-		return "", 0, err
+		return "", 0, false, err
 	}
 	defer os.RemoveAll(tmp)
 	var tarball bytes.Buffer
 	arc := exec.Command("git", "--git-dir", gitDir, "archive", "--format=tar", base)
 	arc.Stdout = &tarball
 	if err := arc.Run(); err != nil {
-		return "", 0, fmt.Errorf("git archive %s: %w", base[:8], err)
+		return "", 0, false, fmt.Errorf("git archive %s: %w", base[:8], err)
 	}
 	x := exec.Command("tar", "-x", "-C", tmp)
 	x.Stdin = &tarball
 	if b, err := x.CombinedOutput(); err != nil {
-		return "", 0, fmt.Errorf("tar: %v: %s", err, b)
+		return "", 0, false, fmt.Errorf("tar: %v: %s", err, b)
 	}
 	for p, content := range testFiles {
 		abs := filepath.Join(tmp, filepath.FromSlash(p))
 		if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
-			return "", 0, err
+			return "", 0, false, err
 		}
 		if err := os.WriteFile(abs, []byte(content), 0o644); err != nil {
-			return "", 0, err
+			return "", 0, false, err
 		}
 	}
 	ctx, cancel := context.WithTimeout(ctx, testTimeout)
@@ -221,17 +269,16 @@ func failingOutput(ctx context.Context, gitDir, base string, testFiles map[strin
 	cmd := exec.CommandContext(ctx, "go", args...)
 	cmd.Dir = tmp
 	cmd.Env = append(os.Environ(), "GOWORK=off", "GOFLAGS=-mod=mod", "CGO_ENABLED=0")
-	out, err := cmd.CombinedOutput()
+	out, runErr := cmd.CombinedOutput()
 	if len(out) > maxOutput {
 		out = out[:maxOutput]
 	}
-	exit := 0
-	if ee, ok := err.(*exec.ExitError); ok {
+	if ee, ok := runErr.(*exec.ExitError); ok {
 		exit = ee.ExitCode()
-	} else if err != nil {
-		return "", 0, fmt.Errorf("go test: %w", err)
+	} else if runErr != nil {
+		return "", 0, false, fmt.Errorf("go test: %w", runErr)
 	}
-	return dropDownloads(strings.ReplaceAll(string(out), tmp, "<base>")), exit, nil
+	return dropDownloads(strings.ReplaceAll(string(out), tmp, "<base>")), exit, ctx.Err() != nil, nil
 }
 
 // dropDownloads is go test's output without the module cache's "go: downloading" lines, which a run with a warm cache
@@ -249,19 +296,22 @@ func dropDownloads(out string) string {
 // inputTokens matches count_tokens' answer in a recorded response.
 var inputTokens = regexp.MustCompile(`"input_tokens"\s*:\s*(\d+)`)
 
-// recordedCount is the token count a count_tokens cassette recorded: TestFixedPromptBudget's, the fixed prompt counted
-// with the model's own tokenizer.
+// recordedCount is the token count a count_tokens cassette recorded: TestFixedPromptBudget's, the fixed prompt (the
+// edit system prompt and the widest tool set) counted with the model's own tokenizer. The cassette must hold exactly
+// one interaction, a count_tokens request answered with a count, so the count read is that one.
 func recordedCount(path string) (int, error) {
 	c, err := cassette.Load(path)
 	if err != nil {
 		return 0, err
 	}
-	for _, in := range c.Interactions {
-		if m := inputTokens.FindStringSubmatch(in.Response.Body); m != nil {
-			return strconv.Atoi(m[1])
-		}
+	if len(c.Interactions) != 1 || c.Interactions[0].Request.Path != "/v1/messages/count_tokens" {
+		return 0, fmt.Errorf("%s: want one count_tokens interaction, have %d interactions", path, len(c.Interactions))
 	}
-	return 0, fmt.Errorf("%s records no count_tokens answer", path)
+	m := inputTokens.FindStringSubmatch(c.Interactions[0].Response.Body)
+	if m == nil {
+		return 0, fmt.Errorf("%s records no count", path)
+	}
+	return strconv.Atoi(m[1])
 }
 
 // tokens is the estimate for n bytes.
