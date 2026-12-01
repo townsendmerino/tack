@@ -1,6 +1,6 @@
 # Task: ideas from "A Visual Guide to Agent Harnesses" — code mode, steering and follow-ups, two parked items (2026-11)
 
-> **Status 2026-11-30: open; nothing built.** Written by Cowork at Francis's request (chat, 2026-11-30 16:09 PST: "yes one
+> **Status 2026-11-30: open; nothing built; HA-4 decided (Starlark; follow-ups wait after an abnormal end).** Written by Cowork at Francis's request (chat, 2026-11-30 16:09 PST: "yes one
 > task doc in the repo would be great"), after reading Maarten Grootendorst's "A Visual Guide to Agent Harnesses"
 > (<https://newsletter.maartengrootendorst.com/p/a-visual-guide-to-agent-harnesses>, 2026-11-30) against tack. Facts read
 > at tack main `f214d41`.
@@ -19,7 +19,7 @@
 | HA-1 | open | steering (`session/steer`, DESIGN §6.3) and a follow-up queue in the daemon, red-first tier-0 tests, regenerated Swift types and fixtures, a PR (§2) | — |
 | HA-2 | open | code mode behind `[run] code_mode`, off by default: one `run_script` tool over the read-only tools only (§1), red-first tier-0 tests, a PR | — |
 | HA-3 | open | registration (one screen) for a code-mode screen on E1's calibration tasks, then the screen, interleaved against off | — |
-| HA-4 | decision | Francis: the script language for HA-2 (§1, "Open questions"), and how a follow-up behaves after a turn that did not end normally (§2) | — |
+| HA-4 | done | Francis decided both (chat, 2026-11-30 16:24 PST: "yes on those decisions both sound great"): Starlark for HA-2's scripts (§1), and a follow-up waits after a turn that did not end normally (§2) | this doc |
 | HA-5 | parked | a session-end lessons pass that proposes `.agents/knowledge/` pages or skills for approval (§3); waits for skills | — |
 | HA-6 | parked | recency weighting when `search` is scoped to past transcripts (§4); waits for transcripts as a corpus | — |
 
@@ -75,14 +75,18 @@ model. Metrics: pass rate; requests and prompt tokens per task; malformed script
 (question, metric, threshold, stopping rule, what each outcome means) is written and committed before any run, in the
 calibration pre-registration's shape. The do-nothing arm is code mode off.
 
-**Open questions (HA-4):**
-- **The script language.** The candidates, all pure Go with no cgo:
-  - **Starlark** (`go.starlark.net`): hermetic, no I/O except the functions tack hands it, deterministic, and its
-    Python-like syntax is something small models write fluently. The likely pick. It is a model-facing language, not
-    repo tooling, so CLAUDE.md's "No Python" rule is not in play, but it is a new dependency and worth Francis's yes.
-  - **JavaScript through goja:** models know it well; larger surface to restrict.
-  - **A JSON pipeline** (a list of calls whose inputs can name earlier outputs): the safest and simplest, but it cannot
-    filter or loop, which is most of the gain.
+**The script language: Starlark** (`go.starlark.net`; Francis, 2026-11-30, HA-4). Hermetic, with no I/O except the
+functions tack hands it, deterministic, and its Python-like syntax is something small models write fluently. It is a
+model-facing language, not repo tooling, so CLAUDE.md's "No Python" rule is not in play. It is a new dependency, which
+Francis approved with the choice.
+
+**The candidates weighed** (all pure Go with no cgo), kept for the record:
+- **Starlark:** chosen, as above.
+- **JavaScript through goja:** models know it well; larger surface to restrict.
+- **A JSON pipeline** (a list of calls whose inputs can name earlier outputs): the safest and simplest, but it cannot
+  filter or loop, which is most of the gain.
+
+**Still open (for the session building HA-2):**
 - **Whether results inside a script are capped** the way results to the model are. Proposed: no cap inside the script,
   the usual cap on what it prints.
 
@@ -104,9 +108,10 @@ none of it is built. The message-order rule steering needs (tool results first, 
 the busy refusal stays). Regenerate the Swift types and `proto/fixtures`. In the TUI, Enter during a run queues a
 follow-up and a second key steers; the app's composer already plans ⌥↩ for steering (§11.4).
 
-**Decision for Francis (HA-4):** when a turn ends any way but normally — cancelled, halted, a budget trip,
-`window_full` — does a queued follow-up start anyway, or wait to be sent? Proposed: it waits, shown as queued, because
-each of those endings asks the user something first.
+**After a turn that did not end normally, a follow-up waits** (Francis, 2026-11-30, HA-4). When a turn is cancelled,
+halted, trips a budget or ends `window_full`, a queued follow-up does not start on its own. It stays queued, shown as
+such, until the user sends it or drops it, because each of those endings asks the user something first. After a
+normal end, it starts at once.
 
 **Tests (tier 0):** a steer sent during a tool call arrives after that call's result in the next request; a follow-up
 starts only after `turn.end`; a cancel leaves a queued follow-up queued; `queue: true` never returns `CodeBusy` and a
