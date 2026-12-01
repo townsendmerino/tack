@@ -108,6 +108,9 @@ type Options struct {
 	RefuseDuplicateEdits bool
 	// VerifyDone refuses an edit task's done until a build or test has run since its last change (loop.Config.VerifyDone).
 	VerifyDone bool
+	// VerifyCommands gives a workspace's own verification commands, from the owner's config (config.Config.VerifyCommands):
+	// loop.Config.VerifyCommands for a session in root. Nil gives none.
+	VerifyCommands func(root string) []string
 	// BuildAfterEdit builds the package of each .go file an auto-mode session edits or writes, in its shell, and appends the
 	// errors to the result (loop.Config.BuildAfterEdit).
 	BuildAfterEdit bool
@@ -970,6 +973,9 @@ func (c *Core) build(id proto.SessionID, log *store.Log, ws *tools.Workspace, cr
 	cfg := loop.Config{Source: src, Tools: tools.New(ro), ReadLines: ro.WholeReadLines(), WS: ws, Log: log,
 		Blobs: c.opt.Store.Blobs, Budget: c.opt.Budget, Sampling: c.opt.Sampling, Emit: bind.emitTurn, Record: bind.recordTurn, FitWindow: c.opt.FitWindow, StopRepeats: c.opt.StopRepeats, MaskObservations: c.opt.MaskObservations, Summarize: c.opt.Summarize, SummaryRetrieve: c.opt.SummaryRetrieve, Searcher: retrieve, CompactAtCliff: c.opt.CompactAtCliff, WidenRepeats: c.opt.WidenRepeats, ResultNotes: c.opt.ResultNotes,
 		VerifyDone: c.opt.VerifyDone, RestateTask: c.opt.RestateTask, TripwireLimit: c.opt.TripwireThreshold}
+	if c.opt.VerifyCommands != nil {
+		cfg.VerifyCommands = c.opt.VerifyCommands(ws.Root())
+	}
 	cfg.Approve = approver{bind} // questions wait for permission/respond while a privileged client watches
 	// Every mode but plan gets the edit tools, the shell and the permission engine; the engine decides per mode what asks
 	// (perms.Engine.Decide). Plan is read-only, with neither.
