@@ -4,10 +4,13 @@
 package config
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"sort"
@@ -180,8 +183,15 @@ type Ken struct {
 	ModelDir string `toml:"model_dir"` // the Model2Vec directory; required for every mode but bm25
 }
 
-// Run holds a turn's budgets for `tack run` (DESIGN §6.3).
+// Run holds a turn's budgets for `tack run` (DESIGN §6.3) and the loop's settings. Every plain bool field is an
+// on-or-off switch: Run.On lists the ones that are on, and the E1 arm checks compare that list, so a new plain bool here
+// is a switch those checks see. A setting that is not a switch takes another type (Snapshots is a *bool).
 type Run struct {
+	// Profile is the profile the file names (Profiles), empty when it names none. Load applies it, or DefaultProfile
+	// when it is empty, and leaves this field as the file wrote it: the profile applied is AppliedProfile. A setting the
+	// file gives explicitly overrides its profile's value, so a setting below marked "In bundle-v1" is on unless the file
+	// sets it to false or names another profile.
+	Profile      string   `toml:"profile"`
 	MaxRequests  int      `toml:"max_requests"`   // model requests per turn (default 40)
 	MaxToolCalls int      `toml:"max_tool_calls"` // tool calls per turn (default 100)
 	MaxWall      Duration `toml:"max_wall"`       // wall time per turn (default 30m)
@@ -200,11 +210,11 @@ type Run struct {
 	SubagentErrors    int      `toml:"subagent_errors"`     // a child's failed calls in a row (default 4)
 	SessionTokens     int      `toml:"session_tokens"`      // per session (default 2000000)
 	SessionToolCalls  int      `toml:"session_tool_calls"`  // per session (default 1000)
-	// FitWindow caps each tool result at the room the window has left (loop.Config.FitWindow). Default off until the
-	// calibration adopts it (e1-calibration-preregistration-2026-10-18.md §4.6).
+	// FitWindow caps each tool result at the room the window has left (loop.Config.FitWindow;
+	// e1-calibration-preregistration-2026-10-18.md §4.6). In bundle-v1.
 	FitWindow bool `toml:"fit_window"`
-	// StopRepeats ends a turn when one call repeats unchanged (loop.Config.StopRepeats). Default off until the calibration
-	// adopts it (e1-calibration-preregistration-2026-10-18.md §4.5).
+	// StopRepeats ends a turn when one call repeats unchanged (loop.Config.StopRepeats;
+	// e1-calibration-preregistration-2026-10-18.md §4.5). In bundle-v1.
 	StopRepeats bool `toml:"stop_repeats"`
 	// MaskObservations replaces superseded reads and old command output with one-line stubs once the prompt passes 75% of
 	// the window, a compaction recorded as an event (loop.Config.MaskObservations; calibration §15.2). Default off.
@@ -221,22 +231,24 @@ type Run struct {
 	// SummaryRetrieveShare is re-retrieval's budget, in percent of the window: 1 to 50, default 10 (DESIGN §7.4's
 	// auto-context share). It comes out of what the summary frees.
 	SummaryRetrieveShare int `toml:"summary_retrieve_share"`
-	// ResultNotes says what to do after an empty search or an unchanged repeat (loop.Config.ResultNotes). Default off until
-	// the calibration adopts it (e1-calibration-preregistration-2026-10-18.md §4.4).
+	// ResultNotes says what to do after an empty search or an unchanged repeat (loop.Config.ResultNotes;
+	// e1-calibration-preregistration-2026-10-18.md §4.4). In bundle-v1.
 	ResultNotes bool `toml:"result_notes"`
-	// EditMessages makes a failed edit say where the text or the file is instead (tools.Options.EditMessages). Default off until
-	// the calibration adopts it (e1-calibration-preregistration-2026-10-18.md §4.1).
+	// EditMessages makes a failed edit say where the text or the file is instead (tools.Options.EditMessages;
+	// e1-calibration-preregistration-2026-10-18.md §4.1). Default off.
 	EditMessages bool `toml:"edit_messages"`
 	// NoInstructions loads no instruction file, even under --instructions whole (calibration §4.8: whole against none).
 	NoInstructions bool `toml:"no_instructions"`
 	// InstructionsHead loads only the instruction file's budgeted head: its first section and an outline of its headings,
-	// capped at 15% of the window (core.Options.InstructionsHead; calibration §12.12).
+	// capped at 15% of the window (core.Options.InstructionsHead; calibration §12.12). In bundle-v1.
 	InstructionsHead bool `toml:"instructions_head"`
 	// RefuseDuplicateEdits refuses an edit identical to one already applied to the same file this session
-	// (tools.Options.RefuseDuplicateEdits; calibration §12.14). Default off.
+	// (tools.Options.RefuseDuplicateEdits; calibration §12.14). In bundle-v1.
 	RefuseDuplicateEdits bool `toml:"refuse_duplicate_edits"`
-	// VerifyDone refuses an edit task's done, up to 3 times, until a go build, vet or test has run since the last change
-	// (loop.Config.VerifyDone; calibration §4.2, §12.15). Default off.
+	// VerifyDone refuses an edit task's done, up to 3 times, until a verification has run since the last change: go build,
+	// vet or test; outside a Go workspace pytest, npm or pnpm test, cargo build or test, or make test; anywhere, a [[verify]]
+	// command (loop.IsVerification; calibration §4.2, §12.15). In a workspace with none of those, done is refused 3 times
+	// and then recorded unverified, so such a workspace should declare one in [[verify]]. In bundle-v1.
 	VerifyDone bool `toml:"verify_done"`
 	// BuildAfterEdit builds a .go file's package after each successful edit or write and appends its errors when it does not
 	// build (loop.Config.BuildAfterEdit; a C6 candidate, not yet registered). Default off.
@@ -252,7 +264,7 @@ type Run struct {
 	// for the spans alone, at the first note, and adds no tool. Default off.
 	CurrentSymbol bool `toml:"current_symbol"`
 	// EditTolerances lets an edit of a .go file whose old_string has no exact match apply where one tolerance places it
-	// uniquely, when the file still parses (tools.Options.EditTolerances; calibration §12.22). Default off.
+	// uniquely, when the file still parses (tools.Options.EditTolerances; calibration §12.22). In bundle-v1.
 	EditTolerances bool `toml:"edit_tolerances"`
 	// LeanResults cuts a whole-file read at 80 lines and grep at 30 matches, each with its narrowing hint, so exploring
 	// takes less of the window (tools.Options.LeanResults; calibration §16.1). Default off.
@@ -301,6 +313,71 @@ type Run struct {
 	// passes the changed packages' own tests (cmd/tack/bestof.go; calibration §15.3). 0 or 1 is one attempt, the default.
 	// It needs a clean git workspace: between attempts tack restores the tree to where it started.
 	BestOf int `toml:"best_of"`
+
+	// applied is the profile Load applied; fromProfile is the settings it turned on that the file did not set.
+	applied     string
+	fromProfile map[string]bool
+}
+
+// DefaultProfile is the profile a config with no [run] profile gets: the measured bundle of loop changes, under the E1
+// calibration conditions (Profiles).
+const DefaultProfile = "bundle-v1"
+
+// Profiles are the named profiles, each the [run] settings it turns on; a setting it does not list stays as the file
+// sets it. bundle-v1 is the bundle as calibration §12.25 adopted it, on the evidence of
+// docs/measurements/e1-calibration-c6-powered-2026-10-31.md; a profile, once measured, is never edited: a changed
+// combination is a new name. none is the do-nothing arm, which the E1 runners pin (pilot.TackConfig).
+var Profiles = map[string][]string{
+	"none": nil,
+	"bundle-v1": {"fit_window", "stop_repeats", "result_notes", "instructions_head", "refuse_duplicate_edits", "verify_done",
+		"edit_tolerances"},
+}
+
+// profileFields are the settings a profile may name, by their [run] key.
+func (r *Run) profileFields() map[string]*bool {
+	return map[string]*bool{
+		"fit_window": &r.FitWindow, "stop_repeats": &r.StopRepeats, "result_notes": &r.ResultNotes,
+		"instructions_head": &r.InstructionsHead, "refuse_duplicate_edits": &r.RefuseDuplicateEdits,
+		"verify_done": &r.VerifyDone, "edit_tolerances": &r.EditTolerances,
+	}
+}
+
+// On is the [run] keys of r's on-or-off settings that are on, sorted: what a profile and the file together turned on.
+func (r *Run) On() []string {
+	var on []string
+	v := reflect.ValueOf(r).Elem()
+	for i := range v.NumField() {
+		if f := v.Type().Field(i); f.Type.Kind() == reflect.Bool && v.Field(i).Bool() {
+			on = append(on, f.Tag.Get("toml"))
+		}
+	}
+	slices.Sort(on)
+	return on
+}
+
+// AppliedProfile is the profile Load applied: the file's, or DefaultProfile when it names none.
+func (r *Run) AppliedProfile() string { return r.applied }
+
+// FromProfile reports whether the [run] setting key is on because the applied profile turned it on, not because the file
+// set it. An explicit command-line flag beats such a setting (cmd/tack: --instructions whole over instructions_head).
+func (r *Run) FromProfile(key string) bool { return r.fromProfile[key] }
+
+// applyProfile turns on the settings of r's profile that the file did not set itself (defined reports that).
+func (r *Run) applyProfile(defined func(key string) bool) error {
+	r.applied = cmp.Or(r.Profile, DefaultProfile)
+	on, ok := Profiles[r.applied]
+	if !ok {
+		return fmt.Errorf("run.profile = %q is not a profile (%s)", r.applied, strings.Join(slices.Sorted(maps.Keys(Profiles)), ", "))
+	}
+	r.fromProfile = map[string]bool{}
+	fields := r.profileFields()
+	for _, k := range on {
+		if !defined(k) {
+			*fields[k] = true
+			r.fromProfile[k] = true
+		}
+	}
+	return nil
 }
 
 // MaxBestOf is the most attempts best_of may ask for.
@@ -373,7 +450,14 @@ func Load(path string) (*Config, error) {
 	} else if t := c.Guard.TripwireThreshold; t < 1 || t > 100 {
 		return nil, fmt.Errorf("config %s: [guard] tripwire_threshold: %d is not between 1 and 100", path, t)
 	}
+	if err := c.Run.applyProfile(func(k string) bool { return md.IsDefined("run", k) }); err != nil {
+		return nil, fmt.Errorf("config %s: %w", path, err)
+	}
 	if err := c.validate(); err != nil {
+		if on := slices.Sorted(maps.Keys(c.Run.fromProfile)); strings.HasPrefix(err.Error(), "run:") && len(on) > 0 {
+			// No rule today joins a profile's settings to another, but a [run] failure says what the profile turned on.
+			err = fmt.Errorf("%w (profile %s turned on %s; [run] profile = \"none\" turns them off)", err, c.Run.applied, strings.Join(on, ", "))
+		}
 		return nil, fmt.Errorf("config %s: %w", path, err)
 	}
 	return &c, nil
