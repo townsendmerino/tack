@@ -2,7 +2,7 @@
 
 <!-- citations-at: fadadb9 -->
 
-Status: **items 1 and 4 decided yes** (Francis, 2026-12-01 08:17); see "Decisions" at the end. Items 2 and 3 are not decided. Read at tack main `fadadb9`.
+Status: **items 1, 2 and 4 decided yes** (Francis, 2026-12-01; the coordinator relayed item 2's yes at the request for the replay); see "Decisions" at the end. Item 3 is not decided. Read at tack main `fadadb9`.
 
 ## 0. The question and the recommendation
 
@@ -129,6 +129,14 @@ Not measured, and what the decision turns on:
    `tools/replaycontext`'s pattern: feed each session's recorded requests and results through `lean_results`, masking and
    the summarizer's trigger, and report the prompt size per request and where `window_full` would have come. It answers
    "would it have helped in these two" in minutes. *Recommended.* It settles nothing about quality.
+   **Attempted 2026-12-01; the replay did not validate, so it gives no answer**
+   (`docs/measurements/e1-interactive-replay-2026-12-01.md`, `tools/replayinteractive`). An earlier version of that record
+   reported that the profile's settings kept every request under 90% of the window; that reading is withdrawn, because it
+   rested on a defect in the tool's prompt fit. With the defect fixed, arm A does not reproduce either log's turn endings, so
+   by the replay's own registered check no arm B row is read. The log does not hold each request's wire bytes, which the
+   replay needs; recording them in `request.sent` and replaying newer sessions would make the question answerable. Nothing is
+   said about quality or time in any case.
+
 3. **A measured interactive screen is a separate decision.** It would be multi-turn (for example three scripted turns on
    a calibration task) and would need a registration, since a default is what it would decide. Not recommended until
    step 2 says the mechanism fires.
@@ -148,6 +156,6 @@ Two related findings are not part of this decision and are listed so they are no
 | item | decision | built in |
 |---|---|---|
 | 1. Add `interactive-v1` | **yes** (Francis, 2026-12-01 08:17). Default unchanged (`bundle-v1`); in no eval arm. | `internal/config/config.go:Profiles`; DESIGN §6.3 "Profiles" |
-| 2. A no-model replay of the two sessions | not decided | — |
+| 2. A no-model replay of the two sessions | **yes** (Francis, 2026-12-01); **attempted, no answer** | `tools/replayinteractive`; the record `docs/measurements/e1-interactive-replay-2026-12-01.md` (validity failed) |
 | 3. A measured interactive screen | not decided | — |
 | 4. Keep the window the server's; `tack doctor` prints each server's window | **yes** (Francis, 2026-12-01 08:17) | `tack doctor` (its own pull request) |
