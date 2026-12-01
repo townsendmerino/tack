@@ -144,6 +144,7 @@ func TestNothingInFlightOutlivesItsEnd(t *testing.T) {
 		{"a compaction", summarizing, proto.EvCompaction, proto.Compaction{Request: 5, Trigger: "summary"}, true},
 		{"an error not retried", reading, proto.EvError, proto.ErrorEvent{Class: "server", Message: "x"}, true},
 		{"an error retried", reading, proto.EvError, proto.ErrorEvent{Class: "server", Message: "x", Retrying: true}, false},
+		{"a store error, which the turn goes on past", reading, proto.EvError, proto.ErrorEvent{Class: proto.ErrorClassStore, Message: "x"}, false},
 		{"a halt", reading, proto.EvDaemonHalted, proto.DaemonHalted{Trigger: proto.HaltByCommand}, true},
 		{"a hold", reading, proto.EvSessionHeld, proto.SessionHeld{Commands: []string{"rm"}}, true},
 		{"a budget", reading, proto.EvBudgetExceeded, proto.BudgetExceeded{Budget: "requests", Limit: 3}, true},

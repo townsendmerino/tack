@@ -339,12 +339,16 @@ type TurnEnd struct {
 }
 
 // ErrorEvent reports an error during a turn. Retrying says whether the loop will try again (e.g. after a 529 from a
-// full goinfer queue).
+// full goinfer queue). A "store" error (ErrorClassStore) is one the turn goes on past: what was in flight continues.
 type ErrorEvent struct {
-	Class    string `json:"class"` // "server", "protocol", "tool", "internal", "no_tool_call" (a resent request)
+	Class    string `json:"class"` // "server", "protocol", "tool", "internal", "store", "no_tool_call" (a resent request)
 	Message  string `json:"message"`
 	Retrying bool   `json:"retrying"`
 }
+
+// ErrorClassStore is the class of an error storing something the turn can go on without, such as run_script's inner
+// outputs: it ends nothing.
+const ErrorClassStore = "store"
 
 // NewEvent builds an event, encoding payload, which must be the registered payload type for typ.
 func NewEvent(seq int64, at time.Time, typ EventType, cause int64, payload any) (Event, error) {
