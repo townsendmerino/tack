@@ -3,6 +3,8 @@ package loop
 import (
 	"path/filepath"
 	"strings"
+
+	"github.com/townsendmerino/tack/internal/tools"
 )
 
 // SystemPrompt is tack's fixed instructions. It is the start of the stable prefix (DESIGN §7.2): no dates, ids or
@@ -90,3 +92,9 @@ func UserText(first bool, workspaceRoot, text string) string {
 // CodeModeHint is the line the system prompt ends with when Config.CodeModeHint is on and the session has run_script:
 // C18's wording, fixed by its registration (calibration pre-registration §24).
 const CodeModeHint = "- To look at several files or searches at once, write one run_script that calls them and prints only what matters."
+
+// has reports whether set holds the named tool.
+func has(set *tools.Set, name string) bool {
+	_, ok := set.Get(name)
+	return ok
+}

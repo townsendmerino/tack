@@ -243,7 +243,7 @@ func New(cfg Config) *Session {
 	if cfg.EditTask {
 		conv.System, conv.ToolChoice = EditSystemPrompt, "any"
 	}
-	if _, ok := cfg.Tools.Get(tools.ScriptTool); ok && cfg.CodeModeHint {
+	if cfg.CodeModeHint && has(cfg.Tools, tools.ScriptTool) {
 		conv.System += "\n" + CodeModeHint
 	}
 	s := &Session{cfg: cfg, conv: conv}
