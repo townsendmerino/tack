@@ -32,7 +32,7 @@
 | Steering mid-run (Pi) | §6.3 "Steering" — **designed, not built** (HA-1) |
 | Client-server, several clients on one session (OpenCode) | the daemon and its JSON-RPC protocol (§9) |
 | Plan mode as a permission rule, tool list unchanged (OpenCode) | §6.3 "Plan mode" |
-| Read-only exploration subagent returning a summary (OpenCode, Hermes) | §6.3 "Subagents", behind `[run] subagents`; the explore-then-edit handoff approved 2026-11-30 |
+| Read-only exploration subagent returning a summary (OpenCode, Hermes) | §6.3 "Subagents", behind `[run] subagents`; the explore-then-edit handoff, screened 2026-11-30 and stopped at tier 1 (`docs/measurements/e1-handoff-tier1-2026-11-30.md`) |
 | Skills by progressive disclosure: names and descriptions first, the body through a tool (Hermes) | §6.7 "Skills", loaded through a tool so the tool list never changes (§7.2) — not built |
 | Compaction with fixed headings and recent turns verbatim (Pi, Hermes) | §7.6, taken from Hermes's compaction on 2026-11-08 |
 | Hybrid retrieval (OpenClaw: BM25 + dense, MMR) | ken (BM25 + Model2Vec + RRF + code-aware rerank) |

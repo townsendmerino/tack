@@ -124,3 +124,54 @@ func TestRunsTestRefusesSelectionFlags(t *testing.T) {
 		}
 	}
 }
+
+// TestRunsTestRefusesMoreFlags: go test -c compiles and runs nothing; pytest's -kEXPR (attached), -m and --lf select.
+func TestRunsTestRefusesMoreFlags(t *testing.T) {
+	bin := fakeTools(t, "pytest")
+	eng := &perms.Engine{Root: t.TempDir(), Sandboxed: true, Path: bin + string(os.PathListSeparator) + os.Getenv("PATH")}
+	for test, cmd := range map[string]string{
+		"go test -run TestX ./p":         "go test -c -run TestX ./p",
+		"pytest tests/test_a.py::test_x": "pytest -knothing tests/test_a.py::test_x",
+		"pytest tests/test_a.py":         "pytest -m slow tests/test_a.py",
+		"pytest tests/test_b.py":         "pytest --lf tests/test_b.py",
+	} {
+		if RunsTest(eng, test, cmd) {
+			t.Errorf("%q counted as running %q", cmd, test)
+		}
+	}
+}
+
+// TestRunsTestRefusesPytestSettings: pytest flags that change its settings, plugins or collection, and an abbreviated
+// long option that argparse expands to one, are refused, as go test's -tags and -args are; a flag of one runner's list
+// does not refuse the other's (go test -p 1 is parallelism, not a plugin).
+func TestRunsTestRefusesPytestSettings(t *testing.T) {
+	bin := fakeTools(t, "pytest")
+	eng := &perms.Engine{Root: t.TempDir(), Sandboxed: true, Path: bin + string(os.PathListSeparator) + os.Getenv("PATH")}
+	const py, goTest = "pytest tests/test_a.py::test_x", "go test -run TestX ./p"
+	for _, c := range []struct {
+		test, cmd string
+		want      bool
+	}{
+		{py, "pytest -o addopts= tests/test_a.py::test_x", false},
+		{py, "pytest --override-ini=addopts= tests/test_a.py::test_x", false},
+		{py, "pytest -p no:cacheprovider tests/test_a.py::test_x", false},
+		{py, "pytest -pno:x tests/test_a.py::test_x", false},
+		{py, "pytest --noconftest tests/test_a.py::test_x", false},
+		{py, "pytest --sw tests/test_a.py::test_x", false},
+		{py, "pytest --stepwise tests/test_a.py::test_x", false},
+		{py, "pytest --ignore=tests tests/test_a.py::test_x", false},
+		{py, "pytest --confcutdir=. tests/test_a.py::test_x", false},
+		{py, "pytest --desel tests/test_a.py::test_x tests/test_a.py::test_x", false},
+		{py, "pytest --collect tests/test_a.py::test_x", false},
+		{py, "pytest --override tests/test_a.py::test_x", false},
+		{py, "pytest -x -q --tb=short tests/test_a.py::test_x", true},
+		{goTest, "go test -tags ignore -run TestX ./p", false},
+		{goTest, "go test -run TestX ./p -args -test.run=Nope", false},
+		{goTest, "go test -p 1 -run TestX ./p", true},
+		{goTest, "go test -run TestX -keep ./p", true},
+	} {
+		if got := RunsTest(eng, c.test, c.cmd); got != c.want {
+			t.Errorf("%q for %q: %v, want %v", c.cmd, c.test, got, c.want)
+		}
+	}
+}
