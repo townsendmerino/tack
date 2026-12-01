@@ -288,14 +288,24 @@ func (f *Front) serveAPI(w http.ResponseWriter, r *http.Request) {
 			p.ServeHTTP(w, r)
 			return
 		}
-		f.mu.Lock() // the child went away (it crashed): start again
-		f.st, f.proxy = Status{State: Idle}, nil
-		f.settleHoldLocked(false)
-		f.mu.Unlock()
+		f.crashed(p) // the child went away: start again
 	}
 	st := f.Start()
 	w.Header().Set("Retry-After", "2")
 	writeError(w, http.StatusServiceUnavailable, "overloaded_error", fmt.Sprintf("tack serve: %s: %s", st.State, st.Message))
+}
+
+// crashed resets the front after a request found the child gone while p was its proxy, and ends the hold. It acts only
+// if p is still the proxy: by the time it runs, another request may have seen the same crash and started a new load,
+// whose state and hold must stay.
+func (f *Front) crashed(p http.Handler) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.proxy != p {
+		return
+	}
+	f.st, f.proxy = Status{State: Idle}, nil
+	f.settleHoldLocked(false)
 }
 
 func (f *Front) authorized(r *http.Request) bool {

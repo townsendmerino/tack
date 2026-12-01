@@ -903,3 +903,37 @@ func TestTheFrontAnswersDuringALoad(t *testing.T) {
 		t.Fatalf("loaders after the stop: %d; want none", n)
 	}
 }
+
+// TestAStaleCrashLeavesANewLoadHeld: two requests can each find the child gone. If the first resets the front and a
+// start begins a new load before the second acts, the second must leave that load alone: still loading, the lock still
+// held, so a timed run cannot start into it (#271's failure). The two requests' crash handling is driven in that order.
+func TestAStaleCrashLeavesANewLoadHeld(t *testing.T) {
+	l := timingLock(t)
+	f, ts := newFront(t, time.Hour, l.setup(nil))
+	get(t, ts, "POST", "/tack/start", key)
+	waitState(t, f, Ready)
+	f.mu.Lock()
+	p := f.proxy // what both requests read before finding the child gone
+	f.mu.Unlock()
+	if err := f.sup.Stop(); err != nil { // the child goes away
+		t.Fatal(err)
+	}
+	f.crashed(p) // the first request
+	if st := f.Status(); st.State != Idle || len(l.loaders()) != 0 {
+		t.Fatalf("after the first request's reset: %+v, loaders %d; want idle and released", st, len(l.loaders()))
+	}
+	t.Setenv("TACK_FAKE_GOINFER_LOAD_SLEEP", "3s") // the new load stays under way while the second request acts
+	if st := f.Start(); st.State != Loading || len(l.loaders()) != 1 {
+		t.Fatalf("the new start: %+v, loaders %d; want loading and held", st, len(l.loaders()))
+	}
+	f.crashed(p) // the second request, late
+	if st := f.Status(); st.State != Loading {
+		t.Fatalf("after the late reset: %+v; want the new load left loading", st)
+	}
+	if n := len(l.loaders()); n != 1 {
+		t.Fatalf("loaders after the late reset: %d; want the new load's hold kept", n)
+	}
+	if _, err := l.tryTimed(); err == nil {
+		t.Fatal("a timed run took the lock during the new load")
+	}
+}
