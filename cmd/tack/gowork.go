@@ -1,11 +1,13 @@
 package main
 
 import (
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // goWorkEnv decides the GOWORK that tack's sandboxed commands get in the workspace at root. Go uses the first go.work it
@@ -22,6 +24,12 @@ import (
 // and a note for the owner naming the first path left out and the [sandbox] read entry that would let builds use it. A
 // go.work that cannot be read is treated the same way. root and read are compared as real paths.
 func goWorkEnv(root string, read []string) (env, note string) {
+	return goWorkEnvWithin(root, read, defaultWalk)
+}
+
+// goWorkEnvWithin is goWorkEnv with the walk below root bounded by lim. A walk that hits a bound checks only the
+// go.work at or above root, and says so in the note.
+func goWorkEnvWithin(root string, read []string, lim walkLimits) (env, note string) {
 	root = realPath(root)
 	readable := func(p string) bool {
 		if within(root, p) {
@@ -34,7 +42,12 @@ func goWorkEnv(root string, read []string) (env, note string) {
 		}
 		return false
 	}
-	for _, path := range goWorkFiles(root) {
+	files, cut := goWorkFiles(root, lim)
+	if cut != "" {
+		note = "the workspace is too large to look through for go.work files below its root (" + cut + "), so only " +
+			"the go.work at or above it was checked"
+	}
+	for _, path := range files {
 		if why, grant := goWorkBlocked(path, readable); why != "" {
 			if grant == "" {
 				return "GOWORK=off", "go.work at " + path + " " + why + ", so tack's commands build with GOWORK=off"
@@ -44,7 +57,7 @@ func goWorkEnv(root string, read []string) (env, note string) {
 				"go.work instead, add " + grant + " to [sandbox] read in config.toml."
 		}
 	}
-	return "", ""
+	return "", note
 }
 
 // goWorkBlocked says why the go.work at path cannot be used in the sandbox and which directory granting would allow it,
@@ -70,31 +83,74 @@ func goWorkBlocked(path string, readable func(string) bool) (why, grant string) 
 	return "", ""
 }
 
+// walkLimits bounds goWorkFiles' walk below the workspace root: entries visited, directory depth below root, and time.
+type walkLimits struct {
+	entries, depth int
+	time           time.Duration
+}
+
+// defaultWalk is the walk's bound for a session: generous for a source tree, and well under a second on a large one.
+var defaultWalk = walkLimits{entries: 100_000, depth: 12, time: 500 * time.Millisecond}
+
 // goWorkFiles is every go.work a command in the workspace at root may use: the nearest at or above root, for commands
 // run at the root, and each one below root, since Go looks from a command's own directory upward and a command may run
-// in a subdirectory. GOWORK=off turns them all off at once. The walk skips .git, hidden directories, vendor and
-// node_modules, which hold no go.work a build of the workspace uses.
-func goWorkFiles(root string) []string {
-	var out []string
+// in a subdirectory. GOWORK=off turns them all off at once. The walk skips what holds no go.work a build of the
+// workspace uses: what Go itself ignores (directories named testdata or starting with . or _), vendored and fetched
+// code (vendor, node_modules) and build output (target, build, dist, out, bazel-*). It stops at lim, returning what it
+// found at or above root alone and cut, the bound it hit; cut is "" when it went through.
+func goWorkFiles(root string, lim walkLimits) (files []string, cut string) {
+	var top []string
 	if p, ok := findGoWork(root); ok {
-		out = append(out, p)
+		top = append(top, p)
 	}
-	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+	below, n, start := []string(nil), 0, time.Now()
+	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil // a directory that cannot be listed holds nothing a build here could read either
 		}
+		n++
+		switch {
+		case n > lim.entries:
+			cut = fmt.Sprintf("more than %d entries", lim.entries)
+		case n%256 == 0 && time.Since(start) > lim.time:
+			cut = "more than " + lim.time.String()
+		}
+		if cut != "" {
+			return fs.SkipAll
+		}
 		if d.IsDir() {
-			if n := d.Name(); p != root && (strings.HasPrefix(n, ".") || n == "vendor" || n == "node_modules") {
+			if p == root {
+				return nil
+			}
+			if skipForGoWork(d.Name()) {
 				return filepath.SkipDir
+			}
+			if rel, _ := filepath.Rel(root, p); strings.Count(rel, string(filepath.Separator))+1 > lim.depth {
+				return filepath.SkipDir // below the depth bound: not searched, and not counted as cut
 			}
 			return nil
 		}
 		if d.Name() == "go.work" && filepath.Dir(p) != root {
-			out = append(out, p)
+			below = append(below, p)
 		}
 		return nil
 	})
-	return out
+	if err != nil || cut != "" {
+		return top, cut
+	}
+	return append(top, below...), ""
+}
+
+// skipForGoWork says whether the walk skips a directory by its name (goWorkFiles).
+func skipForGoWork(name string) bool {
+	switch {
+	case strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") || name == "testdata":
+		return true // Go ignores these when it matches packages
+	case name == "vendor" || name == "node_modules" || name == "target" || name == "build" || name == "dist" ||
+		name == "out" || strings.HasPrefix(name, "bazel-"):
+		return true
+	}
+	return false
 }
 
 // realPath is p cleaned, with its symlinks resolved when it exists (macOS's /var is /private/var), as the sandbox,
