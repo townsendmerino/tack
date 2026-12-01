@@ -241,6 +241,9 @@ type session struct {
 	// leftSteers is steering the ended turn did not deliver, taken from its loop as running cleared (endSteers), for
 	// afterTurn to queue as follow-ups. Under mu.
 	leftSteers []string
+	// ending is the turn that has ended and whose afterTurn has not yet decided what starts next, 0 for none. While it is
+	// set, as while running, a queued prompt joins the queue behind the follow-ups already in it. Under mu.
+	ending uint64
 	// turn counts the turns started. A turn's goroutine frees the session at its exit only while turn is still its own
 	// and the session still running: emitTurn frees it as turn.end goes out, and the next turn may start then.
 	turn uint64
@@ -1210,6 +1213,7 @@ func (s *session) emitTurn(ev proto.Event) {
 		_ = s.log.Idle() // between turns another process may write the log (tack rewind)
 		s.running, s.cancel = false, nil
 		s.endSteers() // with running, under s.mu: no steer can reach the next turn
+		s.ending = s.turn
 	}
 	s.fanOut(ev)
 }
@@ -1366,8 +1370,11 @@ func (c *Core) prompt(p proto.SessionPromptParams) (any, *proto.Error) {
 	if s.running {
 		s.mu.Unlock()
 		c.mu.Unlock()
-		if p.Queue { // a turn started since the check above: queue it all the same, never busy
-			return proto.SessionPromptResult{Followup: s.queueFollowup(p.Content, false)}, nil
+		if p.Queue { // a turn started since the check above: queue it, never busy, or start it if that turn is gone already
+			if id := s.queueFollowup(p.Content, true); id != "" {
+				return proto.SessionPromptResult{Followup: id}, nil
+			}
+			return c.prompt(p)
 		}
 		return nil, &proto.Error{Code: proto.CodeBusy, Message: "a turn is already running in " + string(s.id)}
 	}
@@ -1470,10 +1477,11 @@ func (c *Core) prompt(p proto.SessionPromptParams) (any, *proto.Error) {
 			_ = s.log.Idle()
 			s.running, s.cancel = false, nil
 			s.endSteers()
+			s.ending = turn
 		}
 		s.mu.Unlock()
 		s.wmu.Unlock()
-		c.afterTurn(s, stop)
+		c.afterTurn(s, stop, turn)
 	}()
 	return proto.SessionPromptResult{Seq: seq}, nil
 }

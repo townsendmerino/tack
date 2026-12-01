@@ -480,6 +480,15 @@ func (s *Session) Run(ctx context.Context) (string, error) {
 				return end(proto.StopWindowFull) // the server would refuse it as too long
 			}
 		}
+		// Steering joins the tool answer only now, with the request certain to go out, so the model sees every steer
+		// recorded as delivered; a step that ends the turn first leaves it undelivered (DESIGN §6.3).
+		if delivered, err := s.deliverSteers(cause); err != nil {
+			return fail("internal", err)
+		} else if delivered {
+			if b, err := json.Marshal(s.conv.Request()); err == nil {
+				sentBytes = len(b)
+			}
+		}
 		reqEv, err := s.record(proto.EvRequestSent, cause, proto.RequestSent{Request: n, Server: srv.Name(), Model: s.conv.Model,
 			Prompt: s.promptEstimate(sentBytes)})
 		if err != nil {
@@ -783,11 +792,7 @@ func (s *Session) Run(ctx context.Context) (string, error) {
 				lastFailed = ""
 			}
 		}
-		steers, err := s.deliverSteers(cause) // after this response's results, in the same message (DESIGN §6.3)
-		if err != nil {
-			return fail("internal", err)
-		}
-		if err := s.conv.AnswerTools(results, steers...); err != nil {
+		if err := s.conv.AnswerTools(results); err != nil {
 			return fail("internal", err)
 		}
 		if finished {

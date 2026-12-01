@@ -264,3 +264,75 @@ func TestASteerNeverReachesTheNextTurn(t *testing.T) {
 		t.Fatalf("the next turn's task: %q", got)
 	}
 }
+
+// sessionOf is the core's session sid, for a test that drives its state directly.
+func (f *fixture) sessionOf(t *testing.T, sid proto.SessionID) *session {
+	t.Helper()
+	s, perr := f.core.session(sid)
+	if perr != nil {
+		t.Fatal(perr)
+	}
+	return s
+}
+
+// TestAPromptQueuedWhileATurnEndsWaitsItsTurn: between a turn's end (running cleared) and its afterTurn, a queued prompt
+// joins the queue behind the follow-ups already there instead of starting at once; after a normal end afterTurn then
+// starts the first, and after an abnormal one they wait. Either way session.ending is cleared, so a later queued prompt
+// starts at once rather than waiting forever.
+func TestAPromptQueuedWhileATurnEndsWaitsItsTurn(t *testing.T) {
+	f := newFixture(t, goinfertest.Says("one"), goinfertest.Says("two"), goinfertest.Says("three"))
+	sid := f.session(t)
+	f.client.Call(proto.MethodSessionSubscribe, proto.SessionSubscribeParams{Session: sid}, nil)
+	s := f.sessionOf(t, sid)
+
+	// A turn has ended normally and its afterTurn has not run: an earlier follow-up is queued, then a new queued prompt.
+	s.mu.Lock()
+	s.ending = 7
+	s.mu.Unlock()
+	s.queueFollowup(text("earlier"), true)
+	if r := f.promptQueued(t, sid, "later"); r.Followup != "f2" || r.Seq != 0 {
+		t.Fatalf("a queued prompt while the turn ends: %+v; want it queued behind f1", r)
+	}
+	f.core.afterTurn(s, proto.StopEndTurn, 7)
+	if got := userTexts(f.waitTurnEnd(t)); len(got) != 1 || got[0] != "earlier" {
+		t.Fatalf("the first turn after the end: %q; want the earlier follow-up", got)
+	}
+	if got := userTexts(f.waitTurnEnd(t)); len(got) != 1 || got[0] != "later" {
+		t.Fatalf("the next: %q", got)
+	}
+
+	// An abnormal end: the queued prompt waits, and ending is cleared, so the next queued prompt starts at once.
+	s.mu.Lock()
+	s.ending = 9
+	s.mu.Unlock()
+	f.promptQueued(t, sid, "waits")
+	f.core.afterTurn(s, proto.StopCancelled, 9)
+	s.mu.Lock()
+	ending, queued := s.ending, len(s.queue.items)
+	s.mu.Unlock()
+	if ending != 0 || queued != 1 {
+		t.Fatalf("after an abnormal end: ending %d, %d queued; want 0 and the follow-up waiting", ending, queued)
+	}
+	if r := f.promptQueued(t, sid, "now"); r.Seq == 0 || r.Followup != "" {
+		t.Fatalf("a queued prompt with no turn running or ending: %+v; want it started", r)
+	}
+	f.waitTurnEnd(t)
+}
+
+// TestAnEmptySteerIsRefused: a steer with no text, or only spaces, is refused at the protocol.
+func TestAnEmptySteerIsRefused(t *testing.T) {
+	m := holdFirst(goinfertest.Says("first"))
+	f := newFixtureOn(t, m)
+	sid := f.session(t)
+	f.client.Call(proto.MethodSessionSubscribe, proto.SessionSubscribeParams{Session: sid}, nil)
+	f.prompt(t, sid, "first task")
+	<-m.started
+	for _, s := range []string{"", "  \n\t"} {
+		err := f.client.Call(proto.MethodSessionSteer, proto.SessionSteerParams{Session: sid, Content: text(s)}, nil)
+		if codeOf(err) != proto.CodeInvalidParams {
+			t.Errorf("steer %q: %v; want invalid params", s, err)
+		}
+	}
+	close(m.release)
+	f.waitTurnEnd(t)
+}

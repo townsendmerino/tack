@@ -110,3 +110,23 @@ func TestASteeredSessionAlwaysReopens(t *testing.T) {
 		t.Fatalf("the answer rebuilt: %+v", answer)
 	}
 }
+
+// TestASteerInAStepThatEndsTheTurnIsNotDelivered: steering is joined to the answer only as the next request goes out. A
+// step whose answer is the turn's last (here the request budget trips before another request) records no user.steer,
+// and the steering stays with the caller, who queues it as a follow-up.
+func TestASteerInAStepThatEndsTheTurnIsNotDelivered(t *testing.T) {
+	b := testBudget
+	b.MaxRequests = 1
+	h := newHarness(t, b, goinfertest.Calls("", "t1", "grep", `{"pattern":"x"}`))
+	h.sess.Steer("too late")
+	if stop, err := h.sess.Turn(context.Background(), "hi"); err != nil || stop != proto.StopBudget {
+		t.Fatalf("stop %q, %v", stop, err)
+	}
+	if got := h.payloads(proto.EvUserSteer); len(got) != 0 {
+		t.Fatalf("recorded as steered though no request carried it: %v", got)
+	}
+	if left := h.sess.TakeSteers(); len(left) != 1 || left[0] != "too late" {
+		t.Fatalf("left %q", left)
+	}
+	h.checkRebuild(t)
+}
