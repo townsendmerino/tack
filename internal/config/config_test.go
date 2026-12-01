@@ -73,6 +73,7 @@ func TestLoadFailsLoudly(t *testing.T) {
 		"negative budget":            {"[servers.a]\nkind = \"goinfer-remote\"\nurl = \"u\"\n[run]\nmax_errors = -1\n", "negative"},
 		"best_of over the cap":       {"[servers.a]\nkind = \"goinfer-remote\"\nurl = \"u\"\n[run]\nbest_of = 6\n", "best_of is 6"},
 		"best_of negative":           {"[servers.a]\nkind = \"goinfer-remote\"\nurl = \"u\"\n[run]\nbest_of = -1\n", "best_of is -1"},
+		"fit_reply_tokens negative":  {"[servers.a]\nkind = \"goinfer-remote\"\nurl = \"u\"\n[run]\nfit_reply_tokens = -1\n", "fit_reply_tokens is -1"},
 		"a share over 50":            {"[servers.a]\nkind = \"goinfer-remote\"\nurl = \"u\"\n[run]\nsummary_retrieve_share = 60\n", "summary_retrieve_share is 60"},
 		"a negative subagent budget": {"[servers.a]\nkind = \"goinfer-remote\"\nurl = \"u\"\n[run]\nsubagent_requests = -1\n", "a budget is negative"},
 		"retrieve without summarize": {"[servers.a]\nkind = \"goinfer-remote\"\nurl = \"u\"\n[run]\nsummary_retrieve = true\n", "summary_retrieve needs summarize"},

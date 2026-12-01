@@ -958,3 +958,46 @@ func TestACancelDuringTheCountSendsNothing(t *testing.T) {
 	}
 	h.checkRebuild(t)
 }
+
+// TestFitReplyTokensReplacesMaxTokensInTheReserve: unset, the reserve for the next reply is max_tokens plus the margin,
+// as before the setting existed; set, the allowance takes max_tokens' place, and nothing else moves.
+func TestFitReplyTokensReplacesMaxTokensInTheReserve(t *testing.T) {
+	u, reqBytes, rate := proto.Usage{Prompt: 2000, Output: 500}, 8000, 0.85*4
+	for _, c := range []struct {
+		allowance, reserve int
+	}{
+		{0, 1000},    // unset: max_tokens
+		{400, 400},   // set below max_tokens
+		{1000, 1000}, // set to max_tokens: the same room as unset
+	} {
+		s := &Session{cfg: Config{Source: windowSource{}, FitReplyTokens: c.allowance}, conv: &server.Conversation{MaxTokens: 1000}}
+		room, ok := s.fitRoom(u, reqBytes)
+		if want := int(float64(10000-2000-500-c.reserve-fitMarginTokens) * rate); !ok || room != want {
+			t.Errorf("allowance %d: room %d, want %d", c.allowance, room, want)
+		}
+	}
+}
+
+// TestFitReplyTokensUnsetSendsTheSameRequests: a turn with the setting unset sends, byte for byte, the requests the same
+// turn sends with it set to max_tokens: unset is the reserve as it was.
+func TestFitReplyTokensUnsetSendsTheSameRequests(t *testing.T) {
+	run := func(allowance int) []json.RawMessage {
+		h := fitHarness(t, fitUsed+100,
+			goinfertest.Calls("", "t1", "read", bigRead), goinfertest.Calls("", "t2", "read", bigRead), goinfertest.Says("ok"))
+		h.sess.cfg.FitReplyTokens = allowance
+		h.sess = New(h.sess.cfg)
+		if _, err := h.sess.Turn(context.Background(), "read it twice"); err != nil {
+			t.Fatal(err)
+		}
+		return h.script.Requests
+	}
+	unset, same := run(0), run(testBudget.MaxTokens)
+	if len(unset) != len(same) {
+		t.Fatalf("%d requests against %d", len(unset), len(same))
+	}
+	for i := range unset {
+		if string(unset[i]) != string(same[i]) {
+			t.Errorf("request %d differs", i+1)
+		}
+	}
+}

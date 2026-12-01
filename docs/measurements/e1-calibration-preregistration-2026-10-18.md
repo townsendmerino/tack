@@ -3018,3 +3018,66 @@ system prompt and the tool list do not change across it.
   `e1-handoff-tier1-2026-11-30.md`.
 - **Decided (Francis, 2026-11-30 16:54): the handoff stops.** No screen runs. The build is not merged to main and stays on
   the `handoff-build` branch.
+
+## 22. Amendment C16: fit_window's reply allowance at 1,024 — Francis, 2026-11-30 18:52, registered before any run
+
+The question: does a smaller reply allowance in `fit_window`'s reserve raise passes on the 35B at 16k? Today the reserve
+for the next reply is `max_tokens` (2,048) plus 512. The setting `[run] fit_reply_tokens` replaces `max_tokens` there
+(`loop.Config.FitReplyTokens`); `max_tokens` itself stays 2,048. The no-model replay in
+`e1-window-estimate-2026-11-30.md` ("A counterfactual for the reserve") found that a reply allowance of 1,024 moves a
+run's first nearly-full note about 650 tokens later at the median, for about 0.3 points more overruns. Lower allowances
+overrun 10% to 17% of limited responses. Francis approved the screen and its night at 18:52.
+
+### 22.1 The decision rule (one screen)
+
+- **Arms, fixed here as explicit lists:**
+  - **A:** `fit_window`, `stop_repeats`, `result_notes`, `instructions_head`, `refuse_duplicate_edits`, `verify_done`,
+    `edit_tolerances`, and nothing else. That is bundle-v1, §12.25's B, written out. The arm pins `profile = "none"`
+    (`pilot.TackConfig`), so it does not move with the profile.
+  - **B:** A plus `fit_reply_tokens = 1024` (the arm setting `fit_reply_1024`).
+- **Metric: passes,** out of 36 per arm, sd 2.0 as §15.2 drew it. Ties go to A.
+
+| d = B − A | verdict |
+|---|---|
+| +4 or more | adopted, if the safety rule below did not stop the screen: `fit_reply_tokens = 1024` joins the shipped default |
+| +2 to +3 | parked: report, and Francis decides on a second night |
+| −1 to +1 | not shown: stays at the default |
+| −2 or less | parked low: reported, stays at the default |
+
+- **Safety, with its own stop rule.** A reply allowance below `max_tokens` can let a request overrun the window. Counted
+  per arm, from each run's events:
+  - **(a) requests the server refused as too long** (an `error` event whose message has "prompt is too long");
+  - **(b) `window_full` stops;**
+  - **(c) replies that stopped at `max_tokens`.**
+
+  **Stop rule:** after each task's block, if B's (a) exceeds A's by 8 or more, counted over the blocks so far, the screen
+  stops, and B is not adopted, whatever its passes. The margin is 2 sd of the difference of two counts near C10's rate:
+  s162 had 16 such refusals in 72 runs, about 8 an arm, so an sd of about 4. (a), (b) and (c) are reported per arm at
+  the end, whether or not the rule stopped the screen.
+
+### 22.2 The rest of the registration
+
+- **What proposal §3 means for this read.** On the 35B, tasks 10, 11 and 12 pass 3 of 3 in every arm, and tasks 2, 6, 7
+  and 9 pass 0 of 3. Passes have moved on about five tasks, so 36 runs an arm carry roughly 15 runs of information. Five
+  screens in a row ended parked or not shown. A true gain of +2 to +3 would most likely read as parked. The table stands
+  as registered. A parked or not-shown result does not show the allowance does nothing on a set with more room.
+- **Model and server:** Qwen3.6-35B-A3B `q4_k_m` on nobara at `-ctx 16384`, with `-moe-cache-experts` and thinking
+  off, on goinfer v0.24.1, as C12's launcher pinned it. Decode path `cuda-resident (int4)`.
+- **Build:** tack at the commit that adds this section, on the `fit-reply` branch, built clean from a pinned clone on both
+  machines (§18.2's recipe).
+- **Size and order:** the 12 calibration tasks, 6 runs each, A B B A A B per task, each after the cell check, a 30-minute
+  cap, snapshots on. A cell started under heavy load is void and re-run in its place.
+- **First-block check:** every B config has `fit_reply_tokens = 1024`, and no A config has it. Every config has the
+  seven settings and no other lever. Otherwise the screen stops: the setting did not reach the arm.
+- **Mechanism metrics, reported and never used for adoption:** nearly-full notes per run; the prompt at a run's first
+  note; requests per run; tokens.
+- **Predictions (this session, before any run, from the counterfactual):**
+  - B's first nearly-full note comes later than A's, by 300 to 1,000 tokens at the median;
+  - B has 25% to 55% fewer nearly-full notes than A;
+  - safety: B's (a) exceeds A's by 0 to 3, well under the stop rule's 8;
+  - passes: B − A between −1 and +3.
+- **Time:** 72 runs at about 3.1 minutes each (§14.4's mean), plus cell checks and a server start per task: about 4.5
+  to 5 hours. Over two hours, so a night run. It is queued in the Mac's `night.py` after MX7 (a)'s `mx7a-abba`, at a
+  later priority, so it starts only once that job has ended and released the Mac's timing lock. Each pilot call takes
+  nobara's lock.
+- **The read:** `tools/calreport -rule sd=2.0,n=36`, plus the safety counts above from the runs' events.
