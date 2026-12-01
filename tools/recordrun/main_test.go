@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/townsendmerino/tack/internal/config"
 )
 
 // TestJudgeIsTheRealModelExitTest: an attempt is judged by kenrun.CheckModel, the real-model cassette test's own
@@ -29,5 +31,29 @@ func TestJudgeIsTheRealModelExitTest(t *testing.T) {
 	}
 	if why := judge("replay", good, goodTrace, errors.New("exit status 1")); len(why) != 1 || !strings.HasPrefix(why[0], "replay: exit") {
 		t.Errorf("a failing exit passed: %v", why)
+	}
+}
+
+// TestConfigsPinNoProfile: the recording's config and its replay's resolve, through tack's own loader, to profile "none"
+// with no switch on, as cmd/tack's writeConfig does, so a cassette recorded here replays in the test unchanged.
+func TestConfigsPinNoProfile(t *testing.T) {
+	dir := t.TempDir()
+	tok := filepath.Join(dir, "token")
+	if err := os.WriteFile(tok, []byte("k\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	record, replay := configs(dir, "http://127.0.0.1:1", tok)
+	for name, body := range map[string]string{"record": record, "replay": replay} {
+		p := filepath.Join(dir, name+".toml")
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		c, err := config.Load(p)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if c.Run.AppliedProfile() != "none" || len(c.Run.On()) != 0 {
+			t.Errorf("%s: profile %q, on %v; want none and nothing on", name, c.Run.AppliedProfile(), c.Run.On())
+		}
 	}
 }

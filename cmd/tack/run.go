@@ -158,8 +158,12 @@ func runCmd(args []string, stdout, stderr io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	opts := coreOptions(cfg, name, stateDir, st, hc, stderr)
-	opts.WholeInstructions = *instructions == "whole" && !cfg.Run.NoInstructions
-	opts.SectionInstructions = *instructions == "sections" && !cfg.Run.NoInstructions
+	instr, explicit := instructionsMode(fs, *instructions, &cfg.Run)
+	opts.WholeInstructions = instr == "whole" && !cfg.Run.NoInstructions
+	if explicit && instr == "whole" && cfg.Run.FromProfile("instructions_head") {
+		opts.InstructionsHead = false // the flag asks for the whole file; it beats a head the profile turned on, not one the file sets
+	}
+	opts.SectionInstructions = instr == "sections" && !cfg.Run.NoInstructions
 	opts.Knowledge = cfg.Run.Knowledge && !cfg.Run.NoInstructions
 	opts.SectionSearch = cfg.Run.SectionSearch
 	mode := proto.ModePlan
@@ -500,4 +504,19 @@ func localToken() (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(b), nil
+}
+
+// instructionsMode is how tack run loads the workspace's instruction file: the --instructions flag's value when the
+// command line gives it (explicit), else "whole" when [run] instructions_head is on, from the profile or the file, so a
+// plain run loads the file's budgeted head as the measured runs did (they passed --instructions whole with
+// instructions_head on), else "" (none).
+func instructionsMode(fs *flag.FlagSet, flagValue string, run *config.Run) (mode string, explicit bool) {
+	fs.Visit(func(f *flag.Flag) { explicit = explicit || f.Name == "instructions" })
+	if explicit {
+		return flagValue, true
+	}
+	if run.InstructionsHead {
+		return "whole", false
+	}
+	return "", false
 }

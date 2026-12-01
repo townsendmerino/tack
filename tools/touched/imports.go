@@ -180,6 +180,7 @@ var tackLayers = map[string]allow{
 	},
 	"tools/recordrun": {
 		Imports: []string{"internal/kenrun", "internal/models"},
+		Tests:   []string{"internal/config"},
 	},
 	"tools/relbuild": {
 		Imports: []string{"tools/gate"},

@@ -3,10 +3,13 @@ package pilot
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -23,7 +26,7 @@ func TestTackConfigLoads(t *testing.T) {
 	out := t.TempDir()
 	os.WriteFile(filepath.Join(out, "token"), []byte("k\n"), 0o600)
 	p := filepath.Join(out, "config.toml")
-	os.WriteFile(p, []byte(tackConfig(Server{BaseURL: "http://127.0.0.1:1", Model: "qwen"}, out)), 0o600)
+	os.WriteFile(p, []byte(TackConfig(Server{BaseURL: "http://127.0.0.1:1", Model: "qwen"}, out)), 0o600)
 	c, err := config.Load(p)
 	if err != nil {
 		t.Fatal(err)
@@ -188,7 +191,7 @@ func TestE1RunsWithSnapshots(t *testing.T) {
 		arms[name] = []string{name}
 	}
 	for name, settings := range arms {
-		cfg := tackConfig(srv, t.TempDir(), settings...)
+		cfg := TackConfig(srv, t.TempDir(), settings...)
 		if n := strings.Count(cfg, "\nsnapshots = true\n"); n != 1 || strings.Contains(cfg, "snapshots = false") || strings.Count(cfg, "snapshots") != 1 {
 			t.Errorf("arm %q: its config doesn't have snapshots on exactly once:\n%s", name, cfg)
 		}
@@ -214,6 +217,50 @@ func TestSummarizeTackReadsTheTestReport(t *testing.T) {
 		s := SummarizeTack(p)
 		if s.Done != answer || len(s.TestChanges) != 2 || s.TestChanges[1] != "added a skip to b_test.go" {
 			t.Errorf("%q: %q %q", answer, s.Done, s.TestChanges)
+		}
+	}
+}
+
+// TestArmsResolveAsRegistered: an arm's config resolves, through tack's own loader, to exactly the [run] switches the arm
+// names and no others, whatever profile a config with none would get. So a re-run of any registered arm, the do-nothing
+// arm included, builds the request it did when it was measured. It loads the config of each setting alone, of none, of
+// bundle-v1's seven (§12.25's B) and of every setting at once.
+func TestArmsResolveAsRegistered(t *testing.T) {
+	srv := Server{BaseURL: "http://127.0.0.1:1", Model: "qwen"}
+	all := slices.Sorted(maps.Keys(RunSettings))
+	// §12.25's B, written out from the registration (e1-calibration-preregistration-2026-10-18.md §12.25), not read from
+	// config.Profiles: an edit of the profile must not move this arm with it.
+	bundle := []string{"fit_window", "stop_repeats", "result_notes", "instructions_head", "refuse_duplicate_edits", "verify_done",
+		"edit_tolerances"}
+	arms := map[string][]string{"none": nil, "every setting at once": all, "§12.25 B": bundle}
+	for _, name := range all {
+		arms[name] = []string{name}
+	}
+	arms["summary_retrieve"] = []string{"summarize", "summary_retrieve"} // it needs summarize
+	for name, settings := range arms {
+		out := t.TempDir()
+		p := filepath.Join(out, "config.toml")
+		if err := errors.Join(os.WriteFile(filepath.Join(out, "token"), []byte("k\n"), 0o600),
+			os.WriteFile(p, []byte(TackConfig(srv, out, settings...)), 0o600)); err != nil {
+			t.Fatal(err)
+		}
+		c, err := config.Load(p)
+		if err != nil {
+			t.Fatalf("arm %q: %v", name, err)
+		}
+		var want []string
+		bestOf := 0
+		for _, s := range settings {
+			if s == "best_of_3" {
+				bestOf = 3
+				continue
+			}
+			want = append(want, s)
+		}
+		slices.Sort(want)
+		got := c.Run.On()
+		if !slices.Equal(got, want) || c.Run.BestOf != bestOf {
+			t.Errorf("arm %q resolves to %v, best_of %d; registered %v, best_of %d", name, got, c.Run.BestOf, want, bestOf)
 		}
 	}
 }
