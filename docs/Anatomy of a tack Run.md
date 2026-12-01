@@ -153,9 +153,9 @@ In this run the first request came to **4,064 tokens**. Of those, 3,180 were ken
 
 Before writing anything, the model has to read the whole prompt. That pass is called **prefill**. All prompt tokens go through the network's 36 layers together, which is fast per token because the GPU can work on many at once.
 
-As it reads, each layer stores two small vectors per token, a "key" and a "value", so that later tokens can look back at earlier ones without recomputing them. That store is the **KV cache**, and it is what fills the graphics card.
+As it reads, each layer stores two small vectors per token, a "key" and a "value", so that later tokens can look back at earlier ones without recomputing them. That store is the **KV cache**, and it takes up memory on the graphics card.
 
-This is why the window is 16k: the cache for 32k would not fit beside the weights. An 8-bit cache (goinfer's B39) would roughly halve the 144 KiB.
+Memory was not the limit that set the window in this run. goinfer's fit line for it reads: "16384-token cap needs 2.2 GB KV (weights 4.3 GB, budget 38.9 GB, 36.7 GB left for a request's own prefill)", and the model's own maximum is 40,960 tokens. (The cache is 144 KiB per token, so 16,384 tokens is about 2.25 GiB; the line quotes 2.2 in its own unit.) The 16k comes from elsewhere: tack is designed for the 16k window of the one agent setup goinfer had measured working (DESIGN §1 and §2.3), and the calibration sets the Qwen3-8B runs to 16,384 so that their rows compare with one another. A longer window also made the runs slower: in the Qwen3.6-35B record, task 1's median run took 167 s at 16k and 593 s at 32k (`e1-calibration-c8-qwen36-2026-10-30.md`, "16k against 32k"). An 8-bit cache (goinfer's B39) would roughly halve the 144 KiB.
 
 ### Prefix reuse: the cache survives between requests
 
@@ -364,7 +364,7 @@ Writing the reply one token at a time. About 79 tokens a second for Qwen3-8B on 
 
 KV cache
 
-The per-token memory each layer keeps while reading. 144 KiB per token here; it is what limits the window on an 8 GB card.
+The per-token memory each layer keeps while reading. 144 KiB per token here, about 2.25 GiB at 16,384 tokens (goinfer's fit line: "2.2 GB KV"); it grows with the window and shares the card's memory with the weights.
 
 Prefix reuse
 
