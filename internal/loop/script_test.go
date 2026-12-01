@@ -244,18 +244,39 @@ func TestAScriptsResultStaysWithinFitWindowsRoom(t *testing.T) {
 	storedOutputs(t, h, fin)
 }
 
-// TestAScriptsLongNoteIsTrimmedToHalfTheCap: when the note would take more than half the cap, it is trimmed to half, and
-// the result, its cut marker aside, stays within the cap.
-func TestAScriptsLongNoteIsTrimmedToHalfTheCap(t *testing.T) {
-	h := scriptHarness(t, Budget{}, scriptCall("s1", "a = read(path=\"mcp/token_budget.go\")\nfor i in range(100):\n    print(\"line\", i)\n"), goinfertest.Says("done"))
-	h.sess.cfg.MaxResultBytes = 100 // the note (about 120 bytes) is over the whole cap
-	h.sess = New(h.sess.cfg)
-	if _, err := h.sess.Turn(context.Background(), "print"); err != nil {
-		t.Fatal(err)
-	}
-	fin := h.finished("s1")
-	marker := regexp.MustCompile(`\n\[… \d+ bytes omitted[^\]]*…\]\n`).FindString(fin.Result)
-	if n := len(fin.Result) - len(marker); n > 100 || !strings.Contains(fin.Result, "[tack: the script made 1 calls") {
-		t.Errorf("%d bytes besides the marker; result %q", n, fin.Result)
+// TestAScriptsLongNoteKeepsItsHandleWhole: a note over half the cap loses its prose first and keeps the read_output
+// handle whole, so the stored outputs stay reachable; when even that does not fit, the whole note goes. Either way the
+// result, its cut marker aside, stays within the cap.
+func TestAScriptsLongNoteKeepsItsHandleWhole(t *testing.T) {
+	handleRe := regexp.MustCompile(`\[tack: outputs: read_output "([^"]+)"\]$`)
+	for _, c := range []struct {
+		cap        int
+		wantHandle bool
+	}{
+		{220, true},  // the full note (about 125 bytes) is over half; the short one (about 100) fits
+		{100, false}, // neither fits in half
+	} {
+		h := scriptHarness(t, Budget{}, scriptCall("s1", "a = read(path=\"mcp/token_budget.go\")\nfor i in range(100):\n    print(\"line\", i)\n"), goinfertest.Says("done"))
+		h.sess.cfg.MaxResultBytes = c.cap
+		h.sess = New(h.sess.cfg)
+		if _, err := h.sess.Turn(context.Background(), "print"); err != nil {
+			t.Fatal(err)
+		}
+		fin := h.finished("s1")
+		marker := regexp.MustCompile(`\n\[… \d+ bytes omitted[^\]]*…\]\n`).FindString(fin.Result)
+		if n := len(fin.Result) - len(marker); n > c.cap {
+			t.Errorf("cap %d: %d bytes besides the marker", c.cap, n)
+		}
+		m := handleRe.FindStringSubmatch(fin.Result)
+		switch {
+		case c.wantHandle && m == nil:
+			t.Errorf("cap %d: no whole handle in %q", c.cap, fin.Result)
+		case c.wantHandle:
+			if _, err := h.st.Blobs.Get(m[1]); err != nil {
+				t.Errorf("cap %d: the handle does not open the stored outputs: %v", c.cap, err)
+			}
+		case strings.Contains(fin.Result, "[tack: "):
+			t.Errorf("cap %d: a cut note in %q", c.cap, fin.Result)
+		}
 	}
 }
