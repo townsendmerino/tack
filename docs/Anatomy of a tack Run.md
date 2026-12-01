@@ -155,7 +155,7 @@ Before writing anything, the model has to read the whole prompt. That pass is ca
 
 As it reads, each layer stores two small vectors per token, a "key" and a "value", so that later tokens can look back at earlier ones without recomputing them. That store is the **KV cache**, and it is what fills the graphics card.
 
-This is why the window is 16k: the cache for 32k would not fit beside the weights. An 8-bit cache (goinfer's B39) would roughly halve the 144 KiB.
+This is one reason tack runs at a 16k window: the cache grows with the window and shares the card's memory with the weights and the prompt's working space. In this run goinfer's fit line puts 16,384 tokens at 2.2 GB of cache beside 4.3 GB of weights; the model's own maximum is 40,960. An 8-bit cache (goinfer's B39) would roughly halve the 144 KiB.
 
 ### Prefix reuse: the cache survives between requests
 
@@ -364,7 +364,7 @@ Writing the reply one token at a time. About 79 tokens a second for Qwen3-8B on 
 
 KV cache
 
-The per-token memory each layer keeps while reading. 144 KiB per token here; it is what limits the window on an 8 GB card.
+The per-token memory each layer keeps while reading. 144 KiB per token here (2.2 GB at 16,384 tokens); it grows with the window and shares the card's memory with the weights.
 
 Prefix reuse
 
