@@ -97,27 +97,45 @@ factor and `fitMinBytes` stay as they are. The values were fixed here, before th
 `go run ./tools/replayestimate -reserve 2048,1024,512,304 <the same results files>`. The output is
 `~/tack-runs/e1/window-estimate-2026-11-30/replayestimate-reserve.txt`. It covers the same 371 runs.
 
-**Validation: A = 2,048 reproduces the log.** For all 8,331 responses with results, the replay's note count matches
-the logged one (100%). Its 23 overruns (0.84%) are the logged trajectories' own: requests that did pass the window,
-`window_full` stops and prompts refused as too long. They are the baseline the other arms are read against.
+**Validation (corrected 2026-11-30 19:25, from #244's review).** A = 2,048 reproduces the log:
+- For all 8,331 responses with results, the replay's note count matches the logged one.
+- For all 2,899 responses `fit_window` limited, both the cuts and the notes match the log.
+- The bytes the replay shows on those differ from the log by a median of +14 (p90 +14, at most +21). That is the replay's
+  estimate of a cut marker's length.
+- **Its 23 overruns are the replay's own error floor, not overruns that happened:** none of them shows in the logged
+  numbers alone (the next prompt plus its reply over the window). The first reading of this record called them "the
+  logged trajectories' own", which was wrong. The other arms' overruns are read against this floor.
 
 | A (reply allowance) | notes | runs with a note | prompt at a run's first note, p10 / p50 / p90 | overruns, of 2,753 limited responses |
 |---|---|---|---|---|
-| 2,048 (today) | 2,708 | 251 | 13,560 / 13,878 / 14,231 | 23 (0.84%) |
+| 2,048 (today) | 2,708 | 251 | 13,560 / 13,878 / 14,231 | 23 (0.84%, the replay's floor) |
 | 1,024 | 1,576 | 222 | 14,463 / 14,523 / 15,190 | 31 (1.13%) |
 | 512 | 873 | 162 | 14,973 / 15,045 / 15,641 | 288 (10.5%) |
 | 304 | 675 | 133 | 15,192 / 15,259 / 15,834 | 468 (17.0%) |
 
+**The shift, paired run by run** (corrected 19:25). The first reading compared two medians over different sets of runs:
+251 runs have a note at 2,048, and 222 at 1,024. Read per run instead. Over the runs with a note in both arms, the
+first-note prompt at A minus at 2,048:
+
+| A | runs with a note in both | p10 | p50 | p90 | runs whose note goes away |
+|---|---|---|---|---|---|
+| 1,024 | 222 | +299 | **+671** | +1,151 | 29 |
+| 512 | 162 | +836 | +1,185 | +1,734 | 89 |
+| 304 | 133 | +976 | +1,396 | +1,836 | 118 |
+
+The output with these lines is `replayestimate-reserve-v2.txt`, beside the first.
+
 **What it says, within what a static replay can say:**
-- **A = 1,024 moves the first note about 650 tokens later** at the median (13,878 to 14,523). It gives 42% fewer notes,
-  and 29 fewer runs reach one. It adds 8 overruns to the baseline's 23, about 0.3 points.
-- **Below that, overruns climb fast:** 10.5% of limited responses at A = 512, and 17% at 304. That comes from the low
-  tail measured above (p10 of 537 free at the request after a note). At the margin, results take more tokens a byte than
-  the request's scaled average, so room given back at the reserve is overspent there. A reserve near the p99 reply
-  (304) is not safe with today's bytes-to-tokens rate.
-- **The gain is smaller than the reserve's size suggests.** Giving back 1,024 of the 2,048 moves the first note about
-  650 tokens, not 1,024, because the room converts to bytes at 85% of the rate, and the next response's results then
-  fill it.
+- **A = 1,024 moves a run's first note a median of 671 tokens later, run by run** (p10 299, p90 1,151). In 29 more runs
+  there is no note at all. It gives 42% fewer notes, and 8 overruns over the replay's floor of 23, about 0.3 points.
+- **Below that, overruns climb fast:** 10.5% of limited responses at A = 512, and 17% at 304. That fits the low tail
+  measured above (p10 of 537 free at the request after a note). A reserve near the p99 reply (304) is not safe with
+  today's bytes-to-tokens rate.
+- **The shift is smaller than the allowance given back** (a median of 671 tokens for 1,024). Why is not measured here.
 - **What this cannot say:** whether more passes follow. The model is not re-run, so a run's later requests are the logged
   ones, and a run that would have edited sooner is not modelled. That is a screen's question. On this read, the arm
   worth screening is A = 1,024 (or `max_tokens` lowered to 1,024 for the reply), not a reserve at the reply's p99.
+
+**For C16 (§22 of the pre-registration).** Its predictions were written from this record's first reading, the 650-token
+shift between two medians. They stand as committed: C16's verdict is on passes, and its prediction of a first note
+300 to 1,000 tokens later holds the paired median of 671.

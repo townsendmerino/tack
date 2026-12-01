@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"io"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -89,7 +88,12 @@ type reserveArm struct {
 	notes, runsWithNote, overruns int
 	limited                       int // responses fit limited at today's rule, where an overrun is checked
 	firstNote                     []int
-	agree, responses              int // A = 2,048 only: responses whose notes match the log
+	byRun                         []int // each run's first-note prompt, 0 for none, in run order across arms
+	agree, responses              int   // A = 2,048 only: responses whose notes match the log
+	// A = 2,048 only: limited responses whose cuts and notes match the log, the shown bytes' error on them, and the
+	// overruns the logged numbers alone show (the next prompt plus its reply over the window).
+	limitedAll, limitedAgree, loggedOver int
+	shownErr                             dist
 }
 
 // replayReserve re-scores one run's responses for each arm. It needs every request's prompt.
@@ -120,8 +124,21 @@ func replayReserve(arms []*reserveArm, window int, s []sent, c conv) {
 					arm.agree++
 				}
 			}
+			loggedCuts := 0
+			for _, r := range c.results[i] {
+				if cutSizeRe.MatchString(r) {
+					loggedCuts++
+				}
+			}
 			// The overrun check: a response the log shows limited, given A's room, at its own measured tokens a byte.
-			limitedNow := loggedNotes > 0 || slices.ContainsFunc(c.results[i], func(r string) bool { return cutSizeRe.MatchString(r) })
+			limitedNow := loggedNotes > 0 || loggedCuts > 0
+			if limitedNow && arm.a == 2048 {
+				arm.limitedAll++
+				if o.notes == loggedNotes && o.cuts == loggedCuts {
+					arm.limitedAgree++
+				}
+				arm.shownErr = append(arm.shownErr, float64(o.shown-loggedShown))
+			}
 			if !limitedNow || i+1 >= len(s) || c.prompt[i+1] == 0 || loggedShown == 0 {
 				continue
 			}
@@ -131,12 +148,16 @@ func replayReserve(arms []*reserveArm, window int, s []sent, c conv) {
 			next := c.prompt[i+1] + int(float64(o.shown-loggedShown)*perByte)
 			if next+c.output[i+1] > window {
 				arm.overruns++
+				if c.prompt[i+1]+c.output[i+1] > window {
+					arm.loggedOver++
+				}
 			}
 		}
 		if first > 0 {
 			arm.runsWithNote++
 			arm.firstNote = append(arm.firstNote, first)
 		}
+		arm.byRun = append(arm.byRun, first)
 	}
 }
 
@@ -152,7 +173,24 @@ func reportReserve(w io.Writer, arms []*reserveArm) {
 		fmt.Fprintln(w, "    "+d.line("prompt at a run's first note"))
 		if a.a == 2048 {
 			fmt.Fprintf(w, "    validation: %d of %d responses' note counts match the log (%.1f%%)\n", a.agree, a.responses, 100*share(a.agree, a.responses))
+			fmt.Fprintf(w, "    validation on the %d limited responses: cuts and notes both match in %d (%.1f%%)\n", a.limitedAll, a.limitedAgree, 100*share(a.limitedAgree, a.limitedAll))
+			fmt.Fprintln(w, "    "+a.shownErr.line("bytes shown, replay minus log, on limited responses"))
+			fmt.Fprintf(w, "    of its %d overruns, %d show in the logged numbers alone (next prompt plus reply over the window)\n", a.overruns, a.loggedOver)
+			continue
 		}
+		base := arms[0]
+		var diff dist
+		gone := 0
+		for r := range a.byRun {
+			switch {
+			case base.byRun[r] > 0 && a.byRun[r] > 0:
+				diff = append(diff, float64(a.byRun[r]-base.byRun[r]))
+			case base.byRun[r] > 0:
+				gone++
+			}
+		}
+		fmt.Fprintln(w, "    "+diff.line(fmt.Sprintf("paired, per run with a note in both: first-note prompt at A=%d minus at A=%d", a.a, base.a)))
+		fmt.Fprintf(w, "    runs with a note at A=%d and none at A=%d: %d\n", base.a, a.a, gone)
 	}
 }
 
