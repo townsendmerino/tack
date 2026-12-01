@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"go.starlark.net/starlark"
 
@@ -260,7 +261,7 @@ func TestAScriptThatAllocatesTooMuchIsStopped(t *testing.T) {
 	st := tool.(scriptTool)
 	st.allocMax = 32 << 20
 	r := runScriptCtx(t, passThrough(s, ws), st, ws, "x = []\nfor i in range(1000):\n    x.append(\"y\" * (8 << 20))\nprint(len(x))\n")
-	if !r.IsError || !strings.Contains(r.Text, "allocated more than 32 MiB") {
+	if !r.IsError || !strings.Contains(r.Text, "memory backstop stopped the script") || !strings.Contains(r.Text, "more than 32 MiB") {
 		t.Errorf("result %.300q", r.Text)
 	}
 }
@@ -272,5 +273,31 @@ func TestAScriptWithoutTheLoopIsRefused(t *testing.T) {
 	if r := runScriptCtx(t, context.Background(), tool, ws, "print(read(path=\"a.go\"))\n"); !r.IsError || r.Calls != 0 ||
 		!strings.Contains(r.Text, "only in a session's turn") {
 		t.Errorf("result %q", r.Text)
+	}
+}
+
+// TestACancelledTurnIsLabelledACancel: a script stopped because the turn was cancelled says so, not that it ran past its
+// time.
+func TestACancelledTurnIsLabelledACancel(t *testing.T) {
+	_, ws, _ := scriptSet(t)
+	st := newScriptTool([]Tool{slowTool{}})
+	parent, cancel := context.WithCancel(context.Background())
+	ctx := WithInnerCall(parent, func(ctx context.Context, _ string, in json.RawMessage) (Result, error) {
+		cancel()
+		return slowTool{}.Run(ctx, ws, in)
+	})
+	r := runScriptCtx(t, ctx, st, ws, "grep(pattern=\"x\")\n")
+	if !r.IsError || !strings.Contains(r.Text, "the turn was cancelled") || strings.Contains(r.Text, "ran past") {
+		t.Errorf("result %q", r.Text)
+	}
+}
+
+// TestCappedNeverCutsACharacter: a cut that would fall inside a multi-byte character falls before it.
+func TestCappedNeverCutsACharacter(t *testing.T) {
+	c := &capped{max: 5}
+	c.write("abcdé") // é is two bytes: the cap falls inside it
+	got := c.b.String()
+	if !utf8.ValidString(got) || !strings.HasPrefix(got, "abcd\n[… past 5 bytes") {
+		t.Errorf("capped %q", got)
 	}
 }

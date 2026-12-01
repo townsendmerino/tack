@@ -986,13 +986,30 @@ func (s *Session) runTool(ctx context.Context, b proto.ModelBlock, callSeq int64
 	// A script's inner outputs (run_script) go to the blob store, durable before the call is recorded. The note naming them
 	// is added after any cut, its length reserved from the cut, so a cut never drops the handle and the result stays
 	// within the cap and fit_window's room.
-	note := ""
+	note, short := "", "" // short is the note without its prose: what is kept when the note itself is too long
 	if r.Outputs != "" && s.cfg.Blobs != nil {
-		h, err := s.cfg.Blobs.Put([]byte(escapeControl(r.Outputs)))
-		if err != nil {
-			return proto.ToolFinished{}, nil, tools.Result{}, err
+		if h, err := s.cfg.Blobs.Put([]byte(escapeControl(r.Outputs))); err == nil {
+			note = fmt.Sprintf("\n\n[tack: the script made %d calls; read_output with handle %q pages their whole outputs]", r.Calls, h)
+			short = fmt.Sprintf("\n\n[tack: outputs: read_output %q]", h)
+		} else {
+			// A store that fails loses the outputs, not the session: the call's own result stands. The model is told only
+			// that they were not stored; the store's error, which names its path, goes to the log.
+			note = fmt.Sprintf("\n\n[tack: the script made %d calls; their outputs could not be stored]", r.Calls)
+			short = "\n\n[tack: outputs not stored]"
+			if _, rerr := s.record(proto.EvError, callSeq, proto.ErrorEvent{Class: "internal",
+				Message: "run_script's outputs were not stored: " + err.Error()}); rerr != nil {
+				return proto.ToolFinished{}, nil, tools.Result{}, rerr
+			}
 		}
-		note = fmt.Sprintf("\n\n[tack: the script made %d calls; read_output with handle %q pages their whole outputs]", r.Calls, h)
+	}
+	// The note never takes more than half the cap, so what the script printed keeps at least the other half. It is never
+	// cut inside: its prose goes first, keeping the handle whole, and then the whole note. (MaxResultBytes is never 0
+	// here: New makes 0 its default.)
+	if half := s.cfg.MaxResultBytes / 2; len(note) > half {
+		note = short
+		if len(note) > half {
+			note = ""
+		}
 	}
 	if pick != nil { // chooses, on redacted and escaped text, what is shown (Config.CompactAtCliff's widening)
 		pick(&r)
