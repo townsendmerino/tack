@@ -10,10 +10,11 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
-	"github.com/townsendmerino/tack/internal/config"
 	"github.com/townsendmerino/tack/internal/proto"
 )
 
@@ -350,9 +351,46 @@ func TestAReplyCutAtTheWindowIsNotCutWhereThereIsRoom(t *testing.T) {
 	}
 }
 
-// TestArmsAreTheProfiles: the arms are read from config.Profiles, so they cannot drift from what the profiles name, and a
-// profile setting the replay neither applies nor lists as not applicable is an error.
+// profilesInConfig reads the Profiles table out of internal/config/config.go as text, since a replay tool may not import the
+// package: the quoted setting names of each profile.
+func profilesInConfig(t *testing.T) map[string][]string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("..", "..", "internal", "config", "config.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(b)
+	i := strings.Index(src, "var Profiles = map[string][]string{")
+	if i < 0 {
+		t.Fatal("internal/config/config.go has no Profiles table")
+	}
+	body := src[i:]
+	body = body[:strings.Index(body, "\n}\n")]
+	out := map[string][]string{}
+	name := ""
+	for _, line := range strings.Split(body, "\n")[1:] {
+		if m := regexp.MustCompile(`^\t"([a-z0-9-]+)": `).FindStringSubmatch(line); m != nil {
+			name = m[1]
+			out[name] = nil
+		}
+		for _, q := range regexp.MustCompile(`"([a-z_]+)"`).FindAllStringSubmatch(strings.TrimPrefix(line, "\t\""+name+"\": "), -1) {
+			if name != "" && q[1] != name {
+				out[name] = append(out[name], q[1])
+			}
+		}
+	}
+	return out
+}
+
+// TestArmsAreTheProfiles: the copy of the two profiles in the tool is the profiles internal/config names, so the arms cannot
+// drift from them; a profile setting the replay neither applies nor lists as not applicable is an error.
 func TestArmsAreTheProfiles(t *testing.T) {
+	cfg := profilesInConfig(t)
+	for _, name := range []string{"bundle-v1", "interactive-v1"} {
+		if !slices.Equal(cfg[name], profileSettings[name]) {
+			t.Errorf("profile %s: internal/config names %v, the tool's copy has %v", name, cfg[name], profileSettings[name])
+		}
+	}
 	a, err := armOf("A", "bundle-v1")
 	if err != nil || !(a.fit && a.stop && a.notes) || a.lean || a.mask || a.summarize {
 		t.Fatalf("bundle-v1: %+v, %v", a, err)
@@ -366,11 +404,6 @@ func TestArmsAreTheProfiles(t *testing.T) {
 	}
 	if _, err := armFromSettings("X", "p", []string{"fit_window", "a_new_setting"}); err == nil {
 		t.Fatal("a profile setting the replay does not know was accepted")
-	}
-	for name, on := range config.Profiles {
-		if _, err := armFromSettings("X", name, on); err != nil {
-			t.Errorf("profile %s: %v", name, err)
-		}
 	}
 }
 

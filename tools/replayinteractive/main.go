@@ -37,7 +37,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/townsendmerino/tack/internal/config"
 	"github.com/townsendmerino/tack/internal/loop"
 	"github.com/townsendmerino/tack/internal/models"
 	"github.com/townsendmerino/tack/internal/proto"
@@ -304,9 +303,19 @@ var notApplicable = map[string]string{
 	"edit_tolerances":        "the sessions were read-only: no edit is made",
 }
 
-// armOf is the arm a named profile gives: the window-relevant settings of config.Profiles[profile].
+// profileSettings are the two profiles' settings as internal/config's Profiles names them. A replay tool imports no
+// config (tools/touched's TestReplaysResolveNoConfig), so this is a copy, and TestArmsAreTheProfiles reads
+// internal/config/config.go and fails if the copy and the profiles differ.
+var profileSettings = map[string][]string{
+	"bundle-v1": {"fit_window", "stop_repeats", "result_notes", "instructions_head", "refuse_duplicate_edits", "verify_done",
+		"edit_tolerances"},
+	"interactive-v1": {"fit_window", "stop_repeats", "result_notes", "instructions_head", "refuse_duplicate_edits", "verify_done",
+		"edit_tolerances", "lean_results", "mask_observations", "summarize"},
+}
+
+// armOf is the arm a named profile gives: its window-relevant settings.
 func armOf(label, profile string) (arm, error) {
-	on, ok := config.Profiles[profile]
+	on, ok := profileSettings[profile]
 	if !ok {
 		return arm{}, fmt.Errorf("%q is not a profile", profile)
 	}
