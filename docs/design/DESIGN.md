@@ -2254,17 +2254,33 @@ calibration pre-registration (C9) before it runs.
   which searches with that message. `tack fix` turns that injection on whatever `[run]` says, so a fix run is not the
   same arm as a `tack run` with the same config.
 - **`done`'s check** (`loop.Config.FixTest`). After a change, `done` is refused until a call has run the named test since
-  (`loop.RunsTest`: the same program with the test's arguments in order, with no flag added that changes what runs, such
-  as a second `-run`, `-skip`, `-list`, `-exec`, `-count=0`, pytest's `-k`, `--deselect` or `--collect-only`). `done`
-  then says whether that run passed. The check does not follow a `cd`, so it is a report.
+  (`loop.RunsTest`). A call counts when it runs the same program with the test's arguments in order and adds no flag
+  that changes what runs:
+  - for go test, a second `-run`, `-skip`, `-list`, `-exec`, `-c`, `-tags`, `-args` or `-count=0`;
+  - for pytest, `-k`, `-m`, `-o`/`--override-ini`, `-p`, `--deselect`, `--collect-only`, `--lf`, `--sw`/`--stepwise`,
+    `--ignore`, `--noconftest` or `--confcutdir`, in attached short (`-kEXPR`) and abbreviated long (`--desel`)
+    spellings too.
+
+  `done` then says whether that run passed. The check does not follow a `cd`, so it is a report.
 - **The verdict.** After the session tack runs the test again. A pass needs exit 0, some test run (go test's
-  `[no tests to run]` counts only when no package ran one) and not only skips. tack also reads the workspace's test
-  files against what they were before the session (`loop.SnapshotTests`). A named test that was removed, renamed (even
-  to a name the pattern still matches), skipped or changed in its body makes the run no pass. Other edits to test
-  files are listed beside the verdict. The exit code is 0 for a pass; otherwise it is the session's own code when that
-  was not 0, else 10.
-- **With `best_of`**, an attempt counts only by its changes to files that are not tests. The first attempt whose
-  non-test change makes the named test pass, unchanged, is kept.
+  `[no tests to run]` counts only when no package ran one) and not only skips. Go test reports skips only with `-v`, so
+  without it a skip-only run reads as a pass; the snapshot below still refuses a skip the change added. A test that only
+  skips before the session stops `tack fix` as one that runs nothing does.
+  - tack also compares the workspace's test files with what they were before the session (`loop.SnapshotTests`), along
+    with pytest's `conftest.py` and settings files (`pytest.ini`, `pyproject.toml`, `setup.cfg`, `tox.ini`).
+  - Any of these makes the run no pass:
+    - a named test removed, renamed (even to a name the pattern still matches), skipped or changed in its body;
+    - any test file added, deleted or edited in a directory that held a named test, or held a test file too large to
+      read, which may hold one (a new `TestMain` can pass the package without running it);
+    - any change to `conftest.py` or a pytest settings file;
+    - any change to a test file too large to read (over 1 MiB, or past 64 MiB read in all), which is compared by its
+      digest.
+  - The named tests come from go test's `-run` and from pytest node ids that name a test function, by pytest's default
+    naming. A file path, a class node id, `-k`, or any other runner names every test.
+  - Other edits to test files are listed beside the verdict.
+  - The exit code is 0 for a pass; otherwise it is the session's own code when that was not 0, else 10.
+- **With `best_of`**, an attempt counts only by its changes to files that are neither tests nor pytest's `conftest.py`
+  and settings files. The first attempt whose such change makes the named test pass, unchanged, is kept.
 
 It is not an eval arm. It does not yet hand off to `[run] handoff`.
 
@@ -2281,9 +2297,10 @@ block.
 - If the model had instead weakened `TestA`'s assertion or added `t.Skip()`, the verdict would be `the change touched
   the named test (changed TestA in pkg/a_test.go)`, and the exit code 10.
 
-For pytest the named test is a node id: `tack fix "pytest tests/test_m.py::test_x"` names `test_x` alone. Editing
-`test_y` in the same file is reported beside the verdict, while a `@pytest.mark.skip` on `test_x` makes the run no
-pass. A summary of only skips (`1 skipped`) is no pass either.
+For pytest the named test is a node id: `tack fix "pytest tests/test_m.py::test_x"` names `test_x`. A
+`@pytest.mark.skip` on `test_x` makes the run no pass, and so does an edit to `test_y` in the same file or to a test
+file beside it in `tests/`, or a change to a `conftest.py` or `pytest.ini`. An edit to a test file in another directory is reported beside the
+verdict. A summary of only skips (`1 skipped`) is no pass either.
 
 Costs: S is about a day of product code with tier-0 tests; M is several days. A candidate's screen states its own
 wall time.
