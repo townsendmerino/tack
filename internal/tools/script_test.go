@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/townsendmerino/tack/internal/server"
 	"github.com/townsendmerino/tack/internal/shell"
 )
 
@@ -20,17 +21,31 @@ func (n noShell) Run(context.Context, string, time.Duration) (shell.Result, erro
 }
 
 // scriptSet is a set with code mode and every kind of tool around it: the edit tools, a shell and done.
-func scriptSet(t *testing.T, limit func(context.Context) (int, bool)) (*Set, *Workspace, *int) {
+func scriptSet(t *testing.T) (*Set, *Workspace, *int) {
 	t.Helper()
 	root := t.TempDir()
-	os.WriteFile(filepath.Join(root, "a.go"), []byte("package a\n\nfunc A() {}\n"), 0o644)
-	os.WriteFile(filepath.Join(root, "b.go"), []byte("package a\n\nfunc B() {}\n"), 0o644)
+	for name, body := range map[string]string{"a.go": "package a\n\nfunc A() {}\n", "b.go": "package a\n\nfunc B() {}\n",
+		".env": "TOKEN=hunter2-secret\n"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
 	ws, err := NewWorkspace(root)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ran := new(int)
-	return New(Options{Write: true, Shell: noShell{ran}, Done: true, CodeMode: true, ScriptCalls: limit}), ws, ran
+	return New(Options{Write: true, Shell: noShell{ran}, Done: true, CodeMode: true}), ws, ran
+}
+
+func runScriptCtx(t *testing.T, ctx context.Context, tool Tool, ws *Workspace, script string) Result {
+	t.Helper()
+	in, _ := json.Marshal(map[string]string{"script": script})
+	r, err := tool.Run(ctx, ws, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
 }
 
 func runScript(t *testing.T, s *Set, ws *Workspace, script string) Result {
@@ -39,42 +54,38 @@ func runScript(t *testing.T, s *Set, ws *Workspace, script string) Result {
 	if !ok {
 		t.Fatal("no run_script in a set with CodeMode")
 	}
-	in, _ := json.Marshal(map[string]string{"script": script})
-	r, err := tool.Run(context.Background(), ws, in)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return r
+	return runScriptCtx(t, context.Background(), tool, ws, script)
 }
 
-// TestAScriptReturnsOnlyWhatItPrints: three read-only calls; their whole results reach the script, only its print
-// returns, each call is counted, and the calls and whole outputs come back for the store.
+// TestAScriptReturnsOnlyWhatItPrints: three read-only calls; their results reach the script, only its print returns,
+// each call is counted, and the calls and outputs come back for the store.
 func TestAScriptReturnsOnlyWhatItPrints(t *testing.T) {
-	s, ws, _ := scriptSet(t, nil)
+	s, ws, _ := scriptSet(t)
 	r := runScript(t, s, ws, `
 hits = grep(pattern="func ")
 a = read(path="a.go")
-b = read(path="b.go")
+b = read(path="b.go", offset=1.0, limit=3.0)
 print("A" if "func A" in a else "-", "B" if "func B" in b else "-", len(hits.splitlines()))
 `)
 	if r.IsError || r.Text != "A B 2\n" || r.Calls != 3 {
 		t.Fatalf("result %q, error %v, calls %d", r.Text, r.IsError, r.Calls)
 	}
-	for _, want := range []string{"### grep ", "### read {\"path\":\"a.go\"}", "func A() {}", "### read {\"path\":\"b.go\"}"} {
+	for _, want := range []string{"### grep ", "### read {\"path\":\"a.go\"}", "func A() {}", `"offset":1`} {
 		if !strings.Contains(r.Outputs, want) {
 			t.Errorf("Outputs lack %q:\n%s", want, r.Outputs)
 		}
 	}
 }
 
-// TestAScriptNamingAWriteToolIsRefusedBeforeItRuns: bash, edit, write and done are not functions in a script, so a
-// script naming one fails to resolve, and nothing in it runs, not even the calls before it.
+// TestAScriptNamingAWriteToolIsRefusedBeforeItRuns: bash, edit, write, done and run_script are not functions in a
+// script, so a script naming one fails to resolve, and nothing in it runs, not even the print and the read before it.
 func TestAScriptNamingAWriteToolIsRefusedBeforeItRuns(t *testing.T) {
-	s, ws, ran := scriptSet(t, nil)
+	s, ws, ran := scriptSet(t)
 	for _, name := range []string{"bash(command=\"ls\")", "edit(path=\"a.go\", old_string=\"A\", new_string=\"C\")",
 		"write(path=\"c.go\", content=\"x\")", "done(reason=\"x\")", "run_script(script=\"print(1)\")"} {
 		r := runScript(t, s, ws, "print(\"before\")\nread(path=\"a.go\")\n"+name+"\n")
-		if !r.IsError || r.Calls != 0 || strings.Contains(r.Text, "before\n(") || !strings.Contains(r.Text, "undefined") {
+		if !r.IsError || r.Calls != 0 || !strings.Contains(r.Text, "undefined") ||
+			!strings.HasSuffix(r.Text, "printed before it failed:\n(the script printed nothing)\n") {
 			t.Errorf("%s: result %q, calls %d", name, r.Text, r.Calls)
 		}
 	}
@@ -86,19 +97,40 @@ func TestAScriptNamingAWriteToolIsRefusedBeforeItRuns(t *testing.T) {
 	}
 }
 
-// TestAScriptsInnerCallsStopAtTheBudget: with two calls left in the turn, the third call fails the script, and two are
-// counted.
-func TestAScriptsInnerCallsStopAtTheBudget(t *testing.T) {
-	s, ws, _ := scriptSet(t, func(context.Context) (int, bool) { return 2, true })
-	r := runScript(t, s, ws, "for p in [\"a.go\", \"b.go\", \"a.go\"]:\n    print(len(read(path=p)))\n")
-	if !r.IsError || r.Calls != 2 || !strings.Contains(r.Text, "budget is spent") || !strings.Contains(r.Text, "printed before it failed:\n44\n44") {
-		t.Errorf("result %q, calls %d", r.Text, r.Calls)
+// TestAScriptCannotReadADeniedPath: the read deny-list holds inside a script: read of .env returns its refusal and the
+// file's content reaches neither the script nor the outputs.
+func TestAScriptCannotReadADeniedPath(t *testing.T) {
+	s, ws, _ := scriptSet(t)
+	r := runScript(t, s, ws, "print(read(path=\".env\"))\nprint(grep(pattern=\"hunter2\"))\n")
+	if strings.Contains(r.Text, "hunter2-secret") || strings.Contains(r.Outputs, "hunter2-secret") || !strings.Contains(r.Text, "secrets deny-list") {
+		t.Errorf("result %q\noutputs %q", r.Text, r.Outputs)
+	}
+}
+
+// TestAScriptStopsWhereTheLoopRefuses: with the loop's InnerCall refusing past two calls, the third fails the script; two
+// are counted, and the refused one is in the outputs as not run.
+func TestAScriptStopsWhereTheLoopRefuses(t *testing.T) {
+	s, ws, _ := scriptSet(t)
+	tool, _ := s.Get(ScriptTool)
+	read, _ := s.Get("read")
+	n := 0
+	ctx := WithInnerCall(context.Background(), func(ctx context.Context, name string, in json.RawMessage) (Result, error) {
+		if n == 2 {
+			return Result{}, ErrBudgetSpent
+		}
+		n++
+		return read.Run(ctx, ws, in)
+	})
+	r := runScriptCtx(t, ctx, tool, ws, "for p in [\"a.go\", \"b.go\", \"a.go\"]:\n    print(len(read(path=p)))\n")
+	if !r.IsError || r.Calls != 2 || !strings.Contains(r.Text, "budget is spent") || !strings.Contains(r.Text, "printed before it failed:\n44\n44") ||
+		!strings.Contains(r.Outputs, "not run: the tool-call budget is spent") {
+		t.Errorf("result %q, calls %d, outputs %q", r.Text, r.Calls, r.Outputs)
 	}
 }
 
 // TestAScriptErrorSaysWhere: a syntax error and a runtime error both come back as an error result naming the line.
 func TestAScriptErrorSaysWhere(t *testing.T) {
-	s, ws, _ := scriptSet(t, nil)
+	s, ws, _ := scriptSet(t)
 	if r := runScript(t, s, ws, "x = 1\nprint(x\n"); !r.IsError || !strings.Contains(r.Text, "script.star:3") {
 		t.Errorf("syntax error: %q", r.Text)
 	}
@@ -110,15 +142,48 @@ func TestAScriptErrorSaysWhere(t *testing.T) {
 	}
 }
 
-// TestAScriptThatNeverEndsIsStopped: a loop with no calls ends at the step limit, as an error.
+// TestAScriptThatNeverEndsIsStopped: a loop with no calls ends at the step limit, as an error that says so.
 func TestAScriptThatNeverEndsIsStopped(t *testing.T) {
-	s, ws, _ := scriptSet(t, nil)
+	s, ws, _ := scriptSet(t)
 	start := time.Now()
-	if r := runScript(t, s, ws, "while True:\n    pass\n"); !r.IsError {
+	if r := runScript(t, s, ws, "while True:\n    pass\n"); !r.IsError || !strings.Contains(r.Text, "too many steps") {
 		t.Errorf("result %q", r.Text)
 	}
 	if d := time.Since(start); d > 30*time.Second {
 		t.Errorf("took %s", d)
+	}
+}
+
+// slowTool waits for its context to end.
+type slowTool struct{}
+
+func (slowTool) ReadOnly() bool    { return true }
+func (slowTool) Spec() server.Tool { return server.Tool{Name: "grep"} }
+func (slowTool) Run(ctx context.Context, _ *Workspace, _ json.RawMessage) (Result, error) {
+	<-ctx.Done()
+	return Result{}, ctx.Err()
+}
+
+// TestAScriptPastItsWallIsStopped: a call still running at the script's wall time ends it, with an error saying so,
+// and the failed call is in the outputs.
+func TestAScriptPastItsWallIsStopped(t *testing.T) {
+	_, ws, _ := scriptSet(t)
+	st := newScriptTool([]Tool{slowTool{}})
+	st.wall = 50 * time.Millisecond
+	r := runScriptCtx(t, context.Background(), st, ws, "grep(pattern=\"x\")\n")
+	if !r.IsError || !strings.Contains(r.Text, "ran past its 50ms") || !strings.Contains(r.Outputs, "### grep {\"pattern\":\"x\"}\nfailed:") || r.Calls != 1 {
+		t.Errorf("result %q, outputs %q, calls %d", r.Text, r.Outputs, r.Calls)
+	}
+}
+
+// TestCappedKeepsItsMax: past its cap a capped builder keeps no more and says so once.
+func TestCappedKeepsItsMax(t *testing.T) {
+	c := &capped{max: 10}
+	c.write("12345678")
+	c.write("abcdef")
+	c.write("more")
+	if got := c.b.String(); !strings.HasPrefix(got, "12345678ab\n[… past 10 bytes") || strings.Count(got, "past 10 bytes") != 1 {
+		t.Errorf("capped %q", got)
 	}
 }
 

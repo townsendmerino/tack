@@ -973,7 +973,7 @@ func (c *Core) build(id proto.SessionID, log *store.Log, ws *tools.Workspace, cr
 	}
 	symbols, _ := searcher.(tools.Symbols)
 	ro := tools.Options{Searcher: searcher, Symbols: symbols, LeanResults: c.opt.LeanResults, RecentlyChanged: c.opt.RecentlyChanged,
-		FindRelated: c.opt.FindRelated, CodeMode: c.opt.CodeMode, ScriptCalls: scriptCalls}
+		FindRelated: c.opt.FindRelated, CodeMode: c.opt.CodeMode}
 	to := ro // the session's tools; auto mode widens them
 	cfg := loop.Config{Source: src, Tools: tools.New(ro), ReadLines: ro.WholeReadLines(), WS: ws, Log: log,
 		Blobs: c.opt.Store.Blobs, Budget: c.opt.Budget, Sampling: c.opt.Sampling, Emit: bind.emitTurn, Record: bind.recordTurn, FitWindow: c.opt.FitWindow, StopRepeats: c.opt.StopRepeats, MaskObservations: c.opt.MaskObservations, Summarize: c.opt.Summarize, SummaryRetrieve: c.opt.SummaryRetrieve, Searcher: retrieve, CompactAtCliff: c.opt.CompactAtCliff, WidenRepeats: c.opt.WidenRepeats, ResultNotes: c.opt.ResultNotes,
@@ -998,8 +998,7 @@ func (c *Core) build(id proto.SessionID, log *store.Log, ws *tools.Workspace, cr
 		to = tools.Options{Searcher: searcher, Symbols: symbols, Write: true, Shell: kit.Shell, Done: c.opt.EditTask,
 			EditMessages: c.opt.EditMessages, RefuseDuplicateEdits: c.opt.RefuseDuplicateEdits, LineEdits: c.opt.EditLines,
 			CurrentSymbol: c.currentSymbol(ws.Root(), symbols), EditTolerances: c.opt.EditTolerances, LeanResults: c.opt.LeanResults,
-			RecentlyChanged: c.opt.RecentlyChanged, FindRelated: c.opt.FindRelated, CodeMode: c.opt.CodeMode,
-			ScriptCalls: scriptCalls}
+			RecentlyChanged: c.opt.RecentlyChanged, FindRelated: c.opt.FindRelated, CodeMode: c.opt.CodeMode}
 		cfg.Tools = tools.New(to)
 		if kit.Engine != nil {
 			kit.Engine.EnvExtra = repoEnv // the extra variables the owner trusted the repository to add to its commands
@@ -1633,11 +1632,4 @@ func (c *Core) currentSymbol(root string, symbols tools.Symbols) tools.Symbols {
 		c.spans[root] = l
 	}
 	return l
-}
-
-// scriptCalls is how many tool calls a run_script call may make inside its script: what the turn has left after it
-// (loop.RemainingFrom).
-func scriptCalls(ctx context.Context) (int, bool) {
-	r, ok := loop.RemainingFrom(ctx)
-	return r.ToolCalls, ok
 }

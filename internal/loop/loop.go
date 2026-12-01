@@ -651,7 +651,13 @@ func (s *Session) Run(ctx context.Context) (string, error) {
 				}
 				rem := Remaining{Tokens: min(bud.TurnTokens-tokens, bud.SessionTokens-s.tokens),
 					ToolCalls: min(bud.MaxToolCalls-calls, bud.SessionToolCalls-s.calls)} // after this call: what a task's child may take
-				if fin, full, ran, err = s.runTool(withRemaining(tools.WithWiden(shell.WithApproval(ctx, by), level), rem), b, callEv.Seq, room, pick); err != nil {
+				tctx := withRemaining(tools.WithWiden(shell.WithApproval(ctx, by), level), rem)
+				var inner *innerCalls
+				if b.Name == tools.ScriptTool {
+					inner = &innerCalls{s: s, turn: &calls, bud: bud}
+					tctx = tools.WithInnerCall(tctx, inner.call)
+				}
+				if fin, full, ran, err = s.runTool(tctx, b, callEv.Seq, room, pick); err != nil {
 					return proto.StopError, err
 				}
 				if imaged != nil {
@@ -659,8 +665,12 @@ func (s *Session) Run(ctx context.Context) (string, error) {
 				}
 				tokens += fin.Tokens // a task's child: it counts toward this turn's and this session's budgets
 				s.tokens += fin.Tokens
-				calls += fin.Calls
-				s.calls += fin.Calls
+				if inner != nil { // a script's calls were charged as they ran (innerCalls.call)
+					fin.Redacted = mergeKinds(fin.Redacted, inner.kinds)
+				} else {
+					calls += fin.Calls
+					s.calls += fin.Calls
+				}
 				ranTool = fin.Outcome == proto.OutcomeOK || fin.Outcome == proto.OutcomeError
 				if widenable {
 					// The chain steps on the base-cap view. A note or a cut (ToolFinished.Truncated) was not shown whole: it
@@ -954,14 +964,15 @@ func (s *Session) runTool(ctx context.Context, b proto.ModelBlock, callSeq int64
 	}
 	// Then the control characters, before anything measures, compares, cuts or stores the text.
 	r.Text, r.Base, r.Note = escapeControl(r.Text), escapeControl(r.Base), escapeControl(r.Note)
-	// A script's inner outputs (run_script) go to the blob store, durable before the call is recorded, and a note names
-	// them.
+	// A script's inner outputs (run_script) go to the blob store, durable before the call is recorded. The note naming them
+	// is added after any cut, so a cut never drops the handle.
+	note := ""
 	if r.Outputs != "" && s.cfg.Blobs != nil {
 		h, err := s.cfg.Blobs.Put([]byte(escapeControl(r.Outputs)))
 		if err != nil {
 			return proto.ToolFinished{}, nil, tools.Result{}, err
 		}
-		r.Text = strings.TrimRight(r.Text, "\n") + fmt.Sprintf("\n\n[tack: the script made %d calls; read_output with handle %q pages their whole outputs]", r.Calls, h)
+		note = fmt.Sprintf("\n\n[tack: the script made %d calls; read_output with handle %q pages their whole outputs]", r.Calls, h)
 	}
 	if pick != nil { // chooses, on redacted and escaped text, what is shown (Config.CompactAtCliff's widening)
 		pick(&r)
@@ -972,6 +983,7 @@ func (s *Session) runTool(ctx context.Context, b proto.ModelBlock, callSeq int64
 	}
 	if room != nil {
 		fin, full, err := s.fit(fin, r.Text, *room)
+		fin.Result = withNote(fin.Result, note)
 		return fin, full, r, err
 	}
 	if len(r.Text) > s.cfg.MaxResultBytes {
@@ -985,7 +997,16 @@ func (s *Session) runTool(ctx context.Context, b proto.ModelBlock, callSeq int64
 		fin.Result = head + omitted + tail
 		fin.Truncated, fin.Blob = true, handle
 	}
+	fin.Result = withNote(fin.Result, note)
 	return fin, full, r, nil
+}
+
+// withNote appends a note to a result, after its last line; "" adds nothing.
+func withNote(result, note string) string {
+	if note == "" {
+		return result
+	}
+	return strings.TrimRight(result, "\n") + note
 }
 
 // stream sends the conversation's next request, emitting deltas live, and retries a full server queue up to three

@@ -14,27 +14,42 @@ import (
 	"github.com/townsendmerino/tack/internal/tools"
 )
 
-// scriptHarness is newHarness with code mode, its script's calls limited by the turn's budget as core sets them.
+// scriptHarness is newHarness with code mode, and read_output over the store.
 func scriptHarness(t *testing.T, b Budget, replies ...goinfertest.Reply) *harness {
 	t.Helper()
 	h := newHarness(t, b, replies...)
-	h.sess.cfg.Tools = tools.New(tools.Options{CodeMode: true, Blobs: h.st.Blobs, ScriptCalls: func(ctx context.Context) (int, bool) {
-		r, ok := RemainingFrom(ctx)
-		return r.ToolCalls, ok
-	}})
+	h.sess.cfg.Tools = tools.New(tools.Options{CodeMode: true, Blobs: h.st.Blobs})
 	h.sess = New(h.sess.cfg)
 	return h
 }
 
-func scriptCall(id, script string) goinfertest.Reply {
+func scriptInput(script string) string {
 	in, _ := json.Marshal(map[string]string{"script": script})
-	return goinfertest.Calls("", id, tools.ScriptTool, string(in))
+	return string(in)
 }
 
-var handleRe = regexp.MustCompile(`read_output with handle "([^"]+)"`)
+func scriptCall(id, script string) goinfertest.Reply {
+	return goinfertest.Calls("", id, tools.ScriptTool, scriptInput(script))
+}
+
+var handleRe = regexp.MustCompile(`read_output with handle "([^"]+)" pages their whole outputs\]$`)
+
+// storedOutputs is the blob a script call's note names; the test fails without one.
+func storedOutputs(t *testing.T, h *harness, fin proto.ToolFinished) string {
+	t.Helper()
+	m := handleRe.FindStringSubmatch(fin.Result)
+	if m == nil {
+		t.Fatalf("no note with a handle at the end of %q", fin.Result)
+	}
+	b, err := h.st.Blobs.Get(m[1])
+	if err != nil {
+		t.Fatalf("the stored outputs: %v", err)
+	}
+	return string(b)
+}
 
 // TestAScriptCallThroughTheLoop: the model sees only what the script printed and a note naming the stored outputs; the
-// stored outputs hold every call's whole result; the call records its inner calls; and the log rebuilds the request.
+// stored outputs hold every call's result; the call records its inner calls; and the log rebuilds the request.
 func TestAScriptCallThroughTheLoop(t *testing.T) {
 	h := scriptHarness(t, Budget{},
 		scriptCall("s1", "a = read(path=\"mcp/token_budget.go\")\ng = grep(pattern=\"applyTokenBudget\")\nf = glob(pattern=\"**/*.go\")\nprint(\"defined\" if \"func applyTokenBudget\" in a else \"missing\")\n"),
@@ -46,56 +61,79 @@ func TestAScriptCallThroughTheLoop(t *testing.T) {
 	if fin.Outcome != proto.OutcomeOK || fin.Calls != 3 || !strings.HasPrefix(fin.Result, "defined\n\n[tack: the script made 3 calls;") {
 		t.Fatalf("tool.finished %+v", fin)
 	}
-	next := string(h.script.Requests[1])
-	if strings.Contains(next, "func applyTokenBudget() {}") {
+	if strings.Contains(string(h.script.Requests[1]), "func applyTokenBudget() {}") {
 		t.Error("the whole read reached the model")
 	}
-	m := handleRe.FindStringSubmatch(fin.Result)
-	if m == nil {
-		t.Fatalf("no handle in %q", fin.Result)
-	}
-	blob, err := h.st.Blobs.Get(m[1])
-	if err != nil {
-		t.Fatal(err)
-	}
+	out := storedOutputs(t, h, fin)
 	for _, want := range []string{"### read ", "func applyTokenBudget() {}", "### grep ", "### glob "} {
-		if !strings.Contains(string(blob), want) {
+		if !strings.Contains(out, want) {
 			t.Errorf("the stored outputs lack %q", want)
 		}
 	}
 	h.checkRebuild(t)
 }
 
-// TestAScriptsCallsCountTowardTheTurn: the turn's tool-call budget counts the calls inside a script, and a script stops
-// where the budget does.
-func TestAScriptsCallsCountTowardTheTurn(t *testing.T) {
+// TestAScriptsCallsAreChargedToTheTurn: a script's inner calls are charged to the turn's own count as they run. With 4
+// tool calls allowed, a script of 3 (4 with itself) uses them all, so a read in the same response after it is refused
+// over the turn's budget.
+func TestAScriptsCallsAreChargedToTheTurn(t *testing.T) {
 	b := testBudget
-	b.MaxToolCalls = 3
-	h := scriptHarness(t, b,
-		scriptCall("s1", "for i in range(5):\n    read(path=\"mcp/token_budget.go\")\nprint(\"all read\")\n"),
+	b.MaxToolCalls = 4
+	h := scriptHarness(t, b, goinfertest.Calls("",
+		"s1", tools.ScriptTool, scriptInput("for i in range(3):\n    read(path=\"mcp/token_budget.go\")\nprint(\"read\")\n"),
+		"r1", "read", `{"path":"mcp/token_budget.go"}`),
 		goinfertest.Says("done"))
-	h.sess.Turn(context.Background(), "read it five times")
-	fin := h.finished("s1")
-	if fin.Outcome != proto.OutcomeError || fin.Calls != 2 || !strings.Contains(fin.Result, "budget is spent") {
-		t.Fatalf("tool.finished %+v", fin)
+	h.sess.Turn(context.Background(), "read")
+	if fin := h.finished("s1"); fin.Outcome != proto.OutcomeOK || fin.Calls != 3 {
+		t.Fatalf("the script: %+v", fin)
+	}
+	if fin := h.finished("r1"); fin.Outcome != proto.OutcomeCancelled || !strings.Contains(fin.Result, "tool-call budget (4) was exceeded") {
+		t.Errorf("the read after the script: %+v", fin)
 	}
 }
 
-// TestAScriptsStoredOutputsAreRedacted: a credential an inner call read never reaches the blob store, and the call
-// records that it was redacted.
-func TestAScriptsStoredOutputsAreRedacted(t *testing.T) {
-	h := scriptHarness(t, Budget{}, scriptCall("s1", "read(path=\"cfg.txt\")\nprint(\"ok\")\n"), goinfertest.Says("done"))
-	os.WriteFile(filepath.Join(h.ws.Root(), "cfg.txt"), []byte("key=AKIAIOSFODNN7EXAMPLE\n"), 0o644)
+// TestAScriptStopsAtTheSessionsBudget: with the session's tool-call budget smaller than the turn's, a script stops where
+// the session's does, inside the script.
+func TestAScriptStopsAtTheSessionsBudget(t *testing.T) {
+	b := testBudget
+	b.MaxToolCalls, b.SessionToolCalls = 20, 3
+	h := scriptHarness(t, b, scriptCall("s1", "for i in range(5):\n    read(path=\"mcp/token_budget.go\")\n"), goinfertest.Says("done"))
+	h.sess.Turn(context.Background(), "read")
+	fin := h.finished("s1")
+	if fin.Outcome != proto.OutcomeError || fin.Calls != 2 || !strings.Contains(fin.Result, "budget is spent") || h.sess.calls != 3 {
+		t.Fatalf("tool.finished %+v, session calls %d", fin, h.sess.calls)
+	}
+}
+
+// TestAScriptsInnerResultsAreRedacted: a credential an inner call read is redacted before the script sees it, so it
+// reaches neither the stored outputs nor, rearranged by the script, the model; the call records the redaction.
+func TestAScriptsInnerResultsAreRedacted(t *testing.T) {
+	h := scriptHarness(t, Budget{}, scriptCall("s1", "print(read(path=\"cfg.txt\")[::-1])\n"), goinfertest.Says("done"))
+	if err := os.WriteFile(filepath.Join(h.ws.Root(), "cfg.txt"), []byte("key=AKIAIOSFODNN7EXAMPLE\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := h.sess.Turn(context.Background(), "read cfg"); err != nil {
 		t.Fatal(err)
 	}
 	fin := h.finished("s1")
-	m := handleRe.FindStringSubmatch(fin.Result)
-	if m == nil {
-		t.Fatalf("no handle in %q", fin.Result)
+	out := storedOutputs(t, h, fin)
+	if strings.Contains(out, "AKIAIOSFODNN7EXAMPLE") || strings.Contains(fin.Result, "ELPMAXE7NNDOFSOIAIKA") || len(fin.Redacted) == 0 {
+		t.Errorf("redacted %v; result %q; stored outputs:\n%s", fin.Redacted, fin.Result, out)
 	}
-	blob, _ := h.st.Blobs.Get(m[1])
-	if strings.Contains(string(blob), "AKIAIOSFODNN7EXAMPLE") || len(fin.Redacted) == 0 {
-		t.Errorf("redacted %v; the stored outputs:\n%s", fin.Redacted, blob)
+}
+
+// TestAScriptsNoteSurvivesTheCap: when what a script prints is cut to the result cap, the note naming its outputs still
+// ends the result.
+func TestAScriptsNoteSurvivesTheCap(t *testing.T) {
+	h := scriptHarness(t, Budget{}, scriptCall("s1", "a = read(path=\"mcp/token_budget.go\")\nfor i in range(200):\n    print(\"line\", i, \"of the long output\")\n"), goinfertest.Says("done"))
+	h.sess.cfg.MaxResultBytes = 400
+	h.sess = New(h.sess.cfg)
+	if _, err := h.sess.Turn(context.Background(), "print a lot"); err != nil {
+		t.Fatal(err)
 	}
+	fin := h.finished("s1")
+	if !fin.Truncated {
+		t.Fatalf("not cut: %d bytes", len(fin.Result))
+	}
+	storedOutputs(t, h, fin)
 }

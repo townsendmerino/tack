@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -19,28 +20,47 @@ import (
 const ScriptTool = "run_script"
 
 // scriptReadOnly is the tools a script may call: the read-only ones that only look at the workspace, its index or
-// outputs already stored. A script gets those of them the session has, and nothing else, so every call inside it is one
-// the session could already make without a question.
+// outputs already stored. A script gets those of them the session has, and nothing else.
 var scriptReadOnly = []string{"read", "glob", "grep", "search", "symbol", "recently_changed", "find_related", "read_output"}
 
 const (
 	// scriptWall bounds one script's run; scriptSteps bounds its Starlark steps, so a loop that calls nothing still ends.
 	scriptWall  = 60 * time.Second
 	scriptSteps = 5_000_000
+	// scriptPrintMax and scriptOutputsMax cap what a script holds in memory: what it prints, and the calls' outputs kept
+	// for the blob store. Past them the rest is dropped and a line says so. The loop's own cap on a result applies to
+	// what it prints after this.
+	scriptPrintMax   = 1 << 20
+	scriptOutputsMax = 4 << 20
 )
 
-// scriptTool runs a Starlark script whose functions are the session's read-only tools. Inside the script a tool's
-// result is whole, with no cap; only what the script prints returns, under the loop's usual cap on a result. Each call
-// inside counts toward the turn's tool-call budget (Result.Calls); limit, when set, says how many the turn has left.
-// The calls and their whole outputs go back in Result.Outputs, which the loop redacts and stores.
-type scriptTool struct {
-	tools map[string]Tool
-	names []string // sorted, for the description and errors
-	limit func(ctx context.Context) (int, bool)
+// ErrBudgetSpent is an InnerCall's refusal of a call past the turn's or the session's tool-call budget.
+var ErrBudgetSpent = errors.New("the tool-call budget is spent")
+
+// InnerCall runs one tool call a script makes, as the loop runs a call of its own: the loop charges it to the budgets,
+// refuses it past them (ErrBudgetSpent), and redacts its result before the script sees it.
+type InnerCall func(ctx context.Context, name string, input json.RawMessage) (Result, error)
+
+type innerCallKey struct{}
+
+// WithInnerCall returns ctx carrying the loop's InnerCall for a run_script call. Without one, a script runs its calls
+// directly, with no budget: only tests do.
+func WithInnerCall(ctx context.Context, call InnerCall) context.Context {
+	return context.WithValue(ctx, innerCallKey{}, call)
 }
 
-func newScriptTool(all []Tool, limit func(context.Context) (int, bool)) scriptTool {
-	st := scriptTool{tools: map[string]Tool{}, limit: limit}
+// scriptTool runs a Starlark script whose functions are the session's read-only tools. Inside the script a tool's
+// result is what the tool returns, without the loop's cap on a result; an error result comes back as its "error: …"
+// text. Only what the script prints returns, under the loop's cap. The calls and their outputs go back in
+// Result.Outputs, which the loop redacts and stores; Result.Calls counts them.
+type scriptTool struct {
+	tools map[string]Tool
+	names []string // sorted
+	wall  time.Duration
+}
+
+func newScriptTool(all []Tool) scriptTool {
+	st := scriptTool{tools: map[string]Tool{}, wall: scriptWall}
 	for _, t := range all {
 		n := t.Spec().Name
 		if t.ReadOnly() && slices.Contains(scriptReadOnly, n) {
@@ -57,9 +77,28 @@ func (scriptTool) ReadOnly() bool { return true }
 func (scriptTool) Spec() server.Tool {
 	return server.Tool{Name: ScriptTool,
 		Description: "Run a Starlark script. The read-only tools are functions taking their inputs as keyword arguments " +
-			"(read(path=\"a.go\", offset=1, limit=40)); each returns its whole result as a string. Only what the script " +
+			"(read(path=\"a.go\", offset=1, limit=40)); each returns its result as a string. Only what the script " +
 			"prints is returned, so print the lines that matter.",
 		InputSchema: json.RawMessage(`{"type":"object","properties":{"script":{"type":"string"}},"required":["script"]}`)}
+}
+
+// capped is a builder that keeps at most max bytes and says, once, that it dropped the rest.
+type capped struct {
+	b       strings.Builder
+	max     int
+	dropped bool
+}
+
+func (c *capped) write(s string) {
+	if c.b.Len()+len(s) <= c.max {
+		c.b.WriteString(s)
+		return
+	}
+	if !c.dropped {
+		c.b.WriteString(s[:max(0, c.max-c.b.Len())])
+		c.b.WriteString(fmt.Sprintf("\n[… past %d bytes, the rest is not kept …]\n", c.max))
+		c.dropped = true
+	}
 }
 
 func (t scriptTool) Run(ctx context.Context, ws *Workspace, input json.RawMessage) (Result, error) {
@@ -69,64 +108,68 @@ func (t scriptTool) Run(ctx context.Context, ws *Workspace, input json.RawMessag
 	if err := json.Unmarshal(input, &in); err != nil || strings.TrimSpace(in.Script) == "" {
 		return errorf("run_script needs a script"), nil
 	}
-	left := -1 // no limit
-	if t.limit != nil {
-		if n, ok := t.limit(ctx); ok {
-			left = n
-		}
-	}
-	ctx, cancel := context.WithTimeout(ctx, scriptWall)
+	inner, _ := ctx.Value(innerCallKey{}).(InnerCall)
+	ctx, cancel := context.WithTimeout(ctx, t.wall)
 	defer cancel()
 
-	var printed, log strings.Builder
+	printed := &capped{max: scriptPrintMax}
+	log := &capped{max: scriptOutputsMax}
 	calls := 0
-	thread := &starlark.Thread{Name: ScriptTool, Print: func(_ *starlark.Thread, msg string) {
-		printed.WriteString(msg)
-		printed.WriteByte('\n')
-	}}
+	thread := &starlark.Thread{Name: ScriptTool, Print: func(_ *starlark.Thread, msg string) { printed.write(msg + "\n") }}
 	thread.SetMaxExecutionSteps(scriptSteps)
-	stop := context.AfterFunc(ctx, func() { thread.Cancel("the script ran past its time") })
+	stop := context.AfterFunc(ctx, func() { thread.Cancel(fmt.Sprintf("the script ran past its %s", t.wall)) })
 	defer stop()
 
 	predeclared := starlark.StringDict{}
 	for _, name := range t.names {
 		tool := t.tools[name]
-		predeclared[name] = starlark.NewBuiltin(name, func(th *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+		predeclared[name] = starlark.NewBuiltin(name, func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 			if len(args) > 0 {
 				return nil, fmt.Errorf("%s: pass its inputs as keyword arguments, as %s(path=...)", name, name)
 			}
-			if left >= 0 && calls >= left {
-				return nil, errors.New("the turn's tool-call budget is spent")
-			}
 			m := map[string]any{}
 			for _, kv := range kwargs {
+				k := string(kv[0].(starlark.String))
 				v, err := toGo(kv[1])
 				if err != nil {
-					return nil, fmt.Errorf("%s: %s: %v", name, kv[0].(starlark.String).GoString(), err)
+					return nil, fmt.Errorf("%s: %s: %v", name, k, err)
 				}
-				m[string(kv[0].(starlark.String))] = v
+				m[k] = v
 			}
 			raw, _ := json.Marshal(m)
+			var r Result
+			var err error
+			if inner != nil {
+				r, err = inner(ctx, name, raw)
+				if errors.Is(err, ErrBudgetSpent) {
+					log.write(fmt.Sprintf("### %s %s\nnot run: %v\n\n", name, raw, err))
+					return nil, err
+				}
+			} else {
+				r, err = tool.Run(ctx, ws, raw)
+			}
 			calls++
-			r, err := tool.Run(ctx, ws, raw)
 			if err != nil {
+				if ctx.Err() != nil {
+					err = fmt.Errorf("the script ran past its %s", t.wall)
+				}
+				log.write(fmt.Sprintf("### %s %s\nfailed: %v\n\n", name, raw, err))
 				return nil, fmt.Errorf("%s: %v", name, err)
 			}
-			fmt.Fprintf(&log, "### %s %s\n%s\n\n", name, raw, r.Text)
+			log.write(fmt.Sprintf("### %s %s\n%s\n\n", name, raw, r.Text))
 			return starlark.String(r.Text), nil
 		})
 	}
 	opts := &syntax.FileOptions{While: true, TopLevelControl: true, GlobalReassign: true, Set: true}
 	_, err := starlark.ExecFileOptions(opts, thread, "script.star", in.Script, predeclared)
-	out := printed.String()
+	out := printed.b.String()
 	if out == "" {
 		out = "(the script printed nothing)\n"
 	}
-	res := Result{Text: out, Calls: calls, Outputs: log.String()}
+	res := Result{Text: out, Calls: calls, Outputs: log.b.String()}
 	if err != nil {
 		msg := err.Error()
-		var ee *starlark.EvalError
-		if errors.As(err, &ee) {
+		if ee, ok := errors.AsType[*starlark.EvalError](err); ok {
 			msg = ee.Backtrace()
 		}
 		res.Text, res.IsError = "error: the script failed: "+msg+"\n\nprinted before it failed:\n"+out, true
@@ -145,11 +188,16 @@ func toGo(v starlark.Value) (any, error) {
 			return nil, errors.New("an integer too large")
 		}
 		return n, nil
+	case starlark.Float:
+		if f := float64(x); f == math.Trunc(f) && math.Abs(f) < 1<<53 {
+			return int64(f), nil
+		}
+		return float64(x), nil
 	case starlark.Bool:
 		return bool(x), nil
 	case starlark.NoneType:
 		return nil, nil
-	case *starlark.List:
+	case starlark.Indexable: // a list or a tuple
 		out := make([]any, 0, x.Len())
 		for i := range x.Len() {
 			e, err := toGo(x.Index(i))
@@ -159,6 +207,20 @@ func toGo(v starlark.Value) (any, error) {
 			out = append(out, e)
 		}
 		return out, nil
+	case *starlark.Dict:
+		out := map[string]any{}
+		for _, kv := range x.Items() {
+			k, ok := kv[0].(starlark.String)
+			if !ok {
+				return nil, errors.New("a dict whose keys are not strings")
+			}
+			e, err := toGo(kv[1])
+			if err != nil {
+				return nil, err
+			}
+			out[string(k)] = e
+		}
+		return out, nil
 	}
-	return nil, fmt.Errorf("a %s, where a string, integer, boolean or list is wanted", v.Type())
+	return nil, fmt.Errorf("a %s, where a string, number, boolean, list or dict is wanted", v.Type())
 }

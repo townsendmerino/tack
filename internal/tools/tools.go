@@ -116,11 +116,9 @@ type Options struct {
 	FindRelated bool
 	// Subagent, when set, adds task, which runs it (task.go). Give it only to a parent session: a child gets none.
 	Subagent Subagent
-	// CodeMode adds run_script, a Starlark script over the set's read-only tools (script.go). ScriptCalls, when set, says
-	// how many tool calls the turn has left after the run_script call itself (loop.RemainingFrom); a script may make no
-	// more.
-	CodeMode    bool
-	ScriptCalls func(ctx context.Context) (int, bool)
+	// CodeMode adds run_script, a Starlark script over the set's read-only tools (script.go). The loop runs its calls
+	// (WithInnerCall).
+	CodeMode bool
 }
 
 // NewSet builds the read-only set. searcher may be nil; with one, the search tool is included.
@@ -167,7 +165,7 @@ func New(o Options) *Set {
 		ts = append(ts, taskTool{run: o.Subagent})
 	}
 	if o.CodeMode {
-		ts = append(ts, newScriptTool(ts, o.ScriptCalls))
+		ts = append(ts, newScriptTool(ts))
 	}
 	s := &Set{byName: map[string]Tool{}}
 	for _, t := range ts {
