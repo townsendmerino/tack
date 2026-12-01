@@ -81,6 +81,8 @@ type Options struct {
 	EditTask bool
 	// FitWindow caps every session's tool results at the room its window has left (loop.Config.FitWindow).
 	FitWindow bool
+	// FitReplyTokens is fit_window's reply allowance (loop.Config.FitReplyTokens); 0 is max_tokens.
+	FitReplyTokens int
 	// StopRepeats ends a session's turn when one call repeats unchanged (loop.Config.StopRepeats).
 	StopRepeats bool
 	// MaskObservations compacts a session's history past 75% of the window (loop.Config.MaskObservations).
@@ -974,7 +976,7 @@ func (c *Core) build(id proto.SessionID, log *store.Log, ws *tools.Workspace, cr
 		FindRelated: c.opt.FindRelated}
 	to := ro // the session's tools; auto mode widens them
 	cfg := loop.Config{Source: src, Tools: tools.New(ro), ReadLines: ro.WholeReadLines(), WS: ws, Log: log,
-		Blobs: c.opt.Store.Blobs, Budget: c.opt.Budget, Sampling: c.opt.Sampling, Emit: bind.emitTurn, Record: bind.recordTurn, FitWindow: c.opt.FitWindow, StopRepeats: c.opt.StopRepeats, MaskObservations: c.opt.MaskObservations, Summarize: c.opt.Summarize, SummaryRetrieve: c.opt.SummaryRetrieve, Searcher: retrieve, CompactAtCliff: c.opt.CompactAtCliff, WidenRepeats: c.opt.WidenRepeats, ResultNotes: c.opt.ResultNotes,
+		Blobs: c.opt.Store.Blobs, Budget: c.opt.Budget, Sampling: c.opt.Sampling, Emit: bind.emitTurn, Record: bind.recordTurn, FitWindow: c.opt.FitWindow, FitReplyTokens: c.opt.FitReplyTokens, StopRepeats: c.opt.StopRepeats, MaskObservations: c.opt.MaskObservations, Summarize: c.opt.Summarize, SummaryRetrieve: c.opt.SummaryRetrieve, Searcher: retrieve, CompactAtCliff: c.opt.CompactAtCliff, WidenRepeats: c.opt.WidenRepeats, ResultNotes: c.opt.ResultNotes,
 		VerifyDone: c.opt.VerifyDone, RestateTask: c.opt.RestateTask, TripwireLimit: c.opt.TripwireThreshold}
 	if c.opt.VerifyCommands != nil {
 		cfg.VerifyCommands = c.opt.VerifyCommands(ws.Root())

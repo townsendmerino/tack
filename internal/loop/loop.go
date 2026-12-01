@@ -90,6 +90,9 @@ type Config struct {
 	// and every cut says how much it cut and how to narrow it. Off, results are capped by MaxResultBytes alone
 	// (calibration pre-registration §4.6).
 	FitWindow bool
+	// FitReplyTokens is the reply FitWindow's reserve allows for, in max_tokens' place; 0 is max_tokens, the reserve
+	// as it was before the setting (docs/measurements/e1-window-estimate-2026-11-30.md). It does not change max_tokens.
+	FitReplyTokens int
 	// StopRepeats ends a turn with repeat_loop when one call repeats RepeatLimit times with an unchanged result
 	// (RepeatGuard; calibration pre-registration §4.5).
 	StopRepeats bool

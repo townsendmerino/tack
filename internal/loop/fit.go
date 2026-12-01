@@ -29,8 +29,8 @@ const (
 )
 
 // fitRoom is the bytes this response's tool results may take: the window, less the tokens the request and its reply
-// used, less the next reply's room (max_tokens plus fitMarginTokens), at the request's own bytes-per-token rate scaled
-// by fitRateScale. ok is false when the server does not say its window.
+// used, less the next reply's room (max_tokens, or Config.FitReplyTokens when set, plus fitMarginTokens), at the
+// request's own bytes-per-token rate scaled by fitRateScale. ok is false when the server does not say its window.
 func (s *Session) fitRoom(u proto.Usage, reqBytes int) (room int, ok bool) {
 	w := s.cfg.Source.Window()
 	if w <= 0 {
@@ -40,7 +40,11 @@ func (s *Session) fitRoom(u proto.Usage, reqBytes int) (room int, ok bool) {
 	if u.Prompt > 0 && reqBytes > 0 {
 		rate = min(max(fitRateScale*float64(reqBytes)/float64(u.Prompt), fitMinRate), fitMaxRate)
 	}
-	left := w - u.Prompt - u.Output - s.conv.MaxTokens - fitMarginTokens
+	reply := s.conv.MaxTokens
+	if s.cfg.FitReplyTokens > 0 {
+		reply = s.cfg.FitReplyTokens
+	}
+	left := w - u.Prompt - u.Output - reply - fitMarginTokens
 	return max(0, int(float64(left)*rate)), true
 }
 

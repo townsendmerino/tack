@@ -86,11 +86,12 @@ var RunSettings = map[string]bool{
 	"widen_repeats":          true, // §16.2's widening, split out (Francis 2026-11-01 18:00): its own later screen
 	"summarize":              true, // §18, C12's summarizing compaction
 	"summary_retrieve":       true, // §18, C12's re-retrieval after a summary (needs summarize)
+	"fit_reply_1024":         true, // §22, C16's fit_window reply allowance of 1,024, written as fit_reply_tokens = 1024 (runValues)
 }
 
 // runLines is the config lines that switch settings on, under the [run] table TackConfig ends with.
 // runValues are the arm settings that set a [run] key to a value other than true.
-var runValues = map[string]string{"best_of_3": "best_of = 3"}
+var runValues = map[string]string{"best_of_3": "best_of = 3", "fit_reply_1024": "fit_reply_tokens = 1024"}
 
 func runLines(settings []string) string {
 	var b strings.Builder
