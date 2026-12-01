@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/townsendmerino/tack/internal/proto"
 )
@@ -18,6 +19,31 @@ type Status struct {
 	Prompt int  // the last request's prompt tokens
 	Reused *int // of them, the ones the server reused from its cache; nil when it did not say
 	Window int
+
+	// What the turn has in flight, for the status line: the request's number in the turn (Turn), its phase ("reading the
+	// prompt" until the first streamed token, then "writing"; "running <tool>"; "summarizing"), and its prompt's estimate
+	// from request.sent. Phase is "" when nothing is in flight. Began counts each change of phase, so the terminal layer's
+	// clock can tell when the current one began (App); Elapsed is that clock's reading, which nothing in the view sets.
+	Turn    int
+	Phase   string
+	Est     int
+	Began   int
+	Elapsed time.Duration
+	tools   map[string]string // tool call id to its name, for "running <tool>"
+}
+
+// Phases a request goes through, as the status line names them.
+const (
+	PhaseReading = "reading the prompt"
+	PhaseWriting = "writing"
+)
+
+// phase moves to p, counting the change.
+func (s *Status) phase(p string) {
+	if p != s.Phase {
+		s.Phase = p
+		s.Began++
+	}
 }
 
 // Apply updates the status from one of the session's events.
@@ -36,11 +62,41 @@ func (s *Status) Apply(ev proto.Event) {
 		if e.State != "ready" { // loading, or moved to another server under memory pressure
 			s.Load = e.Message
 		}
+	case proto.UserMessage: // a new turn: its requests count from 1
+		s.Turn = 0
+		s.phase("")
 	case proto.RequestSent: // a server is serving: what a load or a move said is over
 		if e.Request == 0 { // compaction's summarizer, outside the conversation: not its model or prompt
+			s.Est = 0
+			s.phase("summarizing")
 			break
 		}
 		s.Model, s.Server, s.Load = e.Model, e.Server, ""
+		s.Turn++
+		s.Est = e.Prompt
+		s.phase(PhaseReading)
+	case proto.AssistantDelta: // the first streamed token: the server has read the prompt
+		if s.Phase == PhaseReading {
+			s.phase(PhaseWriting)
+		}
+	case proto.AssistantMessage:
+		if s.Phase == PhaseReading || s.Phase == PhaseWriting {
+			s.phase("")
+		}
+	case proto.ToolCall:
+		if s.tools == nil {
+			s.tools = map[string]string{}
+		}
+		s.tools[e.ID] = e.Name
+	case proto.ToolStarted:
+		s.phase("running " + s.tools[e.ID])
+	case proto.ToolFinished:
+		if strings.HasPrefix(s.Phase, "running ") {
+			s.phase("")
+		}
+	case proto.TurnEnd:
+		s.Est = 0
+		s.phase("")
 	case proto.Usage:
 		if e.Request == 0 {
 			break
@@ -60,6 +116,19 @@ func (s Status) Line() string {
 	if s.Load != "" {
 		parts = append(parts, s.Load)
 	}
+	if s.Phase != "" {
+		busy := s.Phase
+		if s.Phase == PhaseReading || s.Phase == PhaseWriting {
+			busy = fmt.Sprintf("request %d · %s", s.Turn, s.Phase)
+			if s.Est > 0 {
+				busy += " · ~" + kilo(s.Est) + " prompt"
+			}
+		}
+		if s.Elapsed >= time.Second {
+			busy += " · " + clock(s.Elapsed)
+		}
+		parts = append(parts, busy)
+	}
 	if s.Mode != "" {
 		parts = append(parts, string(s.Mode))
 	}
@@ -78,3 +147,12 @@ func (s Status) Line() string {
 
 // kilo writes a token count in thousands, to one decimal.
 func kilo(n int) string { return fmt.Sprintf("%.1fk", float64(n)/1000) }
+
+// clock writes an elapsed time in whole seconds: "12s", or "1m05s" from a minute.
+func clock(d time.Duration) string {
+	sec := int(d / time.Second)
+	if sec < 60 {
+		return fmt.Sprintf("%ds", sec)
+	}
+	return fmt.Sprintf("%dm%02ds", sec/60, sec%60)
+}

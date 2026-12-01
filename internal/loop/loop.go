@@ -459,11 +459,11 @@ func (s *Session) Run(ctx context.Context) (string, error) {
 				return stopped()
 			}
 		}
-		reqBytes := 0 // the request's size, for the window's bytes-per-token rate (fitRoom, overWindow)
+		reqBytes := 0 // the request's size, for the window's bytes-per-token rate (fitRoom, overWindow) and the estimate
+		if b, err := json.Marshal(s.conv.Request()); err == nil {
+			reqBytes = len(b)
+		}
 		if w := s.cfg.Source.Window(); w > 0 {
-			if b, err := json.Marshal(s.conv.Request()); err == nil {
-				reqBytes = len(b)
-			}
 			over := s.overWindow(ctx, srv, w, reqBytes)
 			if over || ctx.Err() != nil { // not sent: the session does not count the request
 				s.requests--
@@ -473,7 +473,8 @@ func (s *Session) Run(ctx context.Context) (string, error) {
 				return end(proto.StopWindowFull) // the server would refuse it as too long
 			}
 		}
-		reqEv, err := s.record(proto.EvRequestSent, cause, proto.RequestSent{Request: n, Server: srv.Name(), Model: s.conv.Model})
+		reqEv, err := s.record(proto.EvRequestSent, cause, proto.RequestSent{Request: n, Server: srv.Name(), Model: s.conv.Model,
+			Prompt: s.promptEstimate(reqBytes)})
 		if err != nil {
 			return proto.StopError, err
 		}

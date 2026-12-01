@@ -62,16 +62,16 @@ func TestStatusLineDropsAMoveOnceARequestGoesOut(t *testing.T) {
 }
 
 // TestStatusLineIgnoresTheSummarizer: the summarizer's request (request 0, outside the conversation) changes neither the
-// model nor the prompt the line shows.
+// model nor the prompt the line shows; it changes only what is in flight ("summarizing").
 func TestStatusLineIgnoresTheSummarizer(t *testing.T) {
 	var s Status
 	s.Apply(event(t, proto.EvRequestSent, proto.RequestSent{Request: 1, Model: "q", Server: "goinfer@local"}))
 	s.Apply(event(t, proto.EvUsage, proto.Usage{Request: 1, Server: "goinfer@local", Prompt: 9000}))
-	before := s.Line()
 	s.Apply(event(t, proto.EvRequestSent, proto.RequestSent{Request: 0, Model: "q-fast", Server: "goinfer@local"}))
 	s.Apply(event(t, proto.EvUsage, proto.Usage{Request: 0, Server: "goinfer@local", Prompt: 3000}))
-	if after := s.Line(); after != before || strings.Contains(after, "q-fast") {
-		t.Errorf("the summarizer moved the line: %q, was %q", after, before)
+	if after := s.Line(); !strings.HasPrefix(after, "q @ goinfer@local · ") || !strings.HasSuffix(after, " · 9.0k") ||
+		strings.Contains(after, "q-fast") || strings.Contains(after, "3.0k") {
+		t.Errorf("the summarizer moved the model or the fill: %q", after)
 	}
 }
 
