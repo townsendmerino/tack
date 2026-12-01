@@ -60,7 +60,7 @@ func Probe(ctx context.Context, cfg *config.Config, name, stateDir string, load 
 		}
 		switch {
 		case errors.Is(err, syscall.ECONNREFUSED) && len(s.Start) > 0: // nothing listens: not started yet, which its start command does
-			return fmt.Sprintf("on demand, not running; starts at first use (%s)", strings.Join(s.Start, " ")), nil
+			return fmt.Sprintf("on demand, not running; starts at first use (%s); window unknown until it loads", strings.Join(s.Start, " ")), nil
 		case errors.Is(err, syscall.ECONNREFUSED):
 			return "", fmt.Errorf("on demand with no start command, and nothing answers at %s: %w", s.URL, err)
 		case err != nil: // up but broken, the wrong URL, TLS, a timeout: not a server waiting to be started
@@ -72,7 +72,7 @@ func Probe(ctx context.Context, cfg *config.Config, name, stateDir string, load 
 			if st.Message != "" {
 				line += " (" + st.Message + ")"
 			}
-			return line, nil
+			return line + "; " + windowUnknown, nil
 		default:
 			return "", fmt.Errorf("on demand, state %q: %s", st.State, st.Message)
 		}
@@ -96,7 +96,7 @@ func probeRemote(ctx context.Context, r *Remote) (string, error) {
 	if w := r.Window(); w > 0 {
 		return fmt.Sprintf("serves %s, window %d tokens", r.Model(), w), nil
 	}
-	return fmt.Sprintf("serves %s (it does not say its window)", r.Model()), nil
+	return fmt.Sprintf("serves %s; window unknown: it does not report one", r.Model()), nil
 }
 
 func probeChild(ctx context.Context, s config.Server, dir string, load bool, hc *http.Client) (string, error) {
@@ -116,8 +116,8 @@ func probeChild(ctx context.Context, s config.Server, dir string, load bool, hc 
 		if err != nil {
 			return "", err
 		}
-		return fmt.Sprintf("%s and %s are there; fit not checked (tack doctor -load loads it)", filepath.Base(sup.cfg.Binary),
-			filepath.Base(s.ModelPath)), nil
+		return fmt.Sprintf("%s and %s are there; fit not checked (tack doctor -load loads it); %s", filepath.Base(sup.cfg.Binary),
+			filepath.Base(s.ModelPath), windowUnknown), nil
 	}
 	defer sup.Stop()
 	if _, err := sup.Ensure(ctx); err != nil {
@@ -131,5 +131,11 @@ func probeChild(ctx context.Context, s config.Server, dir string, load bool, hc 
 	if p.DecodePath != "" {
 		line += "; decode path " + p.DecodePath
 	}
+	if p.ContextWindow > 0 {
+		line += fmt.Sprintf("; window %d tokens", p.ContextWindow)
+	}
 	return line, nil
 }
+
+// windowUnknown is a probe line's window when the server is not loaded: the window is what it reports once it is.
+const windowUnknown = "window unknown until it loads"

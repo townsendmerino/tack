@@ -144,6 +144,7 @@ func daemonRun(cfg *config.Config, cfgPath, stateDir string, stderr io.Writer) i
 			sessionInstructions(&opts, &cfg.Run)
 			opts.ClientToken, opts.Shutdown = token, shutdown
 			opts.ConfigStale = configStale(cfgPath, cfg.Digest)
+			opts.Profile = cfg.Run.AppliedProfile()
 			opts.Edit = editKit(stateDir, filepath.Dir(cfgPath), cfg.Sandbox.Read)
 			// The usage table from index.db; without it (a file it cannot open), usage/summary reads the logs.
 			if uc, err := usagetable.OpenCache(stateDir, st); err == nil {

@@ -127,6 +127,8 @@ type Options struct {
 	// refuses session/new then (CodeConfigChanged), and daemon/status says so. Running sessions keep the config they
 	// started with. Nil checks nothing, as tack run's own core does.
 	ConfigStale func() string
+	// Profile is the [run] profile the config applied, for daemon/status; display only. A daemon sets it.
+	Profile string
 	// BuildAfterEdit builds the package of each .go file an auto-mode session edits or writes, in its shell, and appends the
 	// errors to the result (loop.Config.BuildAfterEdit).
 	BuildAfterEdit bool

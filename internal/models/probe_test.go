@@ -60,9 +60,9 @@ func TestProbe(t *testing.T) {
 		{"remote", "serves q, window 16384 tokens", true},
 		{"wrong-model", `does not serve "other"`, false},
 		{"remote-down", "goinfer@remote-down", false},
-		{"idle", "on demand, idle; loads at first use", true},
+		{"idle", "on demand, idle; loads at first use; window unknown until it loads", true},
 		{"ready", "serves q, window 16384 tokens", true},
-		{"down-start", "on demand, not running; starts at first use (/nonexistent/start-it)", true},
+		{"down-start", "on demand, not running; starts at first use (/nonexistent/start-it); window unknown until it loads", true},
 		{"down-nostart", "on demand with no start command", false},
 		{"child-nomodel", "model file", false},
 		{"child-nobinary", "goinfer-serve", false},
@@ -163,7 +163,7 @@ func TestProbeLoad(t *testing.T) {
 			IdleUnload: config.Duration{Duration: time.Hour}, IdleExit: config.Duration{Duration: time.Hour}},
 	}}
 	line, err := Probe(context.Background(), cfg, "mac", dir, false, nil)
-	if err != nil || !strings.Contains(line, "fit not checked") {
+	if err != nil || !strings.Contains(line, "fit not checked") || !strings.Contains(line, "window unknown until it loads") {
 		t.Fatalf("no load: %q, %v", line, err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "goinfer")); !os.IsNotExist(err) {

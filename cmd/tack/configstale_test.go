@@ -97,3 +97,31 @@ func TestConfigStaleWithNoFileLoaded(t *testing.T) {
 		t.Errorf("the file disappeared: %q", why)
 	}
 }
+
+// TestDoctorSaysWhichProfileTheDaemonApplied: the doctor's daemon line names the profile the daemon applied, and with no
+// daemon running, the one a daemon started now would apply.
+func TestDoctorSaysWhichProfileTheDaemonApplied(t *testing.T) {
+	st := proto.DaemonStatusResult{Version: "v", Protocol: 1, PID: 7, Sessions: 2, Profile: "interactive-v1"}
+	if line, err := daemonStatusLine(st); err != nil || !strings.Contains(line, "profile interactive-v1") {
+		t.Errorf("%q, %v", line, err)
+	}
+	if line := notRunningLine("bundle-v1"); !strings.Contains(line, "not running") || !strings.Contains(line, "profile bundle-v1") {
+		t.Errorf("not running: %q", line)
+	}
+}
+
+// TestTackRunSetsNoProfileReport: tack run's core reports no profile; only the daemon sets one, so tack run's options,
+// which eval and pilot runs use, are unchanged.
+func TestTackRunSetsNoProfileReport(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(p, []byte("[servers.a]\nkind = \"goinfer-remote\"\nurl = \"u\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := coreOptions(cfg, "a", t.TempDir(), nil, nil, io.Discard).Profile; got != "" {
+		t.Errorf("coreOptions reported profile %q", got)
+	}
+}

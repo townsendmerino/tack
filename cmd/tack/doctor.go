@@ -89,7 +89,7 @@ func doctorChecks(cfg *config.Config, configDir, stateDir, ws string, load bool,
 			}
 			return "not halted", nil
 		}},
-		{"daemon", func(context.Context) (string, error) { return doctorDaemon(stateDir) }},
+		{"daemon", func(context.Context) (string, error) { return doctorDaemon(stateDir, cfg.Run.AppliedProfile()) }},
 	}
 	names := slices.Sorted(maps.Keys(cfg.Servers))
 	for _, name := range names {
@@ -199,7 +199,7 @@ func doctorBuild(ctx context.Context, edit func(string, sandbox.Target) (core.Ed
 }
 
 // doctorDaemon reports the daemon without starting one. None running is fine: a client starts it when it needs one.
-func doctorDaemon(stateDir string) (string, error) {
+func doctorDaemon(stateDir, profile string) (string, error) {
 	c, err := daemon.Dial(stateDir, cliClient, nil, 0)
 	if errors.Is(err, daemon.ErrNotRunning) {
 		switch h, held := lockHolder(stateDir); {
@@ -208,7 +208,7 @@ func doctorDaemon(stateDir string) (string, error) {
 		case held:
 			return "", errors.New("a daemon holds the lock but does not serve; is one starting?")
 		}
-		return "not running; a client starts it when it needs one", nil
+		return notRunningLine(profile), nil
 	}
 	if err != nil {
 		return "", err
@@ -228,6 +228,9 @@ func doctorDaemon(stateDir string) (string, error) {
 // with an older config than the file's.
 func daemonStatusLine(st proto.DaemonStatusResult) (string, error) {
 	line := fmt.Sprintf("%s (protocol %d), pid %d, %d sessions", st.Version, st.Protocol, st.PID, st.Sessions)
+	if st.Profile != "" {
+		line += ", profile " + st.Profile
+	}
 	var wrong []string
 	if st.Halted || st.Draining {
 		wrong = append(wrong, fmt.Sprintf("halted %v, shutting down %v", st.Halted, st.Draining))
@@ -272,4 +275,9 @@ func daemonUp(stateDir string) string {
 		return "a daemon holds the lock"
 	}
 	return ""
+}
+
+// notRunningLine is the doctor's daemon line with no daemon: the profile one started now would apply, from this config.
+func notRunningLine(profile string) string {
+	return "not running; a client starts it when it needs one, with profile " + profile
 }

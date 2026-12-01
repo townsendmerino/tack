@@ -80,3 +80,13 @@ func TestReopenAndForkAreRefusedWhenTheConfigChanged(t *testing.T) {
 	f.prompt(t, sid, "again")
 	f.waitTurnEnd(t)
 }
+
+// TestStatusNamesTheAppliedProfile: daemon/status names Options.Profile, the profile the daemon's config applied.
+func TestStatusNamesTheAppliedProfile(t *testing.T) {
+	f := newFixture(t)
+	f.core.opt.Profile = "interactive-v1"
+	var st proto.DaemonStatusResult
+	if err := f.client.Call(proto.MethodDaemonStatus, proto.DaemonStatusParams{}, &st); err != nil || st.Profile != "interactive-v1" {
+		t.Errorf("profile %q, %v", st.Profile, err)
+	}
+}
