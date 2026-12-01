@@ -280,3 +280,14 @@ func TestArmsResolveAsRegistered(t *testing.T) {
 		}
 	}
 }
+
+// TestInteractiveProfileIsNoArm: interactive-v1 is a profile for the owner's own sessions, not an arm setting; and an arm
+// config, which pins its profile, resolves the same whatever profiles exist (TestArmsResolveAsRegistered).
+func TestInteractiveProfileIsNoArm(t *testing.T) {
+	if RunSettings["interactive-v1"] || RunSettings["profile"] {
+		t.Fatal("a profile is an arm setting")
+	}
+	if !strings.Contains(TackConfig(Server{BaseURL: "http://127.0.0.1:1", Model: "qwen"}, t.TempDir()), `profile = "none"`) {
+		t.Error("an arm config does not pin the do-nothing profile")
+	}
+}
