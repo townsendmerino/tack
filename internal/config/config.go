@@ -314,8 +314,8 @@ type Run struct {
 	WidenRepeats bool `toml:"widen_repeats"`
 	// CodeMode gives sessions run_script: one Starlark script calling the read-only tools (read, glob, grep, search,
 	// symbol and the like) as functions, of which only what it prints returns (tools.Options.CodeMode;
-	// task-harness-article-ideas-2026-11.md §1). Each call inside counts toward the turn's tool-call budget. Default off,
-	// and not an E1 arm setting until a screen registers it.
+	// task-harness-article-ideas-2026-11.md §1). Each call inside counts toward the turn's tool-call budget. Default off;
+	// an E1 arm setting for C17 (calibration pre-registration §23).
 	CodeMode bool `toml:"code_mode"`
 	// InjectContext puts the code ken finds for a session's first prompt, up to 1,600 tokens, into its first message
 	// (core.Options.InjectContext; calibration §13.1). Without [ken], tack opens ken's index in bm25 mode for it, at the
