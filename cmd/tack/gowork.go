@@ -1,6 +1,7 @@
 package main
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -14,7 +15,9 @@ import (
 //
 // The sandbox is never widened for it: go.work is a file in or above the workspace, and content never grants anything
 // (CLAUDE.md, "Rules the product never breaks"). When the go.work file and every directory it names are already
-// readable, inside root or under one of read (the owner's own [sandbox] read), it returns "" and Go's own choice stands.
+// readable, inside root or under one of read (the owner's own [sandbox] read), for every go.work a command in the
+// workspace may use (goWorkFiles: the nearest at or above root, and each one in a subdirectory), it returns "" and Go's
+// own choice stands.
 // Otherwise it returns "GOWORK=off", so builds use the workspace's go.mod and its pinned versions, as CI builds them,
 // and a note for the owner naming the first path left out and the [sandbox] read entry that would let builds use it. A
 // go.work that cannot be read is treated the same way. root and read are compared as real paths.
@@ -31,22 +34,29 @@ func goWorkEnv(root string, read []string) (env, note string) {
 		}
 		return false
 	}
-	path, ok := findGoWork(root)
-	if !ok {
-		return "", ""
+	for _, path := range goWorkFiles(root) {
+		if why, grant := goWorkBlocked(path, readable); why != "" {
+			if grant == "" {
+				return "GOWORK=off", "go.work at " + path + " " + why + ", so tack's commands build with GOWORK=off"
+			}
+			return "GOWORK=off", "go.work at " + path + " " + why + ", which the sandbox cannot read, so tack's commands " +
+				"build with GOWORK=off: the workspace's go.mod and its pinned versions, as CI builds it. To build with the " +
+				"go.work instead, add " + grant + " to [sandbox] read in config.toml."
+		}
 	}
-	off := func(why, grant string) (string, string) {
-		return "GOWORK=off", "go.work at " + path + " " + why + ", which the sandbox cannot read, so tack's commands build " +
-			"with GOWORK=off: the workspace's go.mod and its pinned versions, as CI builds it. To build with the go.work " +
-			"instead, add " + grant + " to [sandbox] read in config.toml."
-	}
+	return "", ""
+}
+
+// goWorkBlocked says why the go.work at path cannot be used in the sandbox and which directory granting would allow it,
+// or "" when it can: the file itself and every directory it names must be readable.
+func goWorkBlocked(path string, readable func(string) bool) (why, grant string) {
 	dir := filepath.Dir(path)
 	if !readable(path) {
-		return off("is outside the workspace", dir)
+		return "is outside the workspace", dir
 	}
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return "GOWORK=off", "go.work at " + path + " could not be read (" + err.Error() + "), so tack's commands build with GOWORK=off"
+		return "could not be read (" + err.Error() + ")", ""
 	}
 	for _, u := range goWorkDirs(string(b)) {
 		p := u
@@ -54,10 +64,37 @@ func goWorkEnv(root string, read []string) (env, note string) {
 			p = filepath.Join(dir, p)
 		}
 		if p = realPath(p); !readable(p) {
-			return off("names "+u, p)
+			return "names " + u, p
 		}
 	}
 	return "", ""
+}
+
+// goWorkFiles is every go.work a command in the workspace at root may use: the nearest at or above root, for commands
+// run at the root, and each one below root, since Go looks from a command's own directory upward and a command may run
+// in a subdirectory. GOWORK=off turns them all off at once. The walk skips .git, hidden directories, vendor and
+// node_modules, which hold no go.work a build of the workspace uses.
+func goWorkFiles(root string) []string {
+	var out []string
+	if p, ok := findGoWork(root); ok {
+		out = append(out, p)
+	}
+	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil // a directory that cannot be listed holds nothing a build here could read either
+		}
+		if d.IsDir() {
+			if n := d.Name(); p != root && (strings.HasPrefix(n, ".") || n == "vendor" || n == "node_modules") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.Name() == "go.work" && filepath.Dir(p) != root {
+			out = append(out, p)
+		}
+		return nil
+	})
+	return out
 }
 
 // realPath is p cleaned, with its symlinks resolved when it exists (macOS's /var is /private/var), as the sandbox,
