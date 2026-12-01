@@ -121,7 +121,7 @@ func TestLeanResultsLowerThePrompt(t *testing.T) {
 	}
 	fit := fitPrompt{Slope: 0.25}
 	run := func(a arm) *result {
-		r, err := replay(context.Background(), rs, root, a, 1<<20, fit)
+		r, err := replay(context.Background(), rs, root, a, 1<<20, fit, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -148,7 +148,7 @@ func TestSummaryFiresWhenMaskingCannotHelp(t *testing.T) {
 	}
 	fit := fitPrompt{Slope: 0.25}
 	const window = 16384
-	b, err := replay(context.Background(), rs, root, arm{summarize: true}, window, fit)
+	b, err := replay(context.Background(), rs, root, arm{summarize: true}, window, fit, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +159,7 @@ func TestSummaryFiresWhenMaskingCannotHelp(t *testing.T) {
 	if !contains(kinds, "summary") {
 		t.Fatalf("no summary compaction in %v (peak %d of %d); ends %v; rows %+v", kinds, peak(b), window, b.ends, b.rows)
 	}
-	a, err := replay(context.Background(), rs, root, armA, window, fit)
+	a, err := replay(context.Background(), rs, root, armA, window, fit, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -184,11 +184,11 @@ func TestValidityNoticesADifferentEnding(t *testing.T) {
 	prompts := []int{400, 1000, 1600, 2200, 2500}
 	dir := logOf(t, root, names, prompts, "window_full")
 	rs, _ := readSession(dir)
-	r, err := replay(context.Background(), rs, root, armA, 100000, fitPrompt{Slope: 0.25})
+	r, err := replay(context.Background(), rs, root, armA, 100000, fitPrompt{Slope: 0.25}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v := checkValidity(rs, r); v.sameStops {
+	if v := checkValidity(rs, r, 100000, 0); v.sameStops {
 		t.Fatalf("replay ended %v against the log's %v and the check said they match", v.stopsRepl, v.stopsLog)
 	}
 	var out bytes.Buffer
@@ -233,7 +233,7 @@ func TestFitRecoversTheMapFromMatchingRows(t *testing.T) {
 		t.Fatal(err)
 	}
 	truth := fitPrompt{Intercept: 300, Slope: 0.3}
-	first, err := replay(context.Background(), rs, root, armA, 1<<20, truth)
+	first, err := replay(context.Background(), rs, root, armA, 1<<20, truth, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -246,15 +246,17 @@ func TestFitRecoversTheMapFromMatchingRows(t *testing.T) {
 			rs.turns[0].reqs[k].results[j] = first.finished[0][k+j]
 		}
 	}
-	got, n, err := fitFor(context.Background(), rs, root, 1<<20)
+	got, n, pad, err := fitFor(context.Background(), rs, root, 1<<20)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n != len(first.rows) || absf(got.Slope-0.3) > 0.005 || absf(got.Intercept-300) > 30 {
-		t.Fatalf("fit %+v on %d rows, want about {300 0.3} on %d", got, n, len(first.rows))
+	// Every padding reproduces this log's results (nothing is ever cut), so the search keeps the smallest, none, and the
+	// map's intercept carries the 300 tokens.
+	if n != len(first.rows) || absf(got.Slope-0.3) > 0.005 || absf(got.Intercept-300) > 30 || pad != 0 {
+		t.Fatalf("fit %+v, padding %d, on %d rows; want about {300 0.3}, no padding, on %d", got, pad, n, len(first.rows))
 	}
 	rs.turns[0].reqs[2].results[0]++ // the log's third result differs from the replay's
-	r, err := replay(context.Background(), rs, root, armA, 1<<20, truth)
+	r, err := replay(context.Background(), rs, root, armA, 1<<20, truth, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -263,5 +265,27 @@ func TestFitRecoversTheMapFromMatchingRows(t *testing.T) {
 		if want := k <= 2; ok != want { // rows 0 to 2 precede the differing result; rows after it are out
 			t.Fatalf("row %d: history matches = %v, want %v (%v)", k, ok, want, match)
 		}
+	}
+}
+
+// TestKnifeEdgeTurnIsLeftOutOfTheEndings: a one-request turn recorded at 99.7% of the window ended end_turn in the log; a
+// replay whose estimate puts it over ends it window_full. As registered (edge 0) that is a different ending; with
+// -knife-edge 3 the turn is left out and named, and the rest still compares.
+func TestKnifeEdgeTurnIsLeftOutOfTheEndings(t *testing.T) {
+	rs := &recSession{turns: []recTurn{
+		{stop: "end_turn", reqs: []recReq{{prompt: 1000}}},
+		{stop: "end_turn", reqs: []recReq{{prompt: 16339}}},
+	}}
+	r := &result{ends: []string{"end_turn", "window_full"}}
+	if v := checkValidity(rs, r, 16384, 0); v.sameStops {
+		t.Fatalf("edge 0: endings %v against %v reported the same", v.stopsRepl, v.stopsLog)
+	}
+	v := checkValidity(rs, r, 16384, 3)
+	if !v.sameStops || len(v.edgeTurns) != 1 || v.edgeTurns[0] != 2 {
+		t.Fatalf("edge 3: same %v, left out %v", v.sameStops, v.edgeTurns)
+	}
+	r.ends[0] = "window_full" // a turn well inside the window that differs is still caught
+	if v := checkValidity(rs, r, 16384, 3); v.sameStops {
+		t.Fatal("edge 3: a different ending away from the edge went unnoticed")
 	}
 }

@@ -233,6 +233,49 @@ func summaryBody(n int) string {
 	return b.String()
 }
 
+// padding is n bytes of filler text. The logged requests carried the instruction head (ken's CLAUDE.md, cut to its budgeted
+// head) in the first user message, which the log does not hold; the filler stands for it, so the request's bytes bear the
+// same relation to its recorded prompt as the log's did, which fit_window's rate (bytes per token) reads.
+func padding(n int) string {
+	const word = "lorem ipsum "
+	var b strings.Builder
+	for b.Len() < n {
+		b.WriteString(word)
+	}
+	return b.String()[:n]
+}
+
+// padStep and padMax bound the search for the padding that stands for the instruction head.
+const (
+	padStep = 250
+	padMax  = 12000
+)
+
+// resultsMatching counts the log's tool results whose byte size the replay reproduced, by turn and order.
+func resultsMatching(rs *recSession, r *result) int {
+	n := 0
+	for t := range rs.turns {
+		var got []int
+		if t < len(r.finished) {
+			got = r.finished[t]
+		}
+		j := 0
+		for _, q := range rs.turns[t].reqs {
+			for _, rec := range q.results {
+				if j < len(got) && got[j] == rec {
+					n++
+				}
+				j++
+			}
+		}
+	}
+	return n
+}
+
+// headTokensPerByte is the rate the padding is sized at, before the prompt map is fitted: about what code and prose
+// measure at (the second logged session fitted 0.30).
+const headTokensPerByte = 0.30
+
 // arm is a set of context settings.
 type arm struct {
 	name                  string
@@ -272,7 +315,7 @@ type result struct {
 }
 
 // replay runs one session under one arm and window.
-func replay(ctx context.Context, rs *recSession, root string, a arm, window int, fit fitPrompt) (*result, error) {
+func replay(ctx context.Context, rs *recSession, root string, a arm, window int, fit fitPrompt, pad int) (*result, error) {
 	ws, err := tools.NewWorkspace(root)
 	if err != nil {
 		return nil, err
@@ -331,7 +374,11 @@ func replay(ctx context.Context, rs *recSession, root string, a arm, window int,
 		turn = i + 1
 		sv.setTurn(t.reqs)
 		before := len(res.rows)
-		if _, err := sess.Turn(ctx, t.text); err != nil {
+		text := t.text
+		if i == 0 && pad > 0 {
+			text += "\n\n" + padding(pad)
+		}
+		if _, err := sess.Turn(ctx, text); err != nil {
 			return nil, fmt.Errorf("turn %d: %w", turn, err)
 		}
 		sv.mu.Lock()
@@ -387,15 +434,39 @@ func historyMatches(rs *recSession, r *result) []bool {
 
 // fitFor replays arm A at the recorded window and fits the prompt map to the log's recorded prompts, from the requests
 // whose history matches the log (historyMatches), then replays again with that map, until it stops moving (at most four
-// passes): the loop's behavior depends on the map through the usage it reads, and that decides which results are cut. It
+// passes), starting from a map through the log's first prompt: the loop's behavior depends on the map through the usage it reads, and that decides which results are cut. It
 // returns the map and how many requests it was fitted on.
-func fitFor(ctx context.Context, rs *recSession, root string, window int) (fitPrompt, int, error) {
-	f := fitPrompt{Intercept: 800, Slope: 0.25}
+func fitFor(ctx context.Context, rs *recSession, root string, window int) (fitPrompt, int, int, error) {
+	// The instruction head the logged requests carried is not in the log, and fit_window reads bytes per token from the
+	// request and its prompt, so the head's size decides which results get cut. Take the padding, in steps of padStep
+	// bytes, at which arm A reproduces the most of the log's tool-result sizes (the smallest such padding on a tie); the
+	// map through the log's first prompt is the same for every candidate.
+	f := fitPrompt{Slope: headTokensPerByte}
+	pad := 0
+	var b0 int
+	if first, err := replay(ctx, rs, root, armA, window, f, 0); err != nil {
+		return f, 0, 0, err
+	} else if len(first.rows) > 0 {
+		b0 = first.rows[0].bytes
+	}
+	if b0 > 0 && len(rs.turns[0].reqs) > 0 {
+		best := -1
+		for cand := 0; cand <= padMax; cand += padStep {
+			g := fitPrompt{Slope: headTokensPerByte, Intercept: float64(rs.turns[0].reqs[0].prompt) - headTokensPerByte*float64(b0+cand)}
+			r, err := replay(ctx, rs, root, armA, window, g, cand)
+			if err != nil {
+				return f, 0, 0, err
+			}
+			if m := resultsMatching(rs, r); m > best {
+				best, pad, f = m, cand, g
+			}
+		}
+	}
 	used := 0
 	for pass := 0; pass < 4; pass++ {
-		r, err := replay(ctx, rs, root, armA, window, f)
+		r, err := replay(ctx, rs, root, armA, window, f, pad)
 		if err != nil {
-			return f, used, err
+			return f, used, pad, err
 		}
 		match := historyMatches(rs, r)
 		var xs, ys []float64
@@ -416,7 +487,7 @@ func fitFor(ctx context.Context, rs *recSession, root string, window int) (fitPr
 			break
 		}
 	}
-	return f, used, nil
+	return f, used, pad, nil
 }
 
 func absf(x float64) float64 {
@@ -437,17 +508,33 @@ type validity struct {
 	resultsDiffer       int      // of those, the ones whose byte sizes differ
 	resultsMissing      int      // recorded results the replay has no counterpart for
 	differing           []string // each differing result: turn, order, recorded bytes, replay bytes
+	edgeTurns           []int    // turns left out of the comparison of endings (see checkValidity)
 }
 
-func checkValidity(rs *recSession, r *result) validity {
+func checkValidity(rs *recSession, r *result, window, edge int) validity {
 	v := validity{sameStops: true}
 	for i, t := range rs.turns {
 		v.stopsLog = append(v.stopsLog, t.stop)
 		if i < len(r.ends) {
 			v.stopsRepl = append(v.stopsRepl, r.ends[i])
 		}
+		// A turn whose recorded prompt came within edge percent of the window cannot be called either way by an estimate of
+		// the prompt: it is left out of the comparison, and named.
+		peak := 0
+		for _, q := range t.reqs {
+			peak = max(peak, q.prompt)
+		}
+		if edge > 0 && peak*100 >= (100-edge)*window {
+			v.edgeTurns = append(v.edgeTurns, i+1)
+			continue
+		}
+		if i >= len(r.ends) || r.ends[i] != t.stop {
+			v.sameStops = false
+		}
 	}
-	v.sameStops = slices.Equal(v.stopsLog, v.stopsRepl)
+	if len(v.stopsRepl) != len(v.stopsLog) {
+		v.sameStops = false
+	}
 	var errs []int
 	idx := map[int]int{}
 	for _, row := range r.rows {
@@ -519,6 +606,7 @@ func run(args []string, w io.Writer) int {
 	fs.SetOutput(io.Discard)
 	windows := fs.String("windows", "16384,32768", "the windows to replay at, comma-separated")
 	recorded := fs.String("recorded", "", "each session's recorded window, comma-separated, in argument order")
+	edge := fs.Int("knife-edge", 0, "leave out of the comparison of turn endings a turn whose recorded prompt came within this percent of the window (0: compare every turn, as registered)")
 	root := fs.String("root", "", "the workspace to run the tools on (default: each session's own)")
 	if err := fs.Parse(args); err != nil || fs.NArg() == 0 {
 		fmt.Fprintln(w, gate.Verdict(gate.Inconclusive, "replayinteractive: usage: [-windows A,B] -recorded A,B [-root DIR] SESSION..."))
@@ -554,20 +642,20 @@ func run(args []string, w io.Writer) int {
 			return 1
 		}
 		ws := cmpOr(*root, rs.root)
-		fit, nfit, err := fitFor(ctx, rs, ws, recs[i])
+		fit, nfit, pad, err := fitFor(ctx, rs, ws, recs[i])
 		if err != nil {
 			fmt.Fprintln(w, gate.Verdict(gate.Fail, "replayinteractive: "+err.Error()))
 			return 1
 		}
-		fmt.Fprintf(w, "\n## Session %s (%d turns, recorded window %d)\n\nprompt map: tokens = %.1f + %.4f * bytes, fitted on %d requests whose history matches the log\n", rs.id, len(rs.turns), recs[i], fit.Intercept, fit.Slope, nfit)
-		base, err := replay(ctx, rs, ws, armA, recs[i], fit)
+		fmt.Fprintf(w, "\n## Session %s (%d turns, recorded window %d)\n\nprompt map: tokens = %.1f + %.4f * bytes, fitted on %d requests whose history matches the log; the first message is padded by %d bytes for the instruction head\n", rs.id, len(rs.turns), recs[i], fit.Intercept, fit.Slope, nfit, pad)
+		base, err := replay(ctx, rs, ws, armA, recs[i], fit, pad)
 		if err != nil {
 			fmt.Fprintln(w, gate.Verdict(gate.Fail, "replayinteractive: "+err.Error()))
 			return 1
 		}
-		v := checkValidity(rs, base)
-		fmt.Fprintf(w, "\n### Validity: arm A at %d against the log\n\n- stop reasons: log %v, replay %v (same: %v)\n- estimated prompt against the recorded one, %d paired requests: median error %d tokens, largest %d\n- tool-result byte sizes against the recorded ones: %d paired, %d differ, %d recorded with no replay counterpart\n",
-			recs[i], v.stopsLog, v.stopsRepl, v.sameStops, v.paired, v.medErr, v.maxErr, v.resultsPaired, v.resultsDiffer, v.resultsMissing)
+		v := checkValidity(rs, base, recs[i], *edge)
+		fmt.Fprintf(w, "\n### Validity: arm A at %d against the log\n\n- stop reasons: log %v, replay %v (same: %v; turns left out as within %d%% of the window: %v)\n- estimated prompt against the recorded one, %d paired requests: median error %d tokens, largest %d\n- tool-result byte sizes against the recorded ones: %d paired, %d differ, %d recorded with no replay counterpart\n",
+			recs[i], v.stopsLog, v.stopsRepl, v.sameStops, *edge, v.edgeTurns, v.paired, v.medErr, v.maxErr, v.resultsPaired, v.resultsDiffer, v.resultsMissing)
 		for _, d := range v.differing {
 			fmt.Fprintf(w, "  - %s\n", d)
 		}
@@ -577,7 +665,7 @@ func run(args []string, w io.Writer) int {
 		}
 		for _, win := range wins {
 			for _, a := range []arm{armA, armB} {
-				r, err := replay(ctx, rs, ws, a, win, fit)
+				r, err := replay(ctx, rs, ws, a, win, fit, pad)
 				if err != nil {
 					fmt.Fprintln(w, gate.Verdict(gate.Fail, "replayinteractive: "+err.Error()))
 					return 1

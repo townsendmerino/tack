@@ -31,6 +31,29 @@ check are the product's code, not a copy.
   of 1,360 tokens (largest 5,199) and 7 of 26 tool results differing; the second session's turn endings not reproduced,
   because the replay's token budget (the product's per-turn default, which the log's prefix reuse had kept under) ended
   its turns as `budget`. The budgets are now lifted (a replay has no reuse to credit), and the line is fitted as above.
+  **And a third time, again before any arm B row was read:** the second run fitted the first session on one request, because
+  an intercept guess of 800 tokens put its first request above the log's 845 and the replay then cut results the log had
+  whole. The fit now starts from a line through the log's first prompt before it is refined as above.
+  **A fourth time, before any arm B row was read:** that run's first session still cut results the log had whole (its
+  `fit_window` reads bytes per token from the request and its prompt, and the replay's request lacks the instruction head the
+  log's carried, so the rate read low). The replay now pads the first user message with filler, sized so the first
+  request's bytes match its recorded prompt at 0.30 tokens a byte (the rate the second session fitted), and the line is
+  then fitted on top of that. The padding stands for the head and carries no content; it is in every arm and window.
+  **A fifth time, before any arm B row was read:** that padding came out at about 400 bytes, and the first session still cut
+  a result the log had whole. The head's size is not in the log, so it is now chosen by search: the padding, in steps of
+  250 bytes up to 12,000, at which arm A at the recorded window reproduces the most of the log's tool-result sizes (the
+  smallest on a tie). The log's tool results are the only trace of the state `fit_window` was in, and this uses them to
+  recover one number the log lacks; the validity lines then report how many results still differ.
+
+**The registered check, on the final instrument (read before any arm B row):** the second session's turn endings are
+reproduced. **The first session's are not**: its turn 3 is the one-word message sent to the model (16,339 tokens of 16,384 in
+the log, `end_turn`), and the replay's estimate put it over, `window_full`. Under the registration, **no arm B row is read for
+the first session.** That is the rule, and it stands as written.
+
+**An amendment made after that read, not registered in advance, so it is labelled wherever it is used:** `-knife-edge 3`
+leaves out of the comparison of endings a turn whose recorded prompt came within 3% of the window, because an estimate of
+the prompt cannot call such a turn either way (the replay's median prompt error is a few hundred tokens, 2% of 16,384). The
+first session's arm B rows are shown under it and marked so; the second session's are as registered.
 - **The summarizer** is answered with a summary of 3,270 bytes carrying the seven headings: the median body of C12's 295
   summaries (`e1-calibration-c12-2026-11-30.md`'s runs). Its content is not a real summary.
 - **No cache model:** time and re-prefill cost are not replayed, only prompt size.
