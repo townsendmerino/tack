@@ -2,7 +2,7 @@
 
 <!-- citations-at: fadadb9 -->
 
-Status: **proposed**, 2026-12-01, for the owner's decision. Nothing here is built. Read at tack main `fadadb9`.
+Status: **items 1 and 4 decided yes** (Francis, 2026-12-01 08:17); see "Decisions" at the end. Items 2 and 3 are not decided. Read at tack main `fadadb9`.
 
 ## 0. The question and the recommendation
 
@@ -151,3 +151,12 @@ Two related findings are not part of this decision and are listed so they are no
   line) should say which profile is applied and how old the config the daemon holds is.
 - **Plan mode is the default when `[session] mode` is unset,** so a first request to fix something cannot succeed. That is
   a product decision about the default mode, not this proposal's.
+
+## Decisions
+
+| item | decision | built in |
+|---|---|---|
+| 1. Add `interactive-v1` | **yes** (Francis, 2026-12-01 08:17). Default unchanged (`bundle-v1`); in no eval arm. | `internal/config/config.go:Profiles`; DESIGN §6.3 "Profiles" |
+| 2. A no-model replay of the two sessions | not decided | — |
+| 3. A measured interactive screen | not decided | — |
+| 4. Keep the window the server's; `tack doctor` prints each server's window | **yes** (Francis, 2026-12-01 08:17) | `tack doctor` (its own pull request) |

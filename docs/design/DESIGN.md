@@ -516,6 +516,11 @@ Around the turn:
   set. A measured profile is never edited; a changed combination gets a new name. The E1 runners pin `none` and name
   each arm's settings, so a re-run of a registered arm builds the request it did (design review §5.6; Francis,
   2026-11-30).
+  - **`interactive-v1`** is `bundle-v1` plus `lean_results`, `mask_observations` and `summarize`, for the owner's
+    TUI and daemon sessions, where each turn starts from the turns before it (`docs/design/proposal-interactive-profile-2026-12.md`;
+    Francis, 2026-12-01). It is chosen by name (`[run] profile = "interactive-v1"`), is never a default and is in no
+    eval arm: the three were screened on one-turn tasks only, and no interactive measurement exists. Explicit settings
+    still override it. The window is the server's, not the profile's.
   - **Instructions.** With no `--instructions`, a `tack run` under `instructions_head`, from the profile or the file,
     loads the instruction file's budgeted head, as the measured runs did (they passed `--instructions whole` with it on;
     `internal/eval/pilot/tack.go:RunTack` always passes it, so the arms' requests are unchanged:
