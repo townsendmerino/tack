@@ -1,0 +1,187 @@
+package models
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/townsendmerino/tack/internal/config"
+	"github.com/townsendmerino/tack/internal/server/goinfer/goinfertest"
+)
+
+// TestProbe: each kind of server is reported as `tack doctor` shows it, and the probe never starts or loads anything:
+// an on-demand server that is idle or down is left so (no /tack/start, no start command), and a child is not run.
+func TestProbe(t *testing.T) {
+	ctx := context.Background()
+	dir, err := os.MkdirTemp("/tmp", "tkprobe") // short: a child's admin socket path must fit in 103 bytes
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	tok := filepath.Join(dir, "token")
+	os.WriteFile(tok, []byte("k\n"), 0o600)
+
+	remote := httptest.NewServer(goinfertest.NewScripted("q", 16384))
+	defer remote.Close()
+	idle := &fakeServe{state: "idle", lockKey: "k"}
+	idleTS := httptest.NewServer(idle)
+	defer idleTS.Close()
+	ready := &fakeServe{state: "ready", lockKey: "k"}
+	readyTS := httptest.NewServer(ready)
+	defer readyTS.Close()
+	down := httptest.NewServer(nil)
+	downURL := down.URL
+	down.Close()
+	model := filepath.Join(dir, "m.gguf")
+	os.WriteFile(model, []byte("x"), 0o600)
+
+	cfg := &config.Config{Servers: map[string]config.Server{
+		"remote":       {Kind: config.KindRemote, URL: remote.URL, Model: "q"},
+		"wrong-model":  {Kind: config.KindRemote, URL: remote.URL, Model: "other"},
+		"remote-down":  {Kind: config.KindRemote, URL: downURL},
+		"idle":         {Kind: config.KindRemote, URL: idleTS.URL, TokenFile: tok, Model: "q", OnDemand: true},
+		"ready":        {Kind: config.KindRemote, URL: readyTS.URL, TokenFile: tok, Model: "q", OnDemand: true},
+		"down-start":   {Kind: config.KindRemote, URL: downURL, TokenFile: tok, OnDemand: true, Start: []string{"/nonexistent/start-it"}},
+		"down-nostart": {Kind: config.KindRemote, URL: downURL, TokenFile: tok, OnDemand: true},
+		"child-nomodel": {Kind: config.KindChild, Binary: "/nonexistent/goinfer-serve", ModelPath: filepath.Join(dir, "none.gguf"),
+			Model: "m", Ctx: 4096},
+		"child-nobinary": {Kind: config.KindChild, Binary: "/nonexistent/goinfer-serve", ModelPath: model, Model: "m", Ctx: 4096},
+	}}
+	cases := []struct {
+		name, want string
+		ok         bool
+	}{
+		{"remote", "serves q, window 16384 tokens", true},
+		{"wrong-model", `does not serve "other"`, false},
+		{"remote-down", "goinfer@remote-down", false},
+		{"idle", "on demand, idle; loads at first use", true},
+		{"ready", "serves q, window 16384 tokens", true},
+		{"down-start", "on demand, not running; starts at first use (/nonexistent/start-it)", true},
+		{"down-nostart", "on demand with no start command", false},
+		{"child-nomodel", "model file", false},
+		{"child-nobinary", "goinfer-serve", false},
+		{"absent", `no server "absent"`, false},
+	}
+	for _, c := range cases {
+		line, err := Probe(ctx, cfg, c.name, dir, false, nil)
+		got := line
+		if err != nil {
+			got = err.Error()
+		}
+		if (err == nil) != c.ok || !strings.Contains(got, c.want) {
+			t.Errorf("%s: %q, %v; want ok=%v and %q", c.name, line, err, c.ok, c.want)
+		}
+	}
+	if idle.starts != 0 || idle.state != "idle" {
+		t.Errorf("the probe started the idle server: %d starts, state %s", idle.starts, idle.state)
+	}
+}
+
+// TestProbeKindsAndRefusals: an openai-compatible server is probed through its own client; a token tack serve refuses
+// (401, 403) fails at once; an on-demand server that answers with an error (500) or is not there at all (an unresolvable
+// host) fails, even with a start command, since only a refused connection means "not started yet"; and a ready server is
+// read without being asked to start.
+func TestProbeKindsAndRefusals(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	tok := filepath.Join(dir, "token")
+	if err := os.WriteFile(tok, []byte("k\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	openai := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/models" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Write([]byte(`{"object":"list","data":[{"id":"q","object":"model"}]}`))
+	}))
+	defer openai.Close()
+	refusing := func(status int) string {
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) }))
+		t.Cleanup(ts.Close)
+		return ts.URL
+	}
+	ready := &fakeServe{state: "ready", lockKey: "k"}
+	readyTS := httptest.NewServer(ready)
+	defer readyTS.Close()
+	start := []string{"/nonexistent/start-it"}
+	cfg := &config.Config{Servers: map[string]config.Server{
+		"openai":   {Kind: config.KindOpenAI, URL: openai.URL, Model: "q"},
+		"401":      {Kind: config.KindRemote, URL: refusing(401), TokenFile: tok, OnDemand: true, Start: start},
+		"403":      {Kind: config.KindRemote, URL: refusing(403), TokenFile: tok, OnDemand: true, Start: start},
+		"500":      {Kind: config.KindRemote, URL: refusing(500), TokenFile: tok, OnDemand: true, Start: start},
+		"no-host":  {Kind: config.KindRemote, URL: "http://tack-doctor.invalid:8091", TokenFile: tok, OnDemand: true, Start: start},
+		"ready-od": {Kind: config.KindRemote, URL: readyTS.URL, TokenFile: tok, Model: "q", OnDemand: true, Start: start},
+	}}
+	cases := []struct {
+		name, want string
+		ok         bool
+	}{
+		{"openai", "serves q", true},
+		{"401", "refused the token", false},
+		{"403", "refused the token", false},
+		{"500", "500", false},
+		{"no-host", "tack-doctor.invalid", false},
+		{"ready-od", "serves q, window 16384 tokens", true},
+	}
+	for _, c := range cases {
+		line, err := Probe(ctx, cfg, c.name, dir, false, nil)
+		got := line
+		if err != nil {
+			got = err.Error()
+		}
+		if (err == nil) != c.ok || !strings.Contains(got, c.want) {
+			t.Errorf("%s: %q, %v; want ok=%v and %q", c.name, line, err, c.ok, c.want)
+		}
+	}
+	if ready.starts != 0 {
+		t.Errorf("the ready server was asked to start %d times", ready.starts)
+	}
+}
+
+// TestProbeLoad: with load, a goinfer-child is started from a directory of its own (<name>-doctor, never the daemon's
+// <name>) and its model loaded, once; without load it is not started at all.
+func TestProbeLoad(t *testing.T) {
+	t.Setenv("TACK_FAKE_GOINFER", "1")
+	dir, err := os.MkdirTemp("/tmp", "tkload")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	model := filepath.Join(dir, "m.gguf")
+	if err := os.WriteFile(model, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{Servers: map[string]config.Server{
+		"mac": {Kind: config.KindChild, Binary: os.Args[0], ModelPath: model, Model: "m", Ctx: 8192, Args: []string{"-backend", "cpu"},
+			IdleUnload: config.Duration{Duration: time.Hour}, IdleExit: config.Duration{Duration: time.Hour}},
+	}}
+	line, err := Probe(context.Background(), cfg, "mac", dir, false, nil)
+	if err != nil || !strings.Contains(line, "fit not checked") {
+		t.Fatalf("no load: %q, %v", line, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "goinfer")); !os.IsNotExist(err) {
+		t.Fatalf("no load, yet the child's directory exists: %v", err)
+	}
+	line, err = Probe(context.Background(), cfg, "mac", dir, true, nil)
+	if err != nil || line == "" {
+		t.Fatalf("load: %q, %v", line, err)
+	}
+	var r fakeReport
+	b, err := os.ReadFile(filepath.Join(dir, "goinfer", "mac-doctor", "fake.json"))
+	if err != nil {
+		t.Fatalf("the load's child did not run from mac-doctor: %v", err)
+	}
+	if err := json.Unmarshal(b, &r); err != nil || r.Loads != 1 {
+		t.Fatalf("report %+v, %v", r, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "goinfer", "mac")); !os.IsNotExist(err) {
+		t.Errorf("the load touched the daemon's directory: %v", err)
+	}
+}

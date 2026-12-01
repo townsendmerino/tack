@@ -111,6 +111,9 @@ type Options struct {
 	// VerifyCommands gives a workspace's own verification commands, from the owner's config (config.Config.VerifyCommands):
 	// loop.Config.VerifyCommands for a session in root. Nil gives none.
 	VerifyCommands func(root string) []string
+	// FixTest makes every session a fix task's (tack fix): the named test's command line is done's check
+	// (loop.Config.FixTest). "" for none.
+	FixTest string
 	// BuildAfterEdit builds the package of each .go file an auto-mode session edits or writes, in its shell, and appends the
 	// errors to the result (loop.Config.BuildAfterEdit).
 	BuildAfterEdit bool
@@ -976,6 +979,7 @@ func (c *Core) build(id proto.SessionID, log *store.Log, ws *tools.Workspace, cr
 	if c.opt.VerifyCommands != nil {
 		cfg.VerifyCommands = c.opt.VerifyCommands(ws.Root())
 	}
+	cfg.FixTest = c.opt.FixTest
 	cfg.Approve = approver{bind} // questions wait for permission/respond while a privileged client watches
 	// Every mode but plan gets the edit tools, the shell and the permission engine; the engine decides per mode what asks
 	// (perms.Engine.Decide). Plan is read-only, with neither.

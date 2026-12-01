@@ -63,3 +63,25 @@ func TestVerifyCommandsThroughTheCore(t *testing.T) {
 		}
 	}
 }
+
+// TestFixTestThroughTheCore: Options.FixTest reaches the session: done after an edit is refused until the named test has
+// run, a build not counting, and done then says the test passed.
+func TestFixTestThroughTheCore(t *testing.T) {
+	var ran []string
+	evs, _ := editTurn(t, gitWorkspace(t, ""), func(o *Options) {
+		o.FixTest = "go test -run TestA ."
+		o.Edit = func(root string, _ sandbox.Target) (EditKit, error) {
+			return EditKit{Shell: scriptShell{out: "ok\n", ran: &ran}, Engine: &perms.Engine{Root: root, Sandboxed: true,
+				Path: os.Getenv("PATH")}}, nil
+		}
+	}, goinfertest.Calls("", "r", "read", readA), goinfertest.Calls("", "e", "edit", edit1),
+		goinfertest.Calls("", "b1", "bash", `{"command":"go build ./..."}`), goinfertest.Calls("", "d1", "done", doneIn),
+		goinfertest.Calls("", "b2", "bash", `{"command":"go test -v -run TestA ."}`), goinfertest.Calls("", "d2", "done", doneIn))
+	res := toolResults(evs)
+	if !strings.HasPrefix(res["d1"], loop.FixRefusal+" your change at call 2.") || !strings.HasSuffix(res["d1"], "Run go test -run TestA ., as its own command, then call done.") {
+		t.Errorf("done after a build: %q", res["d1"])
+	}
+	if !strings.HasPrefix(res["d2"], loop.DoneFixPassed) || len(ran) != 2 {
+		t.Errorf("done after the test: %q; ran %q", res["d2"], ran)
+	}
+}

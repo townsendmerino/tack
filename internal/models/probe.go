@@ -1,0 +1,135 @@
+package models
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/townsendmerino/tack/internal/config"
+)
+
+// Probe checks the named server in cfg as `tack doctor` reports it, and says what it found in one line. It starts and
+// loads nothing unless load is set:
+//   - a goinfer-remote or openai-compatible server must answer and serve its model; the line gives the window;
+//   - an on-demand server is asked its state and never started: one that is not up, with a start command, is fine;
+//   - a goinfer-child's binary must pass the version check and its model file must exist. With load, the child is
+//     started and the model loaded, and the line is goinfer's own fit line and decode path; the child is stopped after.
+//
+// A load takes the machine's memory for as long as it lasts: it is the owner's choice, never the default, and the caller
+// must first make sure no daemon is running, whose own child would hold the model too (`tack doctor -load` refuses then).
+// The load's child runs from a directory of its own. Each probe is bounded by ProbeTimeout.
+func Probe(ctx context.Context, cfg *config.Config, name, stateDir string, load bool, hc *http.Client) (string, error) {
+	s, ok := cfg.Servers[name]
+	if !ok {
+		return "", fmt.Errorf("no server %q", name)
+	}
+	ctx, cancel := context.WithTimeout(ctx, ProbeTimeout(s.Kind, load))
+	defer cancel()
+	switch s.Kind {
+	case config.KindChild:
+		// A load gets a directory of its own, so its pidfile, socket and stale-child sweep never touch the daemon's child.
+		dir := filepath.Join(stateDir, "goinfer", name)
+		if load {
+			dir += "-doctor"
+		}
+		return probeChild(ctx, s, dir, load, hc)
+	case config.KindRemote, config.KindOpenAI:
+		tok := ""
+		if s.TokenFile != "" {
+			var err error
+			if tok, err = config.ReadToken(s.TokenFile); err != nil {
+				return "", err
+			}
+		}
+		if s.Kind == config.KindOpenAI {
+			return probeRemote(ctx, NewOpenAI(name, s.URL, tok, s.Model, hc))
+		}
+		if !s.OnDemand {
+			return probeRemote(ctx, NewRemote(name, s.URL, tok, s.Model, hc))
+		}
+		o := NewOnDemand(name, s.URL, tok, s.Model, s.Start, nil, hc)
+		st, err := o.call(ctx, http.MethodGet, "/tack/status")
+		if se, ok := errors.AsType[*serveError](err); ok && (se.Status == http.StatusUnauthorized || se.Status == http.StatusForbidden) {
+			return "", fmt.Errorf("%s refused the token (token_file must match tack serve's [serve] key_file): %w", name, err)
+		}
+		switch {
+		case errors.Is(err, syscall.ECONNREFUSED) && len(s.Start) > 0: // nothing listens: not started yet, which its start command does
+			return fmt.Sprintf("on demand, not running; starts at first use (%s)", strings.Join(s.Start, " ")), nil
+		case errors.Is(err, syscall.ECONNREFUSED):
+			return "", fmt.Errorf("on demand with no start command, and nothing answers at %s: %w", s.URL, err)
+		case err != nil: // up but broken, the wrong URL, TLS, a timeout: not a server waiting to be started
+			return "", fmt.Errorf("on demand: %s: %w", s.URL, err)
+		case st.State == "ready":
+			return probeRemote(ctx, o.Remote)
+		case st.State == "idle" || st.State == "loading" || st.State == "busy":
+			line := "on demand, " + st.State + "; loads at first use"
+			if st.Message != "" {
+				line += " (" + st.Message + ")"
+			}
+			return line, nil
+		default:
+			return "", fmt.Errorf("on demand, state %q: %s", st.State, st.Message)
+		}
+	}
+	return "", fmt.Errorf("server %q has kind %q", name, s.Kind)
+}
+
+// ProbeTimeout bounds one server's probe: a model load (a goinfer-child under load) gets 10 minutes, every other probe,
+// a load or not, 30 seconds.
+func ProbeTimeout(kind string, load bool) time.Duration {
+	if load && kind == config.KindChild {
+		return 10 * time.Minute
+	}
+	return 30 * time.Second
+}
+
+func probeRemote(ctx context.Context, r *Remote) (string, error) {
+	if _, err := r.Ensure(ctx); err != nil {
+		return "", err
+	}
+	if w := r.Window(); w > 0 {
+		return fmt.Sprintf("serves %s, window %d tokens", r.Model(), w), nil
+	}
+	return fmt.Sprintf("serves %s (it does not say its window)", r.Model()), nil
+}
+
+func probeChild(ctx context.Context, s config.Server, dir string, load bool, hc *http.Client) (string, error) {
+	if _, err := os.Stat(s.ModelPath); err != nil {
+		return "", fmt.Errorf("model file: %w", err)
+	}
+	sup, err := NewSupervisor(ChildConfig{Binary: s.Binary, ModelPath: s.ModelPath, Model: s.Model, Ctx: s.Ctx, Args: s.Args,
+		Dir: dir, IdleUnload: s.IdleUnload.Duration, IdleExit: s.IdleExit.Duration, HTTPClient: hc, Admission: true,
+		AllowDevel: s.AllowDevel})
+	if err != nil {
+		return "", err
+	}
+	if !load {
+		sup.mu.Lock()
+		err := sup.checkBinary(ctx)
+		sup.mu.Unlock()
+		if err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("%s and %s are there; fit not checked (tack doctor -load loads it)", filepath.Base(sup.cfg.Binary),
+			filepath.Base(s.ModelPath)), nil
+	}
+	defer sup.Stop()
+	if _, err := sup.Ensure(ctx); err != nil {
+		return "", err
+	}
+	p, _ := sup.Plan()
+	line := strings.TrimSpace(p.FitLine)
+	if line == "" {
+		line = "loaded; goinfer printed no fit line"
+	}
+	if p.DecodePath != "" {
+		line += "; decode path " + p.DecodePath
+	}
+	return line, nil
+}

@@ -1684,8 +1684,15 @@ and small, because tack's session model was drawn close to ACP's.
 - `tack sessions list|show|attach|fork|export`, `tack ctx <session>` (the context ledger), `tack usage [--since]`.
 - `tack models list|load|unload`, `tack servers add|list`.
 - `tack halt`, `tack resume`, `tack daemon start|stop|status|install|uninstall|logs`.
-- `tack doctor` — model servers and their fit, ken's model and index, the sandbox, instruction files and their token
-  sizes against the window. ken's `doctor` and goinfer's `serve check` are the models.
+- `tack doctor` — one line each, ok, FAIL or n/a: the config, the halt file, the daemon, each configured server
+  (answering and serving its model; an on-demand server counts as "not started yet" only when nothing listens;
+  never started, and a child's model loaded only under `-load`, which prints goinfer's own fit line, runs the child
+  from a directory of its own and refuses while a daemon is up), ken's index for the workspace, the sandbox, and the
+  workspace's build check run in the sandbox within `-cap`. The build check is `go build -o /dev/null ./...`, so it
+  writes nothing into the workspace. A failed build check says whether the environment caused it
+  (`internal/shell/envfail.go:EnvironmentFailure`: only a missing program or the Go toolchain's own unindented `go:`
+  line), it ran to the cap, or the code caused it. Built (`cmd/tack/doctor.go`); instruction files and their token
+  sizes against the window are not reported yet. ken's `doctor` and goinfer's `serve check` are the models.
 - `tack acp`, `tack eval …` (§15), `tack eval models` (E0).
 
 **TUI** (Bubble Tea): the transcript; a multi-line composer where `@` completes files and symbols from ken and `/` runs
@@ -2237,6 +2244,46 @@ calibration pre-registration (C9) before it runs.
 | 4 | restart from notes, not stop | M | on `stop_repeats` or a nearly full window, start a fresh conversation with the task and the notes block instead of ending the run | runs that end on `repeat_loop` or a full window with no edit |
 | 5 | best of N, with the task's test as verifier | M (wall time) | k independent attempts (fresh context, a different seed), keeping the first that passes the task's own named test | harder tasks at about 1/3 a run: 3 independent attempts would give about 70%. A screen reports the per-attempt rate and any-of-k, and the verifier is only the named test a user would have |
 | 6 | a plan turn before edits | S | one short "write your plan" turn, then execution | exploration without a plan, ending in loops |
+
+**Candidate 1 as built is a command, not a `[run]` setting** (`cmd/tack/fix.go:fixCmd`; proposal-design-review-2026-11-09
+§6, feature 2). `tack fix [-task TEXT] "<test command>"`:
+- **Before the session.** The test, which must be one command running one program, is run in the sandbox. If it passes,
+  or runs no test (a `-run` that matches nothing), tack says so and stops.
+- **The first message.** Otherwise the session starts in auto mode. Its first message carries the task, the test and the
+  test's failing output (about 6 KiB at most, start and end kept). ken's hits come through `inject_context`'s path,
+  which searches with that message. `tack fix` turns that injection on whatever `[run]` says, so a fix run is not the
+  same arm as a `tack run` with the same config.
+- **`done`'s check** (`loop.Config.FixTest`). After a change, `done` is refused until a call has run the named test since
+  (`loop.RunsTest`: the same program with the test's arguments in order, with no flag added that changes what runs, such
+  as a second `-run`, `-skip`, `-list`, `-exec`, `-count=0`, pytest's `-k`, `--deselect` or `--collect-only`). `done`
+  then says whether that run passed. The check does not follow a `cd`, so it is a report.
+- **The verdict.** After the session tack runs the test again. A pass needs exit 0, some test run (go test's
+  `[no tests to run]` counts only when no package ran one) and not only skips. tack also reads the workspace's test
+  files against what they were before the session (`loop.SnapshotTests`). A named test that was removed, renamed (even
+  to a name the pattern still matches), skipped or changed in its body makes the run no pass. Other edits to test
+  files are listed beside the verdict. The exit code is 0 for a pass; otherwise it is the session's own code when that
+  was not 0, else 10.
+- **With `best_of`**, an attempt counts only by its changes to files that are not tests. The first attempt whose
+  non-test change makes the named test pass, unchanged, is kept.
+
+It is not an eval arm. It does not yet hand off to `[run] handoff`.
+
+**A worked example, from the tier-0 tests' behavior (`cmd/tack/fix_test.go`); not a real run, so no output is quoted.**
+In a Go module where `TestA` in `pkg/a_test.go` fails, `tack fix "go test -run TestA ./pkg"` runs the test first and
+sees exit 1. The first message is `This test fails: go test -run TestA ./pkg (run from the repository root). Find the
+cause in the code it exercises and fix it, then run the test and call done.` followed by the failing output in a fenced
+block.
+- Suppose the model edits `pkg/a.go` and calls `done` without running the test. `done` is refused (`done refused: the
+  test this task fixes has not run since your change at call N … Run go test -run TestA ./pkg, as its own command, then
+  call done.`).
+- A `go build ./...` does not lift that refusal; `go test -v -run TestA ./pkg` does.
+- After the session tack runs the test once more and exits 0 with `tack fix: go test -run TestA ./pkg passes now`.
+- If the model had instead weakened `TestA`'s assertion or added `t.Skip()`, the verdict would be `the change touched
+  the named test (changed TestA in pkg/a_test.go)`, and the exit code 10.
+
+For pytest the named test is a node id: `tack fix "pytest tests/test_m.py::test_x"` names `test_x` alone. Editing
+`test_y` in the same file is reported beside the verdict, while a `@pytest.mark.skip` on `test_x` makes the run no
+pass. A summary of only skips (`1 skipped`) is no pass either.
 
 Costs: S is about a day of product code with tier-0 tests; M is several days. A candidate's screen states its own
 wall time.
