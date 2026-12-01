@@ -65,7 +65,7 @@ func usage(w io.Writer) {
   tack run [flags] "<question>"   answer a question about a repository (read-only tools)
   tack fix [-task TEXT] "<test command>"
                                   make a failing test pass: an edit task (macOS) whose done check is that test; exit 0
-                                  when it passes after, 10 when it still fails
+                                  when it passes after, unchanged; else the session's own exit code, or 10
   tack eval models -manifest FILE -out DIR [-arm NAME] [-fit-only]
                                   E0, the model survey (docs/measurements/e0-preregistration-2026-10-16.md)
   tack daemon run|start|stop|status [-config FILE]

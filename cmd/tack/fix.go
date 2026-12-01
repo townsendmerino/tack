@@ -8,9 +8,12 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/townsendmerino/tack/internal/core"
 	"github.com/townsendmerino/tack/internal/halt"
@@ -112,92 +115,199 @@ type fixRun struct {
 	attempt        func(prompt string, out io.Writer) int // one session on prompt, its exit code
 }
 
-// run runs the named test in the sandbox; if it passes, it says so and stops. Otherwise it starts the session (or
-// best_of's attempts, the first whose named test passes kept) with the task, the failing output and the test, and
-// after it runs the test once more: that run is the verdict, and the exit code is exitOK when it passes. When it fails,
-// the session's own code stands when that was not exitOK, else exitStillFails.
+// run runs the named test in the sandbox: if it passes, or runs no test, it says so and stops. Otherwise it reads the
+// workspace's test files (loop.SnapshotTests) and starts the session (or best_of's attempts, the first kept whose
+// non-test change makes the named test pass) with the task, the failing output and the test. After it, it runs the test
+// once more: that run is the verdict. The test passing is a pass only when the named test itself was not removed,
+// renamed, skipped or changed; other test-file edits are reported. The exit code is exitOK for a pass; otherwise the
+// session's own code when that was not exitOK, else exitStillFails.
 func (f fixRun) run(ctx context.Context, stdout, stderr io.Writer) int {
-	res, why := runTest(ctx, f.edit, f.ws, f.test)
+	res, test, why := runTest(ctx, f.edit, f.ws, f.test)
 	switch {
 	case why != "":
 		fmt.Fprintf(stderr, "tack fix: %s\n", why)
 		return exitError
+	case ranNoTests(res.Output):
+		fmt.Fprintf(stderr, "tack fix: %s ran no tests: check the test's name or pattern\n", f.test)
+		return exitUsage
 	case passed(res):
 		fmt.Fprintf(stderr, "tack fix: %s already passes; there is nothing to fix\n", f.test)
 		return exitOK
 	}
+	snap, err := loop.SnapshotTests(f.ws)
+	if err != nil {
+		fmt.Fprintf(stderr, "tack fix: reading the test files: %v\n", err)
+		return exitError
+	}
+	g := testGuard{snap: snap, isNamed: namedTests(test)}
 	prompt := fixPrompt(f.test, f.task, res.Output)
 	one := func(_ int, out io.Writer) int { return f.attempt(prompt, out) }
 	code := 0
 	if f.bestOf > 1 {
-		code = bestOfWith(ctx, f.bestOf, f.ws, testVerifier(f.edit, f.test), one, stdout, stderr)
+		code = bestOfWith(ctx, f.bestOf, f.ws, testVerifier(f.edit, f.test, g), one, stdout, stderr)
 	} else {
 		code = one(1, stdout)
 	}
 	if ctx.Err() != nil {
 		return code
 	}
-	res, why = runTest(ctx, f.edit, f.ws, f.test)
-	switch {
-	case why != "":
+	res, _, why = runTest(ctx, f.edit, f.ws, f.test)
+	if why != "" {
 		fmt.Fprintf(stderr, "tack fix: after the session: %s\n", why)
 		return exitError
+	}
+	named, others, err := g.check()
+	if len(others) > 0 {
+		fmt.Fprintf(stderr, "tack fix: other changes to test files: %s\n", strings.Join(others, "; "))
+	}
+	switch {
+	case err != nil:
+		fmt.Fprintf(stderr, "tack fix: reading the test files after the session: %v\n", err)
+		return exitError
+	case len(named) > 0:
+		fmt.Fprintf(stderr, "tack fix: the change touched the named test (%s): no verdict from it counts\n", strings.Join(named, "; "))
 	case passed(res):
 		fmt.Fprintf(stderr, "tack fix: %s passes now\n", f.test)
 		return exitOK
+	default:
+		fmt.Fprintf(stderr, "tack fix: %s still fails (%s)\n", f.test, failure(res))
 	}
-	fmt.Fprintf(stderr, "tack fix: %s still fails (%s)\n", f.test, failure(res))
 	if code != exitOK {
 		return code
 	}
 	return exitStillFails
 }
 
-// runTest runs test in ws through a fresh edit kit's sandboxed shell, as bash would, and returns its result, or why it
-// could not run: the kit could not be made, the test is not one command (loop.RunsTest), or the run was stopped.
-func runTest(ctx context.Context, edit func(string, sandbox.Target) (core.EditKit, error), ws, test string) (shell.Result, string) {
+// testGuard is the named test as it was before the session: the workspace's test files, and which test names are named.
+type testGuard struct {
+	snap    *loop.TestSnapshot
+	isNamed func(string) bool
+}
+
+// check is what the change did to the test files: to the named test, and otherwise.
+func (g testGuard) check() (named, others []string, err error) { return g.snap.Changes(g.isNamed) }
+
+// namedTests says which test names the named test runs, as far as tack can tell from its arguments: go test's -run
+// pattern (its top level, before any /), pytest's node ids (file.py::name). Anything else (no -run, pytest -k, another
+// runner) names every test, so any change to one counts against the verdict.
+func namedTests(test perms.Simple) func(string) bool {
+	args := test.Args
+	switch name := filepath.Base(test.Name); {
+	case name == "go":
+		pattern := ""
+		for i, a := range args {
+			switch {
+			case a == "-run" || a == "--run":
+				if i+1 < len(args) {
+					pattern = args[i+1]
+				}
+			case strings.HasPrefix(a, "-run=") || strings.HasPrefix(a, "--run="):
+				_, pattern, _ = strings.Cut(a, "=")
+			}
+		}
+		top, _, _ := strings.Cut(pattern, "/")
+		re, err := regexp.Compile(top)
+		if pattern == "" || err != nil {
+			return nil
+		}
+		return re.MatchString
+	case name == "pytest" || name == "py.test" || slices.Contains(args, "pytest"):
+		if slices.Contains(args, "-k") || slices.ContainsFunc(args, func(a string) bool { return strings.HasPrefix(a, "-k=") }) {
+			return nil
+		}
+		var names []string
+		for _, a := range args {
+			if _, id, ok := strings.Cut(a, "::"); ok {
+				parts := strings.Split(id, "::")
+				leaf, _, _ := strings.Cut(parts[len(parts)-1], "[")
+				names = append(names, leaf)
+			}
+		}
+		if len(names) == 0 {
+			return nil
+		}
+		return func(n string) bool { return slices.Contains(names, n) }
+	}
+	return nil
+}
+
+// runTest runs test in ws through a fresh edit kit's sandboxed shell, as bash would, and returns its result and the test
+// as the kit's engine parses it, or why it could not run: the kit could not be made or has no engine to check the test
+// with, the test is not one command (loop.RunsTest), or the run was stopped.
+func runTest(ctx context.Context, edit func(string, sandbox.Target) (core.EditKit, error), ws, test string) (shell.Result, perms.Simple, string) {
 	kit, err := edit(ws, sandbox.Target{Mark: sandbox.NewMark("f"), Since: time.Now()})
 	if err != nil {
-		return shell.Result{}, "the test cannot run: " + err.Error()
+		return shell.Result{}, perms.Simple{}, "the test cannot run: " + err.Error()
 	}
 	if kit.Close != nil {
 		defer kit.Close()
 	}
-	if kit.Engine != nil && !loop.RunsTest(kit.Engine, test, test) {
-		return shell.Result{}, fmt.Sprintf("%q is not one command running one program with literal arguments: give the test command itself", test)
+	if kit.Engine == nil {
+		return shell.Result{}, perms.Simple{}, "the test cannot run: the sandbox has no permission engine to check it with"
 	}
+	if !loop.RunsTest(kit.Engine, test, test) {
+		return shell.Result{}, perms.Simple{}, fmt.Sprintf("%q is not one command running one program with literal arguments: give the test command itself", test)
+	}
+	parsed := kit.Engine.Analyze(test)[0]
 	res, err := kit.Shell.Run(shell.WithApproval(ctx, perms.ByMode), test, fixTestTimeout)
 	switch {
 	case err != nil:
-		return res, "the test did not run: " + err.Error()
+		return res, parsed, "the test did not run: " + err.Error()
 	case res.Stopped != "":
-		return res, "the test was stopped: " + res.Stopped
+		return res, parsed, "the test was stopped: " + res.Stopped
 	}
-	return res, ""
+	return res, parsed, ""
 }
 
-// passed reports whether a run of the named test passed: exit 0, and go test did not say it ran no test (a -run that
-// matches nothing, a deleted test file).
+// pytestCounts matches pytest's summary counts: "1 passed", "2 skipped".
+var pytestCounts = regexp.MustCompile(`\b\d+ (passed|skipped)\b`)
+
+// ranNoTests reports whether a run of the named test ran no test: go test said so for every package it ran
+// (loop.RanNoTests), or pytest did.
+func ranNoTests(output string) bool {
+	return loop.RanNoTests(output) || strings.Contains(output, "no tests ran")
+}
+
+// passed reports whether a run of the named test passed: exit 0, some test ran, and not only skips (pytest's summary
+// with skips and no passes, go test -v's SKIP lines with no PASS).
 func passed(res shell.Result) bool {
-	return res.Exit == 0 && !strings.Contains(res.Output, "[no tests to run]") && !strings.Contains(res.Output, "[no test files]")
+	if res.Exit != 0 || ranNoTests(res.Output) {
+		return false
+	}
+	counts := map[string]bool{}
+	for _, m := range pytestCounts.FindAllStringSubmatch(res.Output, -1) {
+		counts[m[1]] = true
+	}
+	onlySkips := counts["skipped"] && !counts["passed"] ||
+		strings.Contains(res.Output, "--- SKIP: ") && !strings.Contains(res.Output, "--- PASS: ")
+	return !onlySkips
 }
 
 func failure(res shell.Result) string {
-	if res.Exit == 0 {
+	switch {
+	case res.Exit != 0:
+		return fmt.Sprintf("exit %d", res.Exit)
+	case ranNoTests(res.Output):
 		return "it ran no tests"
 	}
-	return fmt.Sprintf("exit %d", res.Exit)
+	return "it only skipped"
 }
 
-// testVerifier is best_of's verifier for tack fix: any changed file counts, and the named test must pass.
-func testVerifier(edit func(string, sandbox.Target) (core.EditKit, error), test string) verifier {
-	return verifier{counted: func(cs []change) []change { return cs }, none: "no file changed",
+// testVerifier is best_of's verifier for tack fix: only changes to files that are not tests count, so an attempt that
+// changed only tests is not kept, and the named test must pass unchanged (testGuard).
+func testVerifier(edit func(string, sandbox.Target) (core.EditKit, error), test string, g testGuard) verifier {
+	return verifier{counted: func(cs []change) []change {
+		return slices.DeleteFunc(slices.Clone(cs), func(c change) bool { return loop.IsTestFile(c.path) })
+	}, none: "no file but tests changed",
 		check: func(ctx context.Context, ws string, _ []change) (bool, string) {
-			res, why := runTest(ctx, edit, ws, test)
-			switch {
-			case why != "":
+			res, _, why := runTest(ctx, edit, ws, test)
+			if why != "" {
 				return false, why
-			case passed(res):
+			}
+			if named, _, err := g.check(); err != nil || len(named) > 0 {
+				return false, fmt.Sprintf("the attempt touched the named test (%s %v)", strings.Join(named, "; "), err)
+			}
+			if passed(res) {
 				return true, test
 			}
 			return false, test + ": " + failure(res)
@@ -216,13 +326,25 @@ func fixPrompt(test, task, output string) string {
 	return b.String()
 }
 
-// trimOutput is out cut to about max bytes on line boundaries: its first quarter and its last three quarters, where an
-// assertion and its trace usually are, with a line saying how much was cut between them.
+// trimMark is the most a trimOutput marker line takes.
+const trimMark = 40
+
+// trimOutput is out cut to at most max bytes on line boundaries, or rune boundaries where a cut part has no line break:
+// its first quarter and its last three quarters, where an assertion and its trace usually are, with a line saying how
+// much was cut between them.
 func trimOutput(out string, max int) string {
 	if len(out) <= max {
 		return out
 	}
-	head, tail := out[:max/4], out[len(out)-max*3/4:]
+	room := max - trimMark
+	h, t := room/4, len(out)-room*3/4
+	for h > 0 && !utf8.RuneStart(out[h]) {
+		h--
+	}
+	for t < len(out) && !utf8.RuneStart(out[t]) {
+		t++
+	}
+	head, tail := out[:h], out[t:]
 	if i := strings.LastIndexByte(head, '\n'); i >= 0 {
 		head = head[:i+1]
 	}

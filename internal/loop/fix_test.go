@@ -92,3 +92,35 @@ func TestFixDoneCheck(t *testing.T) {
 		t.Error("outside a fix task, refuses follows verify_done")
 	}
 }
+
+// TestRunsTestRefusesSelectionFlags: an added flag that changes which tests run or how (a second -run, -skip, -list,
+// -exec, -count=0; pytest's -k, --deselect, --collect-only) makes a call not a run of the named test, in either spelling;
+// a flag the test already had, or one that changes neither, is allowed.
+func TestRunsTestRefusesSelectionFlags(t *testing.T) {
+	bin := fakeTools(t, "pytest")
+	eng := &perms.Engine{Root: t.TempDir(), Sandboxed: true, Path: bin + string(os.PathListSeparator) + os.Getenv("PATH")}
+	const goTest, pyTest = "go test -run TestX ./p", "pytest tests/test_a.py::test_x"
+	for _, c := range []struct {
+		test, cmd string
+		want      bool
+	}{
+		{goTest, "go test -run TestX -run Nope ./p", false},
+		{goTest, "go test -run TestX -run=Nope ./p", false},
+		{goTest, "go test --run=Nope -run TestX ./p", false},
+		{goTest, "go test -run TestX -skip TestX ./p", false},
+		{goTest, "go test -run TestX -list . ./p", false},
+		{goTest, "go test -run TestX -exec true ./p", false},
+		{goTest, "go test -run TestX -count=0 ./p", false},
+		{goTest, "go test -run TestX -count 0 ./p", false},
+		{goTest, "go test -run TestX -count=1 -v -race ./p", true},
+		{pyTest, "pytest -k nothing tests/test_a.py::test_x", false},
+		{pyTest, "pytest --deselect tests/test_a.py::test_x tests/test_a.py::test_x", false},
+		{pyTest, "pytest --collect-only tests/test_a.py::test_x", false},
+		{pyTest, "pytest -x -q tests/test_a.py::test_x", true},
+		{"pytest -k fast tests", "pytest -k fast -x tests", true},
+	} {
+		if got := RunsTest(eng, c.test, c.cmd); got != c.want {
+			t.Errorf("%q for %q: %v, want %v", c.cmd, c.test, got, c.want)
+		}
+	}
+}

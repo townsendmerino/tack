@@ -412,8 +412,8 @@ func (v *verifyState) fixFinish() string {
 // with literal arguments (any other test is run by nothing), and nothing that could hide its exit status: no pipe,
 // every simple command a cd or the test, and the test once. A call runs the test when it runs the same program,
 // resolved, with the test's arguments in order, others allowed between them (go test -v -run TestX ./p runs go test
-// -run TestX ./p). It does not follow a cd: the done check it serves is a report, and tack fix runs the test itself
-// after the turn. Without an engine nothing does.
+// -run TestX ./p) unless they change what runs (addsSelection). It does not follow a cd: the done check it serves is a
+// report, and tack fix runs the test itself after the turn. Without an engine nothing does.
 func RunsTest(eng *perms.Engine, test, command string) bool {
 	if eng == nil || perms.HasPipe(command) {
 		return false
@@ -426,7 +426,7 @@ func RunsTest(eng *perms.Engine, test, command string) bool {
 	for _, s := range eng.Analyze(command) {
 		switch {
 		case s.Builtin == "cd":
-		case s.Program == want[0].Program && hasInOrder(s, want[0].Args):
+		case s.Program == want[0].Program && hasInOrder(s, want[0].Args) && !addsSelection(s.Args, want[0].Args):
 			ran++
 		default:
 			return false
@@ -447,4 +447,39 @@ func hasInOrder(s perms.Simple, args []string) bool {
 		}
 	}
 	return i == len(args)
+}
+
+// selectionFlags are test-runner flags that change which tests run, or whether and how: go test's (-run, -skip, -list,
+// -exec) and pytest's (-k, --deselect, --collect-only and its short --co).
+var selectionFlags = []string{"-run", "-skip", "-list", "-exec", "-k", "--deselect", "--collect-only", "--co"}
+
+// addsSelection reports whether a call's args change what the named test's args select: a selection flag more often
+// than the test has it (a second -run wins over the first), in either spelling (-run=X, go's --run), or -count 0, which
+// runs nothing.
+func addsSelection(args, test []string) bool {
+	count := func(as []string) map[string]int {
+		m := map[string]int{}
+		for _, a := range as {
+			name, _, _ := strings.Cut(a, "=")
+			if strings.HasPrefix(name, "--") && slices.Contains(selectionFlags, name[1:]) {
+				name = name[1:]
+			}
+			if slices.Contains(selectionFlags, name) {
+				m[name]++
+			}
+		}
+		return m
+	}
+	had := count(test)
+	for name, n := range count(args) {
+		if n > had[name] {
+			return true
+		}
+	}
+	for i, a := range args {
+		if a == "-count=0" || a == "--count=0" || (a == "-count" || a == "--count") && i+1 < len(args) && args[i+1] == "0" {
+			return true
+		}
+	}
+	return false
 }
