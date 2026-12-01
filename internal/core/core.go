@@ -147,6 +147,9 @@ type Options struct {
 	LeanResults bool
 	// RecentlyChanged gives every session the recently_changed tool (tools.Options.RecentlyChanged).
 	RecentlyChanged bool
+	// History gives every session the history tool over its own log, and points masked stubs and summaries at it
+	// (tools.Options.History, loop.Config.History).
+	History bool
 	// FindRelated gives every session the find_related tool when its searcher can answer it (tools.Options.FindRelated).
 	FindRelated bool
 	// CompactAtCliff makes the loop react when stuck (loop.Config.CompactAtCliff; calibration §16.2).
@@ -998,11 +1001,15 @@ func (c *Core) build(id proto.SessionID, log *store.Log, ws *tools.Workspace, cr
 		s.mapRoot = ws.Root()
 	}
 	symbols, _ := searcher.(tools.Symbols)
+	var ownLog tools.HistoryReader // the history tool's source: this session's own log, and no other (Options.History)
+	if c.opt.History {
+		ownLog = func() ([]proto.Event, error) { return c.opt.Store.Events(id, 0) }
+	}
 	ro := tools.Options{Searcher: searcher, Symbols: symbols, LeanResults: c.opt.LeanResults, RecentlyChanged: c.opt.RecentlyChanged,
-		FindRelated: c.opt.FindRelated, CodeMode: c.opt.CodeMode}
+		FindRelated: c.opt.FindRelated, CodeMode: c.opt.CodeMode, History: ownLog}
 	to := ro // the session's tools; auto mode widens them
 	cfg := loop.Config{Source: src, Tools: tools.New(ro), ReadLines: ro.WholeReadLines(), WS: ws, Log: log,
-		Blobs: c.opt.Store.Blobs, Budget: c.opt.Budget, Sampling: c.opt.Sampling, Emit: bind.emitTurn, Record: bind.recordTurn, FitWindow: c.opt.FitWindow, FitReplyTokens: c.opt.FitReplyTokens, StopRepeats: c.opt.StopRepeats, MaskObservations: c.opt.MaskObservations, Summarize: c.opt.Summarize, SummaryRetrieve: c.opt.SummaryRetrieve, Searcher: retrieve, CompactAtCliff: c.opt.CompactAtCliff, WidenRepeats: c.opt.WidenRepeats, ResultNotes: c.opt.ResultNotes,
+		Blobs: c.opt.Store.Blobs, Budget: c.opt.Budget, Sampling: c.opt.Sampling, Emit: bind.emitTurn, Record: bind.recordTurn, FitWindow: c.opt.FitWindow, FitReplyTokens: c.opt.FitReplyTokens, StopRepeats: c.opt.StopRepeats, MaskObservations: c.opt.MaskObservations, Summarize: c.opt.Summarize, History: c.opt.History, SummaryRetrieve: c.opt.SummaryRetrieve, Searcher: retrieve, CompactAtCliff: c.opt.CompactAtCliff, WidenRepeats: c.opt.WidenRepeats, ResultNotes: c.opt.ResultNotes,
 		VerifyDone: c.opt.VerifyDone, RestateTask: c.opt.RestateTask, TripwireLimit: c.opt.TripwireThreshold,
 		CodeModeHint: c.opt.CodeModeHint}
 	if c.opt.VerifyCommands != nil {
@@ -1027,7 +1034,7 @@ func (c *Core) build(id proto.SessionID, log *store.Log, ws *tools.Workspace, cr
 		to = tools.Options{Searcher: searcher, Symbols: symbols, Write: true, Shell: kit.Shell, Done: c.opt.EditTask,
 			EditMessages: c.opt.EditMessages, RefuseDuplicateEdits: c.opt.RefuseDuplicateEdits, LineEdits: c.opt.EditLines,
 			CurrentSymbol: c.currentSymbol(ws.Root(), symbols), EditTolerances: c.opt.EditTolerances, LeanResults: c.opt.LeanResults,
-			RecentlyChanged: c.opt.RecentlyChanged, FindRelated: c.opt.FindRelated, CodeMode: c.opt.CodeMode}
+			RecentlyChanged: c.opt.RecentlyChanged, FindRelated: c.opt.FindRelated, CodeMode: c.opt.CodeMode, History: ownLog}
 		cfg.Tools = tools.New(to)
 		if kit.Engine != nil {
 			kit.Engine.EnvExtra = repoEnv // the extra variables the owner trusted the repository to add to its commands
