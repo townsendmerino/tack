@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -354,12 +355,18 @@ func sessionInstructions(opts *core.Options, run *config.Run) {
 }
 
 // configStale is the daemon's check that the config file at path is still the one it loaded, whose digest was digest
-// (core.Options.ConfigStale): "" while it is, else why not and what to do. Reloading under running sessions is not safe
+// ("" when it loaded none) (core.Options.ConfigStale): "" while it is, else why not and what to do. A file that appears
+// or disappears since counts as a change. Reloading under running sessions is not safe
 // (the core's options are read without a lock), so a changed file is reported and new sessions are refused instead.
 func configStale(path, digest string) func() string {
 	return func() string {
 		now, err := config.FileDigest(path)
 		switch {
+		case digest == "" && errors.Is(err, fs.ErrNotExist):
+			return "" // no file at start, and still none
+		case digest == "" && err == nil:
+			return fmt.Sprintf("%s appeared since the daemon started without one, and the daemon still runs without it; "+
+				"restart it to use it: tack daemon stop", path)
 		case err != nil:
 			return fmt.Sprintf("the daemon's config file %s cannot be read now (%v), so new sessions would not get the config "+
 				"it names; restart the daemon: tack daemon stop", path, err)

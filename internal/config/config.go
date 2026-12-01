@@ -48,7 +48,7 @@ type Config struct {
 	Verify []Verify `toml:"verify"`
 	// Digest is the SHA-256, in hex, of the file's bytes as Load decoded them: what a daemon compares the file with
 	// later (FileDigest) to tell that it runs with an older config. It is not a setting.
-	Digest string `toml:"-"`
+	Digest string `toml:"-" json:"-"`
 }
 
 // Verify is one [[verify]] entry: command lines that verify a change in one workspace (make check, ./scripts/test.sh).

@@ -683,10 +683,8 @@ func (c *Core) dispatch(cn *conn, req proto.Request) (any, *proto.Error) {
 		if perr != nil {
 			return nil, perr
 		}
-		if c.opt.ConfigStale != nil {
-			if why := c.opt.ConfigStale(); why != "" {
-				return nil, &proto.Error{Code: proto.CodeConfigChanged, Message: why}
-			}
+		if perr := c.configRefusal(); perr != nil {
+			return nil, perr
 		}
 		id, err := c.newSession(p)
 		var pe *proto.Error
@@ -837,6 +835,9 @@ func (c *Core) session(id proto.SessionID) (*session, *proto.Error) {
 	}
 	if ok {
 		return s, nil // another connection reopened it while this one waited
+	}
+	if perr := c.configRefusal(); perr != nil { // a reopened session would run with this core's config
+		return nil, perr
 	}
 	s, perr := c.reopen(id)
 	if perr != nil {
@@ -1661,4 +1662,16 @@ func (c *Core) verifyBuild(root string) string {
 		return ""
 	}
 	return c.opt.VerifyBuild(root)
+}
+
+// configRefusal is the refusal of anything that would build a session with this core's options after the config file
+// changed (Options.ConfigStale): session/new, a reopen and a fork. nil while the config is current, or with no check.
+func (c *Core) configRefusal() *proto.Error {
+	if c.opt.ConfigStale == nil {
+		return nil
+	}
+	if why := c.opt.ConfigStale(); why != "" {
+		return &proto.Error{Code: proto.CodeConfigChanged, Message: why}
+	}
+	return nil
 }

@@ -68,4 +68,32 @@ func TestDoctorSaysTheDaemonRunsAnOlderConfig(t *testing.T) {
 		!strings.Contains(err.Error(), "tack daemon stop") {
 		t.Errorf("stale: %v", err)
 	}
+	st.Halted = true
+	if _, err := daemonStatusLine(st); err == nil || !strings.Contains(err.Error(), "halted true") || !strings.Contains(err.Error(), "older config") {
+		t.Errorf("halted and stale: %v", err)
+	}
+}
+
+// TestConfigStaleWithNoFileLoaded: a daemon that loaded no file (digest "") is current while there is still none, and
+// stale once one appears; one that loaded a file is stale once it is gone.
+func TestConfigStaleWithNoFileLoaded(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "config.toml")
+	check := configStale(p, "")
+	if why := check(); why != "" {
+		t.Fatalf("no file, still none: %q", why)
+	}
+	if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if why := check(); !strings.Contains(why, "appeared") || !strings.Contains(why, "tack daemon stop") {
+		t.Errorf("a file appeared: %q", why)
+	}
+	d, _ := config.FileDigest(p)
+	gone := configStale(p, d)
+	if err := os.Remove(p); err != nil {
+		t.Fatal(err)
+	}
+	if why := gone(); !strings.Contains(why, "tack daemon stop") {
+		t.Errorf("the file disappeared: %q", why)
+	}
 }
