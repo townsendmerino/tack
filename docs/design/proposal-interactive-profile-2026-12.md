@@ -2,7 +2,7 @@
 
 <!-- citations-at: fadadb9 -->
 
-Status: **items 1 and 4 decided yes** (Francis, 2026-12-01 08:17); see "Decisions" at the end. Items 2 and 3 are not decided. Read at tack main `fadadb9`.
+Status: **items 1, 2 and 4 decided yes** (Francis, 2026-12-01; the coordinator relayed item 2's yes at the request for the replay); see "Decisions" at the end. Item 3 is not decided. Read at tack main `fadadb9`.
 
 ## 0. The question and the recommendation
 
@@ -157,6 +157,6 @@ Two related findings are not part of this decision and are listed so they are no
 | item | decision | built in |
 |---|---|---|
 | 1. Add `interactive-v1` | **yes** (Francis, 2026-12-01 08:17). Default unchanged (`bundle-v1`); in no eval arm. | `internal/config/config.go:Profiles`; DESIGN §6.3 "Profiles" |
-| 2. A no-model replay of the two sessions | not decided | — |
+| 2. A no-model replay of the two sessions | **yes** (Francis, 2026-12-01) | `tools/replayinteractive`; the record `docs/measurements/e1-interactive-replay-2026-12-01.md` |
 | 3. A measured interactive screen | not decided | — |
 | 4. Keep the window the server's; `tack doctor` prints each server's window | **yes** (Francis, 2026-12-01 08:17) | `tack doctor` (its own pull request) |
