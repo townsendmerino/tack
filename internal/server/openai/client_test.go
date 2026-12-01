@@ -319,8 +319,12 @@ func TestWireBytesIsTheBodyStreamPosts(t *testing.T) {
 	if err != nil || n == 0 {
 		t.Fatalf("WireBytes = %d, %v", n, err)
 	}
-	if _, err := c.Stream(context.Background(), req, func(server.Delta) {}); err != nil {
+	var streamed strings.Builder
+	if _, err := c.Stream(context.Background(), req, func(d server.Delta) { streamed.WriteString(d.Text) }); err != nil {
 		t.Fatal(err)
+	}
+	if streamed.String() != "It is in a.go." {
+		t.Fatalf("the delta callback saw %q, want the streamed text", streamed.String())
 	}
 	if len(got) != 1 || got[0] != n {
 		t.Fatalf("Stream posted %v bytes; WireBytes said %d", got, n)

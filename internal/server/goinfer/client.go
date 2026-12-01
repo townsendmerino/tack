@@ -124,7 +124,7 @@ func (c *Client) Stream(ctx context.Context, req server.Request, onDelta func(se
 		return nil, err
 	}
 	start := c.now()
-	resp, err := c.post(ctx, "/v1/messages", toWire(req, true))
+	resp, err := c.post(ctx, "/v1/messages", streamBody(req))
 	if err != nil {
 		return nil, err
 	}
@@ -141,9 +141,13 @@ func (c *Client) Stream(ctx context.Context, req server.Request, onDelta func(se
 	return out, nil
 }
 
+// streamBody is the body Stream posts for req: the one place the streaming flag is set, shared with WireBytes so the size it
+// reports is the size Stream sends.
+func streamBody(req server.Request) wireRequest { return toWire(req, true) }
+
 // WireBytes implements server.Sizer: the length of the body Stream posts for req.
 func (c *Client) WireBytes(req server.Request) (int, error) {
-	b, err := json.Marshal(toWire(req, true))
+	b, err := json.Marshal(streamBody(req))
 	return len(b), err
 }
 

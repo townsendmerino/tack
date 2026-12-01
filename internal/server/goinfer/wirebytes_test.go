@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/townsendmerino/tack/internal/proto"
@@ -37,8 +38,12 @@ func TestWireBytesIsTheBodyStreamPosts(t *testing.T) {
 	if err != nil || n == 0 {
 		t.Fatalf("WireBytes = %d, %v", n, err)
 	}
-	if _, err := c.Stream(context.Background(), req, nil); err != nil {
+	var streamed strings.Builder
+	if _, err := c.Stream(context.Background(), req, func(d server.Delta) { streamed.WriteString(d.Text) }); err != nil {
 		t.Fatal(err)
+	}
+	if streamed.String() != "hi" {
+		t.Fatalf("the delta callback saw %q, want the streamed text", streamed.String())
 	}
 	if len(got) != 1 || got[0] != n {
 		t.Fatalf("Stream posted %v bytes; WireBytes said %d", got, n)
@@ -47,7 +52,7 @@ func TestWireBytesIsTheBodyStreamPosts(t *testing.T) {
 	if m, _ := c.WireBytes(req); m != n {
 		t.Fatalf("WireBytes changed: %d then %d", n, m)
 	}
-	if _, err := c.Stream(context.Background(), req, nil); err != nil {
+	if _, err := c.Stream(context.Background(), req, func(server.Delta) {}); err != nil {
 		t.Fatal(err)
 	}
 	if bodies[0] != bodies[1] {
