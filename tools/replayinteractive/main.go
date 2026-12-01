@@ -1,0 +1,521 @@
+// Command replayinteractive replays logged interactive sessions through the loop with the interactive profile's context
+// settings, with no model (docs/design/proposal-interactive-profile-2026-12.md §6, step 2;
+// docs/measurements/e1-interactive-replay-2026-12-01.md). It settles nothing about quality: the model's recorded calls
+// are held fixed, so it shows how much room the settings give the window, not what a model would do with it.
+//
+// For each session's events.jsonl it rebuilds the turns (the user messages) and a script of the model's recorded replies,
+// then runs the real loop (internal/loop) against a scripted goinfer, with the real glob, grep and read tools on the
+// session's workspace, once per arm and window:
+//
+//   - A is the bundle's window-relevant settings (fit_window, stop_repeats, result_notes);
+//   - B is A plus lean_results, mask_observations and summarize.
+//
+// The scripted server reports a request's prompt as an affine function of its wire bytes, fitted to the log's recorded
+// prompts from arm A at the recorded window (fitPrompt), and answers the summarizer with a fixed-size body carrying the
+// summary headings. Time and the KV cache are not replayed.
+//
+//	go run ./tools/replayinteractive [-windows 16384,32768] [-recorded N,N] [-root DIR] [-summary-bytes 3270] SESSION...
+//
+// A SESSION is a session directory or its events.jsonl; -recorded gives each session's recorded window, in order.
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/townsendmerino/tack/internal/loop"
+	"github.com/townsendmerino/tack/internal/models"
+	"github.com/townsendmerino/tack/internal/proto"
+	"github.com/townsendmerino/tack/internal/server/goinfer/goinfertest"
+	"github.com/townsendmerino/tack/internal/store"
+	"github.com/townsendmerino/tack/internal/tools"
+	"github.com/townsendmerino/tack/tools/gate"
+)
+
+// summaryBodyBytes is the size of the scripted summary: the median body of C12's 295 summaries.
+const summaryBodyBytes = 3270
+
+// maxOutputTokens is tack's default per-request output cap (config.Run.MaxTokens).
+const maxOutputTokens = 2048
+
+// recReq is one recorded conversation request: its reply, and what the server reported for it.
+type recReq struct {
+	reply   []proto.ModelBlock
+	stop    string
+	prompt  int
+	output  int
+	results []int // the byte sizes of the results of this request's tool calls, in call order
+}
+
+// recTurn is one user message and the requests it started.
+type recTurn struct {
+	text string
+	reqs []recReq
+	stop string // the turn.end stop reason
+}
+
+// recSession is a logged session as the replay needs it.
+type recSession struct {
+	id    string
+	root  string // the workspace
+	turns []recTurn
+}
+
+// readSession parses a session's events.jsonl.
+func readSession(path string) (*recSession, error) {
+	if fi, err := os.Stat(path); err == nil && fi.IsDir() {
+		path = filepath.Join(path, "events.jsonl")
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	s := &recSession{id: filepath.Base(filepath.Dir(path))}
+	calls := map[string][2]int{} // tool call id -> request index in its turn, call order
+	var cur *recTurn
+	for _, line := range bytes.Split(b, []byte("\n")) {
+		if len(bytes.TrimSpace(line)) == 0 {
+			continue
+		}
+		var ev proto.Event
+		if err := json.Unmarshal(line, &ev); err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+		v, err := ev.Decode()
+		if err != nil {
+			continue
+		}
+		switch p := v.(type) {
+		case proto.SessionCreated:
+			s.root = p.Workspace
+		case proto.UserMessage:
+			var t strings.Builder
+			for _, c := range p.Content {
+				t.WriteString(c.Text)
+			}
+			s.turns = append(s.turns, recTurn{text: t.String()})
+			cur = &s.turns[len(s.turns)-1]
+		case proto.AssistantMessage:
+			if cur == nil || p.Request < 1 {
+				continue
+			}
+			cur.reqs = append(cur.reqs, recReq{reply: p.Content, stop: p.StopReason})
+			n := 0
+			for _, blk := range p.Content {
+				if blk.Type == "tool_use" {
+					calls[blk.ID] = [2]int{len(cur.reqs) - 1, n}
+					n++
+				}
+			}
+			cur.reqs[len(cur.reqs)-1].results = make([]int, n)
+		case proto.Usage:
+			if cur != nil && p.Request >= 1 && len(cur.reqs) > 0 {
+				r := &cur.reqs[len(cur.reqs)-1]
+				r.prompt, r.output = p.Prompt, p.Output
+			}
+		case proto.ToolFinished:
+			if c, ok := calls[p.ID]; ok && cur != nil && c[0] < len(cur.reqs) {
+				cur.reqs[c[0]].results[c[1]] = len(p.Result)
+			}
+		case proto.TurnEnd:
+			if cur != nil {
+				cur.stop = p.StopReason
+			}
+		}
+	}
+	if len(s.turns) == 0 {
+		return nil, fmt.Errorf("%s: no user message", path)
+	}
+	return s, nil
+}
+
+// fitPrompt is the affine map from a request's wire bytes to its prompt tokens: tokens = Intercept + Slope*bytes. The
+// intercept stands for what the replay's request lacks that the log's had (the instruction head).
+type fitPrompt struct{ Intercept, Slope float64 }
+
+func (f fitPrompt) tokens(bytes int) int { return max(1, int(f.Intercept+f.Slope*float64(bytes)+0.5)) }
+
+// fitOLS is the least-squares line through (bytes, tokens) points; with fewer than two distinct x it returns slope 1/4
+// through the mean, the rate for English and code.
+func fitOLS(xs, ys []float64) fitPrompt {
+	n := float64(len(xs))
+	if n == 0 {
+		return fitPrompt{Slope: 0.25}
+	}
+	var sx, sy, sxx, sxy float64
+	for i := range xs {
+		sx, sy, sxx, sxy = sx+xs[i], sy+ys[i], sxx+xs[i]*xs[i], sxy+xs[i]*ys[i]
+	}
+	d := n*sxx - sx*sx
+	if d == 0 {
+		return fitPrompt{Intercept: sy/n - 0.25*sx/n, Slope: 0.25}
+	}
+	slope := (n*sxy - sx*sy) / d
+	return fitPrompt{Intercept: (sy - slope*sx) / n, Slope: slope}
+}
+
+// scripted is the stand-in goinfer: it replays one turn's recorded replies, and reports a prompt from the request's bytes.
+type scripted struct {
+	mu      sync.Mutex
+	window  int
+	fit     fitPrompt
+	sumBody string
+	turn    []recReq
+	idx     int
+	bytes   []int // the wire bytes of each conversation request of the current turn
+}
+
+func (s *scripted) setTurn(t []recReq) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.turn, s.idx, s.bytes = t, 0, nil
+}
+
+func (s *scripted) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch r.URL.Path {
+	case "/v1/models":
+		json.NewEncoder(w).Encode(map[string]any{"object": "list", "data": []any{map[string]any{
+			"id": "replay", "object": "model", "context_window": s.window, "fast_model": "replay-fast"}}})
+	case "/v1/messages/count_tokens":
+		body, _ := io.ReadAll(r.Body)
+		json.NewEncoder(w).Encode(map[string]any{"input_tokens": s.fit.tokens(len(body))})
+	case "/v1/messages":
+		body, _ := io.ReadAll(r.Body)
+		var req struct {
+			Model string `json:"model"`
+		}
+		json.Unmarshal(body, &req)
+		w.Header().Set("Content-Type", "text/event-stream")
+		in := s.fit.tokens(len(body))
+		if strings.HasSuffix(req.Model, "-fast") {
+			fmt.Fprint(w, goinfertest.SSEWithReuse("end_turn", in, 0, summaryBodyBytes/4,
+				proto.ModelBlock{Type: "text", Text: s.sumBody}))
+			return
+		}
+		s.bytes = append(s.bytes, len(body))
+		if s.idx < len(s.turn) {
+			rr := s.turn[s.idx]
+			s.idx++
+			fmt.Fprint(w, goinfertest.SSEWithReuse(rr.stop, in, 0, rr.output, rr.reply...))
+			return
+		}
+		fmt.Fprint(w, goinfertest.SSEWithReuse("end_turn", in, 0, 1, proto.ModelBlock{Type: "text", Text: "done"}))
+	default:
+		w.WriteHeader(404)
+	}
+}
+
+// summaryBody is a summary of n bytes carrying the required headings in order.
+func summaryBody(n int) string {
+	var b strings.Builder
+	for _, h := range loop.SummaryHeadings {
+		b.WriteString("## " + h + "\n(none)\n\n")
+	}
+	for b.Len() < n {
+		b.WriteString("x")
+	}
+	return b.String()
+}
+
+// arm is a set of context settings.
+type arm struct {
+	name                  string
+	lean, mask, summarize bool
+}
+
+var (
+	armA = arm{name: "A (bundle-v1)"}
+	armB = arm{name: "B (interactive-v1)", lean: true, mask: true, summarize: true}
+)
+
+// reqRow is one conversation request of a replay.
+type reqRow struct {
+	n      int // the request number in the session
+	prompt int // the estimated prompt, tokens
+	bytes  int // the wire bytes
+	turn   int
+}
+
+// compaction is one compaction the replay made.
+type compaction struct {
+	turn, before int
+	kind         string
+	prompt       int
+}
+
+// result is one replay.
+type result struct {
+	arm      arm
+	window   int
+	rows     []reqRow
+	ends     []string // each turn's stop reason
+	endAt    []int    // each turn's last request number
+	comps    []compaction
+	notShown int
+}
+
+// replay runs one session under one arm and window.
+func replay(ctx context.Context, rs *recSession, root string, a arm, window int, fit fitPrompt) (*result, error) {
+	ws, err := tools.NewWorkspace(root)
+	if err != nil {
+		return nil, err
+	}
+	dir, err := os.MkdirTemp("", "replayinteractive-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+	st, err := store.Open(dir)
+	if err != nil {
+		return nil, err
+	}
+	log, err := st.Create("s_replay")
+	if err != nil {
+		return nil, err
+	}
+	sv := &scripted{window: window, fit: fit, sumBody: summaryBody(summaryBodyBytes)}
+	ts := httptest.NewServer(sv)
+	defer ts.Close()
+	res := &result{arm: a, window: window}
+	turn := 0
+	opts := tools.Options{LeanResults: a.lean}
+	sess := loop.New(loop.Config{
+		Source: models.NewRemote("replay", ts.URL, "", "replay", nil), Tools: tools.New(opts), ReadLines: opts.WholeReadLines(),
+		WS: ws, Log: log, Blobs: st.Blobs,
+		Budget: loop.Budget{MaxRequests: 40, MaxToolCalls: 100, MaxWall: 30 * time.Minute, MaxTokens: maxOutputTokens,
+			TurnTokens: 200000, MaxErrors: 8, SessionTokens: 2000000, SessionToolCalls: 1000},
+		FitWindow: true, StopRepeats: true, ResultNotes: true,
+		MaskObservations: a.mask, Summarize: a.summarize,
+		Emit: func(ev proto.Event) {
+			v, err := ev.Decode()
+			if err != nil {
+				return
+			}
+			switch p := v.(type) {
+			case proto.Usage:
+				if p.Request >= 1 {
+					res.rows = append(res.rows, reqRow{n: p.Request, prompt: p.Prompt, turn: turn})
+				}
+			case proto.Compaction:
+				res.comps = append(res.comps, compaction{turn: turn, kind: p.Trigger, before: p.Request, prompt: p.Prompt})
+			case proto.ToolFinished:
+				if strings.Contains(p.Result, "is not shown") {
+					res.notShown++
+				}
+			case proto.TurnEnd:
+				res.ends = append(res.ends, p.StopReason)
+			}
+		}})
+	for i, t := range rs.turns {
+		turn = i + 1
+		sv.setTurn(t.reqs)
+		before := len(res.rows)
+		if _, err := sess.Turn(ctx, t.text); err != nil {
+			return nil, fmt.Errorf("turn %d: %w", turn, err)
+		}
+		sv.mu.Lock()
+		bs := slices.Clone(sv.bytes)
+		sv.mu.Unlock()
+		for j := range bs {
+			if before+j < len(res.rows) {
+				res.rows[before+j].bytes = bs[j]
+			}
+		}
+		if len(res.rows) > before {
+			res.endAt = append(res.endAt, res.rows[len(res.rows)-1].n)
+		} else {
+			res.endAt = append(res.endAt, 0)
+		}
+	}
+	return res, nil
+}
+
+// fitFor replays arm A at the recorded window with a provisional fit, then refits the prompt map to the log's recorded
+// prompts (matched by turn and request index) and returns it. Two passes are enough: the loop's behavior depends on the
+// fit only through the usage it reads.
+func fitFor(ctx context.Context, rs *recSession, root string, window int) (fitPrompt, error) {
+	f := fitPrompt{Slope: 0.25}
+	for pass := 0; pass < 2; pass++ {
+		r, err := replay(ctx, rs, root, armA, window, f)
+		if err != nil {
+			return f, err
+		}
+		var xs, ys []float64
+		idx := map[int]int{}
+		for _, row := range r.rows {
+			k := idx[row.turn]
+			idx[row.turn]++
+			if row.turn-1 < len(rs.turns) && k < len(rs.turns[row.turn-1].reqs) && row.bytes > 0 {
+				xs = append(xs, float64(row.bytes))
+				ys = append(ys, float64(rs.turns[row.turn-1].reqs[k].prompt))
+			}
+		}
+		f = fitOLS(xs, ys)
+	}
+	return f, nil
+}
+
+// validity compares arm A at the recorded window with the log: the stop reason of each turn, the prompt errors, and how
+// many tool-result sizes differ.
+type validity struct {
+	sameStops           bool
+	stopsLog, stopsRepl []string
+	maxErr, medErr      int
+	paired              int
+}
+
+func checkValidity(rs *recSession, r *result) validity {
+	v := validity{sameStops: true}
+	for i, t := range rs.turns {
+		v.stopsLog = append(v.stopsLog, t.stop)
+		if i < len(r.ends) {
+			v.stopsRepl = append(v.stopsRepl, r.ends[i])
+		}
+	}
+	v.sameStops = slices.Equal(v.stopsLog, v.stopsRepl)
+	var errs []int
+	idx := map[int]int{}
+	for _, row := range r.rows {
+		k := idx[row.turn]
+		idx[row.turn]++
+		if row.turn-1 < len(rs.turns) && k < len(rs.turns[row.turn-1].reqs) {
+			d := row.prompt - rs.turns[row.turn-1].reqs[k].prompt
+			if d < 0 {
+				d = -d
+			}
+			errs = append(errs, d)
+		}
+	}
+	sort.Ints(errs)
+	v.paired = len(errs)
+	if len(errs) > 0 {
+		v.maxErr, v.medErr = errs[len(errs)-1], errs[len(errs)/2]
+	}
+	return v
+}
+
+// report writes one replay's tables.
+func report(w io.Writer, rs *recSession, r *result) {
+	fmt.Fprintf(w, "\n### %s, window %d\n\n", r.arm.name, r.window)
+	at90 := 0
+	for _, row := range r.rows {
+		if row.prompt*100 >= 90*r.window {
+			at90++
+		}
+	}
+	fmt.Fprintf(w, "- turns ended: %s; each turn's last request: %v\n", strings.Join(r.ends, ", "), r.endAt)
+	fmt.Fprintf(w, "- requests with an estimated prompt at or above 90%% of the window: %d of %d\n", at90, len(r.rows))
+	fmt.Fprintf(w, "- tool results replaced with a \"not shown\" note: %d\n", r.notShown)
+	if len(r.comps) == 0 {
+		fmt.Fprintln(w, "- compactions: none")
+	}
+	for _, c := range r.comps {
+		fmt.Fprintf(w, "- compaction (%s) in turn %d, before request %d, last prompt %d\n", c.kind, c.turn, c.before, c.prompt)
+	}
+	fmt.Fprintln(w, "\n| turn | request | estimated prompt | % of window |\n|---|---|---|---|")
+	for _, row := range r.rows {
+		fmt.Fprintf(w, "| %d | %d | %d | %d |\n", row.turn, row.n, row.prompt, row.prompt*100/r.window)
+	}
+}
+
+func run(args []string, w io.Writer) int {
+	fs := flag.NewFlagSet("replayinteractive", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	windows := fs.String("windows", "16384,32768", "the windows to replay at, comma-separated")
+	recorded := fs.String("recorded", "", "each session's recorded window, comma-separated, in argument order")
+	root := fs.String("root", "", "the workspace to run the tools on (default: each session's own)")
+	if err := fs.Parse(args); err != nil || fs.NArg() == 0 {
+		fmt.Fprintln(w, gate.Verdict(gate.Inconclusive, "replayinteractive: usage: [-windows A,B] -recorded A,B [-root DIR] SESSION..."))
+		return 1
+	}
+	var wins, recs []int
+	for _, s := range strings.Split(*windows, ",") {
+		n, err := strconv.Atoi(strings.TrimSpace(s))
+		if err != nil || n <= 0 {
+			fmt.Fprintln(w, gate.Verdict(gate.Fail, "replayinteractive: bad -windows "+*windows))
+			return 1
+		}
+		wins = append(wins, n)
+	}
+	for _, s := range strings.Split(*recorded, ",") {
+		n, err := strconv.Atoi(strings.TrimSpace(s))
+		if err != nil || n <= 0 {
+			fmt.Fprintln(w, gate.Verdict(gate.Inconclusive, "replayinteractive: -recorded needs each session's window"))
+			return 1
+		}
+		recs = append(recs, n)
+	}
+	if len(recs) != fs.NArg() {
+		fmt.Fprintln(w, gate.Verdict(gate.Inconclusive, "replayinteractive: -recorded must give one window per session"))
+		return 1
+	}
+	ctx := context.Background()
+	valid := true
+	for i, path := range fs.Args() {
+		rs, err := readSession(path)
+		if err != nil {
+			fmt.Fprintln(w, gate.Verdict(gate.Fail, "replayinteractive: "+err.Error()))
+			return 1
+		}
+		ws := cmpOr(*root, rs.root)
+		fit, err := fitFor(ctx, rs, ws, recs[i])
+		if err != nil {
+			fmt.Fprintln(w, gate.Verdict(gate.Fail, "replayinteractive: "+err.Error()))
+			return 1
+		}
+		fmt.Fprintf(w, "\n## Session %s (%d turns, recorded window %d)\n\nprompt map: tokens = %.1f + %.4f * bytes\n", rs.id, len(rs.turns), recs[i], fit.Intercept, fit.Slope)
+		base, err := replay(ctx, rs, ws, armA, recs[i], fit)
+		if err != nil {
+			fmt.Fprintln(w, gate.Verdict(gate.Fail, "replayinteractive: "+err.Error()))
+			return 1
+		}
+		v := checkValidity(rs, base)
+		fmt.Fprintf(w, "\n### Validity: arm A at %d against the log\n\n- stop reasons: log %v, replay %v (same: %v)\n- estimated prompt against the recorded one, %d paired requests: median error %d tokens, largest %d\n",
+			recs[i], v.stopsLog, v.stopsRepl, v.sameStops, v.paired, v.medErr, v.maxErr)
+		if !v.sameStops {
+			valid = false
+			fmt.Fprintln(w, "- **arm A does not reproduce the log's turn endings: no arm B row is read for this session.**")
+		}
+		for _, win := range wins {
+			for _, a := range []arm{armA, armB} {
+				r, err := replay(ctx, rs, ws, a, win, fit)
+				if err != nil {
+					fmt.Fprintln(w, gate.Verdict(gate.Fail, "replayinteractive: "+err.Error()))
+					return 1
+				}
+				report(w, rs, r)
+			}
+		}
+	}
+	if !valid {
+		fmt.Fprintln(w, gate.Verdict(gate.Inconclusive, "replayinteractive: arm A did not reproduce a log's turn endings"))
+		return 1
+	}
+	fmt.Fprintln(w, gate.Verdict(gate.OK, "replayinteractive: replays done; arm A reproduces each log's turn endings"))
+	return 0
+}
+
+func cmpOr(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
+}
+
+func main() { os.Exit(run(os.Args[1:], os.Stdout)) }
