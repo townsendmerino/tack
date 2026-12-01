@@ -142,6 +142,7 @@ func daemonRun(cfg *config.Config, cfgPath, stateDir string, stderr io.Writer) i
 			opts := coreOptions(cfg, cfg.Main, stateDir, st, nil, stderr)
 			sessionInstructions(&opts, &cfg.Run)
 			opts.ClientToken, opts.Shutdown = token, shutdown
+			opts.ConfigStale = configStale(cfgPath, cfg.Digest)
 			opts.Edit = editKit(stateDir, filepath.Dir(cfgPath), cfg.Sandbox.Read)
 			// The usage table from index.db; without it (a file it cannot open), usage/summary reads the logs.
 			if uc, err := usagetable.OpenCache(stateDir, st); err == nil {
@@ -197,6 +198,9 @@ func printStatus(c *daemon.Conn, stdout, stderr io.Writer) int {
 	}
 	if st.Draining {
 		line += ", shutting down"
+	}
+	if st.ConfigStale {
+		line += ", running with an older config (the file changed; tack daemon stop to restart)"
 	}
 	fmt.Fprintln(stdout, line)
 	return exitOK
@@ -346,5 +350,23 @@ func sessionInstructions(opts *core.Options, run *config.Run) {
 		opts.WholeInstructions = true
 	default:
 		opts.SectionInstructions = true
+	}
+}
+
+// configStale is the daemon's check that the config file at path is still the one it loaded, whose digest was digest
+// (core.Options.ConfigStale): "" while it is, else why not and what to do. Reloading under running sessions is not safe
+// (the core's options are read without a lock), so a changed file is reported and new sessions are refused instead.
+func configStale(path, digest string) func() string {
+	return func() string {
+		now, err := config.FileDigest(path)
+		switch {
+		case err != nil:
+			return fmt.Sprintf("the daemon's config file %s cannot be read now (%v), so new sessions would not get the config "+
+				"it names; restart the daemon: tack daemon stop", path, err)
+		case now != digest:
+			return fmt.Sprintf("%s changed since the daemon started, and the daemon still runs with the config it read then; "+
+				"restart it to use the new one: tack daemon stop", path)
+		}
+		return ""
 	}
 }

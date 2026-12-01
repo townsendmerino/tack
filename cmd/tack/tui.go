@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"sync/atomic"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/mattn/go-isatty"
@@ -117,6 +118,7 @@ func tuiCmd(flagMode string, stdout, stderr io.Writer) int {
 	}
 	var lost atomic.Bool
 	go func() { <-c.Done(); lost.Store(true); p.Quit() }()
+	go watchConfig(c, p, configPoll)
 	return tuiExit(<-ran, &lost, stderr)
 }
 
@@ -170,4 +172,25 @@ func (b tuiBackend) SetMode(m proto.Mode, confirmed bool) (proto.Mode, error) {
 		return "", err
 	}
 	return r.Mode, nil
+}
+
+// configPoll is how often the screen asks the daemon whether its config file changed.
+const configPoll = 10 * time.Second
+
+// watchConfig asks the daemon for its status every period until its connection ends, and tells the screen whether the
+// daemon runs with an older config than its file holds (tui.ConfigMsg). A status call that fails is skipped.
+func watchConfig(c *daemon.Conn, p *tea.Program, period time.Duration) {
+	t := time.NewTicker(period)
+	defer t.Stop()
+	for {
+		select {
+		case <-c.Done():
+			return
+		case <-t.C:
+		}
+		var st proto.DaemonStatusResult
+		if err := c.Call(proto.MethodDaemonStatus, proto.DaemonStatusParams{}, &st); err == nil {
+			p.Send(tui.ConfigMsg{Stale: st.ConfigStale})
+		}
+	}
 }

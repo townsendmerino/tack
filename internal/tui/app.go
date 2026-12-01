@@ -68,6 +68,10 @@ type App struct {
 	now, since time.Time
 }
 
+// ConfigMsg is the daemon's word on its config, from the terminal layer: Stale says the file changed since the daemon read
+// it, so it runs with an older config (daemon/status's config_stale).
+type ConfigMsg struct{ Stale bool }
+
 // TickMsg is the terminal layer's clock, once a second: the only time the screen reads, so the view stays a pure fold
 // of the session's events.
 type TickMsg time.Time
@@ -81,6 +85,8 @@ func (a *App) Init() tea.Cmd { return tick() }
 // Update folds in an event, a resize, a key or a prompt's answer.
 func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch m := msg.(type) {
+	case ConfigMsg:
+		a.Screen.Status.OldConfig = m.Stale
 	case TickMsg:
 		a.now = time.Time(m)
 		if a.since.IsZero() {

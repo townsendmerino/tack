@@ -582,3 +582,29 @@ func TestVerifyBuild(t *testing.T) {
 		}
 	}
 }
+
+// TestLoadRecordsTheFileDigest: Load records the SHA-256 of the bytes it decoded, and FileDigest reads the same for the
+// file as it is now, so a changed file is told from an unchanged one.
+func TestLoadRecordsTheFileDigest(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "config.toml")
+	body := "[servers.a]\nkind = \"goinfer-remote\"\nurl = \"u\"\n"
+	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if now, err := FileDigest(p); err != nil || len(c.Digest) != 64 || now != c.Digest {
+		t.Fatalf("loaded %q, now %q, %v", c.Digest, now, err)
+	}
+	if err := os.WriteFile(p, []byte(body+"[run]\nfit_window = true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if now, err := FileDigest(p); err != nil || now == c.Digest {
+		t.Errorf("after a change: %q, %v", now, err)
+	}
+	if _, err := FileDigest(filepath.Join(t.TempDir(), "gone.toml")); err == nil {
+		t.Error("a missing file has a digest")
+	}
+}

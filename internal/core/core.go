@@ -123,6 +123,10 @@ type Options struct {
 	// FixTest makes every session a fix task's (tack fix): the named test's command line is done's check
 	// (loop.Config.FixTest). "" for none.
 	FixTest string
+	// ConfigStale says why the config this core was built from is no longer the config file's, "" while it is: a daemon
+	// refuses session/new then (CodeConfigChanged), and daemon/status says so. Running sessions keep the config they
+	// started with. Nil checks nothing, as tack run's own core does.
+	ConfigStale func() string
 	// BuildAfterEdit builds the package of each .go file an auto-mode session edits or writes, in its shell, and appends the
 	// errors to the result (loop.Config.BuildAfterEdit).
 	BuildAfterEdit bool
@@ -678,6 +682,11 @@ func (c *Core) dispatch(cn *conn, req proto.Request) (any, *proto.Error) {
 		p, perr := params[proto.SessionNewParams](req)
 		if perr != nil {
 			return nil, perr
+		}
+		if c.opt.ConfigStale != nil {
+			if why := c.opt.ConfigStale(); why != "" {
+				return nil, &proto.Error{Code: proto.CodeConfigChanged, Message: why}
+			}
 		}
 		id, err := c.newSession(p)
 		var pe *proto.Error

@@ -422,6 +422,13 @@ macOS paths; Linux uses the XDG equivalents.
 - **Versions.** `initialize` exchanges an integer protocol version; the daemon serves its own and the previous one. When
   the app updates, it re-registers the agent and the daemon restarts at its next idle moment (no turn running). A CLI
   newer than the daemon warns and works at the daemon's version. `tack doctor` reports a mismatch.
+- **A changed config.** The daemon keeps the config it read at start and records the file's SHA-256
+  (`config.Config.Digest`). When the file changes afterwards, `session/new` is refused with `CodeConfigChanged` and a
+  message naming the file and the restart (`tack daemon stop`; the next client starts a new daemon). Reloading in place
+  is not done: the core's options are read without a lock by every session. Running sessions keep the config they
+  started with. `daemon/status` says so (`config_stale`), and so do `tack daemon status`, `tack doctor`'s daemon line,
+  and the TUI's status line ("daemon running with an older config"), which asks every 10 s. `tack run` without
+  `--daemon`, which the eval and pilot runners use, builds its own core from its own config and has no such check.
 - **Crash recovery.** On start, a session whose last event falls inside a turn is marked `interrupted`. A tool call with a
   `tool.started` and no `tool.finished` is recorded as *outcome unknown* and is never re-run automatically: a shell
   command may have had side effects. On resume the model gets an error result for that call saying so (§6.3). The user

@@ -261,6 +261,9 @@ type DaemonStatusResult struct {
 	Running  int       `json:"running"`
 	Halted   bool      `json:"halted"`
 	Draining bool      `json:"draining"`
+	// ConfigStale says the config file changed since the daemon read it: it runs with the older one, and refuses new
+	// sessions (CodeConfigChanged) until it is restarted.
+	ConfigStale bool `json:"config_stale,omitempty"`
 }
 
 // DaemonShutdownParams asks the daemon to drain and exit (DESIGN §6.1). It needs a privileged connection.
