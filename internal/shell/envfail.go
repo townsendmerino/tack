@@ -16,7 +16,9 @@ import "strings"
 //     could not start a program it built, as go test prints for its test binary and then exits 1. A test's own failed
 //     exec is indented in its output, and tack's shell returns its own failed start as an error, not as output;
 //   - the Go toolchain's own error line ("go: " at the start, which go build and go test never indent) saying the
-//     sandbox refused an operation or a module fetch reached for the network.
+//     sandbox refused an operation or a module fetch reached for the network. A refusal naming a go.work says to build
+//     with GOWORK=off: tack decides GOWORK from where a command starts, so a command that cds into a go.work's tree
+//     partway is not seen (DESIGN §6.6).
 //
 // The same words inside a test's own output (indented, or after a file:line) are the code's. So is a command killed at
 // its cap (r.Stopped): a hang is the code's unless something above says otherwise.
@@ -40,6 +42,9 @@ func EnvironmentFailure(r Result) string {
 		}
 		low = strings.ToLower(rest)
 		switch {
+		case strings.Contains(low, "operation not permitted") && strings.Contains(low, "go.work"):
+			return "the sandbox refused the Go toolchain a go.work outside what it may read: " + strings.TrimSpace(rest) +
+				"; build with GOWORK=off, or add the go.work's directory to [sandbox] read"
 		case strings.Contains(low, "operation not permitted"):
 			return "the sandbox refused the Go toolchain an operation it needs: " + strings.TrimSpace(rest)
 		case strings.Contains(low, "dial tcp") || strings.Contains(low, "proxy.golang.org") ||

@@ -108,6 +108,10 @@ type Config struct {
 	// has reached 75% of the window and masking cannot bring it under, the oldest half of the turns before the last 3
 	// requests become one summary message, written by the model's thinking-off alias. Off, no summary is made.
 	Summarize bool
+	// History says the session has the history tool (tools.Options.History): masked stubs then name it, with the
+	// request number to give it, and a summary's header says the turns it replaced can be fetched with it. Off, the
+	// stubs and the header are as they were, so a session without the tool is told of nothing it cannot call.
+	History bool
 	// SummaryRetrieve, when above 0, re-retrieves after each summary (summary_retrieve.go; DESIGN §7.6, step 3): its open
 	// threads are searched through Searcher, and the hits, within SummaryRetrieve percent of the window, become the
 	// summary message's last section. It needs Summarize and a Searcher; 0 is off.
@@ -186,7 +190,8 @@ type Session struct {
 	pruned   bool        // Config.Snapshots has pruned its old checkpoints for this session
 	draining atomic.Bool // Drain was called: the running turn stops between steps
 	cfg      Config
-	declared verifiers // Config.VerifyCommands, resolved once by New
+	declared verifiers   // Config.VerifyCommands, resolved once by New
+	steers   *SteerQueue // the current turn's steering, a fresh queue each Start (steer.go)
 	conv     *server.Conversation
 	requests int // requests sent in the session so far
 	tokens   int // tokens the server computed in the session so far (Budget)
@@ -246,7 +251,7 @@ func New(cfg Config) *Session {
 	if cfg.CodeModeHint && has(cfg.Tools, tools.ScriptTool) {
 		conv.System += "\n" + CodeModeHint
 	}
-	s := &Session{cfg: cfg, conv: conv}
+	s := &Session{cfg: cfg, conv: conv, steers: &SteerQueue{}}
 	if cfg.Perms != nil && len(cfg.VerifyCommands) > 0 {
 		s.declared = resolveVerifiers(cfg.Perms, cfg.VerifyCommands)
 		for _, l := range s.declared.unusable {
@@ -470,6 +475,13 @@ func (s *Session) Run(ctx context.Context) (string, error) {
 		}
 		// sentBytes is the request's JSON size, for request.sent's estimate (display only); reqBytes is the same when the
 		// window is known and 0 otherwise, as the window's rate (fitRoom) and its check (overWindow) take it.
+		// Steering joins the tool answer here, before the request's size is taken and checked against the window, so a
+		// long steer counts as the bytes it adds. It is recorded as user.steer only once the request is certain to go out;
+		// a request that is not sent takes it back, and a step that ends the turn leaves it undelivered (DESIGN §6.3).
+		steers, err := s.joinSteers()
+		if err != nil {
+			return fail("internal", err)
+		}
 		sentBytes, reqBytes := 0, 0
 		if b, err := json.Marshal(s.conv.Request()); err == nil {
 			sentBytes = len(b)
@@ -479,11 +491,17 @@ func (s *Session) Run(ctx context.Context) (string, error) {
 			over := s.overWindow(ctx, srv, w, reqBytes)
 			if over || ctx.Err() != nil { // not sent: the session does not count the request
 				s.requests--
+				if err := s.takeBackSteers(steers); err != nil {
+					return fail("internal", err)
+				}
 				if !over { // halted or cancelled during the count
 					return stopped()
 				}
 				return end(proto.StopWindowFull) // the server would refuse it as too long
 			}
+		}
+		if err := s.recordSteers(steers, cause); err != nil {
+			return fail("internal", err)
 		}
 		reqEv, err := s.record(proto.EvRequestSent, cause, proto.RequestSent{Request: n, Server: srv.Name(), Model: s.conv.Model,
 			Prompt: s.promptEstimate(sentBytes)})

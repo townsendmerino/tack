@@ -114,7 +114,7 @@ func (s *Session) summarize(ctx context.Context, srv server.Server, next int, ca
 	case ctx.Err() != nil:
 		return spent, summaryUnchanged, nil // the turn is ending; the loop's own check says why
 	}
-	text := summaryMessage(s.cfg.WS.Root(), sum)
+	text := summaryMessage(s.cfg.WS.Root(), sum, s.cfg.History)
 	if len(text) >= before {
 		return spent, summaryUnchanged, nil // nothing gained
 	}
@@ -125,7 +125,7 @@ func (s *Session) summarize(ctx context.Context, srv server.Server, next int, ca
 		budget := min(s.cfg.SummaryRetrieve*s.cfg.Source.Window()*summaryBytesPerToken/100, (before-len(text))/2-2)
 		if sec := retrieveSection(ctx, s.cfg.Searcher, openThreads(sum.Body, AnchorsOf(all)), budget, changedFiles(all, s.cfg.WS.Root())); sec != "" {
 			sum.Text += "\n\n" + sec // after the anchors: bodyOf leaves it out of the next summary's previous body
-			text = summaryMessage(s.cfg.WS.Root(), sum)
+			text = summaryMessage(s.cfg.WS.Root(), sum, s.cfg.History)
 		}
 		if ctx.Err() != nil {
 			return spent, summaryUnchanged, nil // the turn is ending, as after the summarizer's call

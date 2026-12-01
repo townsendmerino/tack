@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -525,5 +526,101 @@ func TestAResumedSessionMasksWhatTheLiveOneDid(t *testing.T) {
 	}
 	if !strings.Contains(fmt.Sprint(re), "this read of big.txt from line 1, 300 lines (request 1") {
 		t.Fatal("the live session masked nothing; the check above would prove nothing")
+	}
+}
+
+// TestMaskStubsNameHistoryWhenTheSessionHasIt: with the history tool (Config.History) a stub ends by naming it and the
+// request to give it; without it the stub is exactly as before, so sessions without the tool, every E1 arm included,
+// are told of nothing they cannot call and send the same bytes.
+func TestMaskStubsNameHistoryWhenTheSessionHasIt(t *testing.T) {
+	long := strings.Repeat("output line\n", 40)
+	stub := func(history bool) string {
+		s := &Session{cfg: Config{History: history}, obs: []observation{
+			observe("old", "bash", []byte(`{"command":"go test ./..."}`), 1, long, true)}}
+		got := s.maskStubs(5, false)
+		if len(got) != 1 {
+			t.Fatalf("history %v: masked %+v", history, got)
+		}
+		return got[0].Stub
+	}
+	with, without := stub(true), stub(false)
+	if !strings.HasSuffix(with, "; or call history with request 1]") {
+		t.Fatalf("with the tool: %q", with)
+	}
+	if strings.Contains(without, "history") || without != strings.Replace(with, "; or call history with request 1", "", 1) {
+		t.Fatalf("without the tool the stub changed: %q", without)
+	}
+	if f := summaryMessage("/w", Summary{Text: "x"}, true); !strings.Contains(f, "call history with words, or a request number") {
+		t.Fatalf("the summary with the tool: %q", f)
+	}
+	if f := summaryMessage("/w", Summary{Text: "x"}, false); strings.Contains(f, "history") {
+		t.Fatalf("the summary without the tool names it: %q", f)
+	}
+}
+
+// TestAMaskedStubsRequestFindsItThroughHistory: through the real loop, a read masked with the history tool on is
+// stubbed naming the request that made it, and history with that request number returns the read, paged within its cap.
+func TestAMaskedStubsRequestFindsItThroughHistory(t *testing.T) {
+	h := maskHarness(t, true, 120,
+		goinfertest.Calls("", "t1", "read", bigRead), goinfertest.Calls("", "t2", "read", bigRead),
+		goinfertest.Calls("", "h1", "history", `{"request":1,"limit":400}`), goinfertest.Says("ok"))
+	cfg := h.sess.cfg
+	cfg.History, cfg.Tools = true, tools.New(tools.Options{History: h.log.Events})
+	h.sess = New(cfg) // the tool list is the session's, fixed when it is made
+	if _, err := h.sess.Turn(context.Background(), "read it twice"); err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`call history with request (\d+)`).FindStringSubmatch(string(h.script.Requests[2]))
+	if m == nil || m[1] != "1" {
+		t.Fatalf("request 3's stub names %v:\n%.600s", m, h.script.Requests[2])
+	}
+	for _, p := range h.payloads(proto.EvToolFinished) {
+		if f := p.(proto.ToolFinished); f.ID == "h1" {
+			if !strings.Contains(f.Result, "[request 1, read") || !strings.Contains(f.Result, "line 001 of the big file") ||
+				!strings.Contains(f.Result, "call history again with request 1") {
+				t.Errorf("history request 1:\n%.600s", f.Result)
+			}
+			return
+		}
+	}
+	t.Fatal("history never ran")
+}
+
+// TestHistoryNeverReturnsWhatRedactionCaught: a tool result holding a credential and a control character is redacted
+// and escaped before it is recorded, so the log, and history reading it back, never hold either; history's own result
+// passes the same redaction again on its way to the model.
+func TestHistoryNeverReturnsWhatRedactionCaught(t *testing.T) {
+	token := "ghp_" + strings.Repeat("a1B2", 9)
+	h := newHarness(t, Budget{},
+		goinfertest.Calls("", "r1", "read", `{"path":"creds.txt"}`),
+		goinfertest.Calls("", "h1", "history", `{"words":"deploy"}`), goinfertest.Says("ok"))
+	if err := os.WriteFile(filepath.Join(h.ws.Root(), "creds.txt"), []byte("deploy token: "+token+"\n\x1b[31mred\x1b[0m\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg := h.sess.cfg
+	cfg.History, cfg.Tools = true, tools.New(tools.Options{History: h.log.Events})
+	h.sess = New(cfg)
+	if _, err := h.sess.Turn(context.Background(), "read the creds"); err != nil {
+		t.Fatal(err)
+	}
+	evs, err := h.log.Events()
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, ev := range evs {
+		if strings.Contains(string(ev.Payload), token) || strings.Contains(string(ev.Payload), `\u001b`) {
+			t.Errorf("the log holds what redaction or escaping should have caught: %s %.200s", ev.Type, ev.Payload)
+		}
+		if v, _ := ev.Decode(); ev.Type == proto.EvToolFinished && v.(proto.ToolFinished).ID == "h1" {
+			r := v.(proto.ToolFinished).Result
+			found = strings.Contains(r, "deploy token")
+			if strings.Contains(r, token) || strings.ContainsRune(r, 0x1b) {
+				t.Errorf("history returned a credential or a control character:\n%s", r)
+			}
+		}
+	}
+	if !found {
+		t.Error("history did not find the read")
 	}
 }

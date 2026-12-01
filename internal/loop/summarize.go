@@ -222,7 +222,17 @@ func (c *summaryCuts) summarized(keep int) { c.shift += keep - 1 }
 // summaryFrame opens the summary message, so the model reads what follows as what came before, not a new request.
 const summaryFrame = "[Summary of the session so far: what the earlier turns asked, did and found. It replaces them.]\n\n"
 
+// summaryFrameHistory is summaryFrame for a session with the history tool (Config.History): the turns it replaces are
+// still in the session's log, and the frame says how to get them back.
+const summaryFrameHistory = "[Summary of the session so far: what the earlier turns asked, did and found. It replaces them; " +
+	"their full text is in this session's log: call history with words, or a request number, to get any of it back.]\n\n"
+
 // summaryMessage is the user message a summary puts in the history's place: the workspace preamble the first user
 // message carried (UserText), the frame, then the summary's text. The summary keeps every user message word for word,
 // so the first message's instruction notes stay with it.
-func summaryMessage(root string, s Summary) string { return UserText(true, root, summaryFrame+s.Text) }
+func summaryMessage(root string, s Summary, history bool) string {
+	if history {
+		return UserText(true, root, summaryFrameHistory+s.Text)
+	}
+	return UserText(true, root, summaryFrame+s.Text)
+}

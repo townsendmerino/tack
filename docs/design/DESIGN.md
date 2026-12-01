@@ -487,7 +487,18 @@ One turn:
 
 Around the turn:
 
-- **Steering.** A message sent mid-turn is queued and enters at the next request boundary, never inside a tool call.
+- **Steering** (built; `session/steer`). A message sent mid-turn is queued and enters at the next request boundary,
+  after that request's tool results in the same user message, never inside a tool call, recorded as `user.steer`
+  (`internal/loop/steer.go`). Steering the turn ends before delivering goes back to the user as a waiting follow-up
+  (`waiting: true`): it was written for the turn that ended, so it never starts as a turn of its own.
+- **Follow-ups** (built; `session/prompt` with `queue: true`). The next task, sent while a turn runs: queued as
+  `followup.queued` and started as a turn of its own once the running turn ends normally (`end_turn` or `done`), the
+  first that is not waiting. After any other ending (cancelled, halted, a budget, `window_full`) every follow-up queued
+  so far waits, shown as queued, until the user sends or drops it (`session/followup`), through later turns too, since
+  each of those endings asks the user something first (Francis, 2026-11-30). A plain `session/prompt` while a turn runs
+  is still refused as busy. A reopened session's queue is read from its log, waiting as it was: what was queued before
+  a `turn.end` that is not normal waits, and so does what was queued in a last turn the log holds no `turn.end` for
+  (`internal/core/followup.go`).
 - **Cancel.** Stops generation (goinfer's cancel) and kills running tools: their process group, and every process
   left inside the command's sandbox (§6.6, "Halt"); partial output is recorded, and each open call gets an error result
   (below).
@@ -516,11 +527,12 @@ Around the turn:
   set. A measured profile is never edited; a changed combination gets a new name. The E1 runners pin `none` and name
   each arm's settings, so a re-run of a registered arm builds the request it did (design review §5.6; Francis,
   2026-11-30).
-  - **`interactive-v1`** is `bundle-v1` plus `lean_results`, `mask_observations` and `summarize`, for the owner's
+  - **`interactive-v1`** is `bundle-v1` plus `lean_results`, `mask_observations`, `summarize` and `history` (the tool that looks back at what the other two set aside), for the owner's
     TUI and daemon sessions, where each turn starts from the turns before it (`docs/design/proposal-interactive-profile-2026-12.md`;
     Francis, 2026-12-01). It is chosen by name (`[run] profile = "interactive-v1"`), is never a default and is in no
     eval arm: the three were screened on one-turn tasks only, and no interactive measurement exists. Explicit settings
-    still override it. The window is the server's, not the profile's.
+    still override it. The window is the server's, not the profile's. It is unmeasured, and may change until it is
+    measured; a measured profile is never edited.
   - **Instructions.** With no `--instructions`, a `tack run` under `instructions_head`, from the profile or the file,
     loads the instruction file's budgeted head, as the measured runs did (they passed `--instructions whole` with it on;
     `internal/eval/pilot/tack.go:RunTack` always passes it, so the arms' requests are unchanged:
@@ -692,6 +704,7 @@ tool-use smoke set compares this merged set against the split one before it is f
 | `write` | create or overwrite | write | ask |
 | `bash` | tack's own sandboxed shell (§6.6); the working directory and exported variables persist per session; background jobs | exec | ask, or a matching allow rule |
 | `read_output` | pages a truncated output out of the blob store | read | allow |
+| `history` | looks back at the session's own earlier messages and tool output, masked or summarized ones too, by words or by request number (4 KB a call); `[run] history`, in `interactive-v1` | read | allow |
 | `web_fetch` (P5) | tack's own fetch, in pure Go: a plain HTTP GET, with the HTML converted to markdown; no JavaScript is run. Off by default, and absent from the tool list unless turned on when the session starts (the list is fixed for a session, §7.2) | network | ask |
 | `todo`, `ask_user`, `task` | the loop | none | allow |
 | MCP tools (P5) | user configuration, after the repo trust step | per server | ask |
@@ -1023,12 +1036,23 @@ tool-use smoke set compares this merged set against the split one before it is f
       So a symlinked entry opens its target.
     - Denied: everything else, the owner's other repositories included. Any path's metadata can still be read,
       since paths are resolved through their parents.
-    - **A consequence:** a `go.work` that uses a checkout outside the workspace does not build in the sandbox
-      unless that checkout is in `[sandbox] read`. So when the `go.work` Go would use (the workspace's, or the
-      nearest above it) names a directory outside both, tack's commands run with `GOWORK=off`: the workspace's
-      `go.mod` and its pinned versions, as CI builds it. The owner gets a note at the session's first turn naming
-      the directory and the `[sandbox] read` entry that would let builds use it (`cmd/tack/gowork.go:goWorkEnv`). The
-      sandbox is never widened for a `go.work`: it is a file in or above the workspace, and content grants nothing.
+    - **A consequence:** a `go.work` that uses a checkout outside the workspace does not build in the sandbox unless
+      that checkout is in `[sandbox] read`. So tack decides `GOWORK` for each command by Go's rule (minus `go env -w`,
+      below), from the directory the command starts in and the `GOWORK` it would start with (an earlier command's
+      export, else the one tack's commands inherit): an absolute `$GOWORK` names the file, `off` uses none, a relative one is left for Go to
+      refuse, and otherwise (unset or `auto`) the first `go.work` walking up from that directory. When that file, or a directory it names,
+      is outside both, that one command runs with `GOWORK=off`: the module's `go.mod` and its pinned versions, as CI
+      builds it. Other commands, and the saved exports, are unchanged (`cmd/tack/gowork.go:goWorkEnvAt`, through
+      `internal/shell.Session.EnvFor`).
+    - **A known limit:** a command that changes directory or `GOWORK` partway (`cd examples && go build` from the
+      root) is decided where it started, and so can still hit a refused read. The shell is not parsed for it. A build
+      check that fails this way is named as the environment's, with the advice to build with `GOWORK=off`
+      (`internal/shell.EnvironmentFailure`).
+    - **A known limit:** a `GOWORK` set with `go env -w` (Go's `GOENV` file) is not read; tack decides as if it were
+      unset.
+    - The owner gets a note at the session's first turn when the workspace root's own lookup is cut off, naming the
+      directory and the `[sandbox] read` entry that would let builds use it (`cmd/tack/gowork.go:goWorkEnv`).
+    - The sandbox is never widened for a `go.work`: it is a file in or above the workspace, and content grants nothing.
     - **Why:** an E1 run's `bash` could read the E1 mirrors (fix commits and oracle tests), the task file and other
       runs' records, which no measured run may see (coordinator's audit, 2026-10-31).
     - **The escape tests:** reading or listing another repository outside the workspace, and, through `RunPilot`,
@@ -1656,7 +1680,7 @@ is out: goinfer has no tool-calling template for it (E0 pre-registration, amendm
   count, ken generation); notification `workspace/indexing`. (`workspace/trust` is built: it needs the client token, records
   the grant for the repo's `.tack/config.toml` as it is now, and refuses a file that does not parse; §6.6.)
 - `session/new {workspace, model, mode}`, `session/list`, `session/get`, `session/subscribe {session, from_seq}`,
-  `session/unsubscribe`, `session/prompt {session, content}`, `session/steer`, `session/cancel {session}` (built: ends the running turn, denies a pending question as the user "cancelled", turn.end cancelled; a no-op when idle; needs the client token),
+  `session/unsubscribe`, `session/prompt {session, content}`, `session/steer {session, content}` (built: queued for the running turn's next request boundary; refused with no turn running), `session/followup {session, id, action}` (built: send or drop a queued follow-up), `session/cancel {session}` (built: ends the running turn, denies a pending question as the user "cancelled", turn.end cancelled; a no-op when idle; needs the client token),
   `session/fork {session, at_seq}`, `session/rewind {session, to_seq}`, `session/setMode`, `session/setModel`,
   `session/archive`.
 - `permission/respond {session, seq, id, decision, scope, note?}` — seq and id name the question (`permission.requested`); decision allow or
@@ -2245,12 +2269,12 @@ and not adopted by a screen unless the row says so. `docs/design/p1-notes.md` ha
 | daemon (§6.1) | lock, socket, peer check, client token, auto-spawn, crash recovery, drain | — | LaunchAgent install; `tack doctor` (planned, with a session-start probe: `docs/tasks/task-design-review-build-2026-11.md`, Track P) |
 | model servers (§6.4, §8) | goinfer client and supervised child, admission by `fit` (G2) and a memory-pressure check before a load, the run-time memory guard (the model unloads at *critical* pressure), the OpenAI-compatible adapter, nobara on demand (shape awaiting the owner) | — | the model registry; roles beyond `main` and the summarizer's alias |
 | loop (§6.3) | turns, the four modes, budgets, halt, the `done` report on tests, the pre-send window check (on whenever the server reports the window and a prompt size; no setting gates it, `fit_window` included: a request the server counts as over the window is not sent) | the bundle (adopted, §12.25 of the calibration pre-registration): `fit_window`, `stop_repeats`, `result_notes`, `instructions_head`, `refuse_duplicate_edits`, `verify_done`, `edit_tolerances`; also `subagents`, `best_of`, `build_after_edit`, `restate_task`, `edit_messages`, `no_instructions` | mid-turn steering (a message into a running turn; `session/cancel`, which ends a running turn, is built); named profiles and `tack fix` (planned in the build task above, not built); `[run] handoff` (the explore-then-edit handoff): gate 0 missed on 2026-11-30 (`docs/measurements/e1-handoff-gate0-2026-11-30.md`); a new trigger (R3) was built and failed tier 1, 0 of 3 (`docs/measurements/e1-handoff-tier1-2026-11-30.md`); the owner stopped the handoff on 2026-11-30, so it is not built on main |
-| tools (§6.5) | `read`, `glob`, `grep`, `edit`, `write`, `bash`, `read_output`, `search`, `symbol`, `todo`, `ask_user`, `done`; `task` with `subagents` | `edit_lines`, `current_symbol`, `recently_changed`, `find_related`, `lean_results` | `web_fetch`, MCP tools (P5); a verification command that is not Go's (planned) |
+| tools (§6.5) | `read`, `glob`, `grep`, `edit`, `write`, `bash`, `read_output`, `search`, `symbol`, `todo`, `ask_user`, `done`; `task` with `subagents` | `edit_lines`, `current_symbol`, `recently_changed`, `find_related`, `lean_results`, `history` | `web_fetch`, MCP tools (P5); a verification command that is not Go's (planned) |
 | permissions and sandbox (§6.6) | modes, rules on parsed commands, `tackd shell` with its run-time check, the Seatbelt profile with escape tests, the read allowlist, the always-ask guard, redaction, the control-character escape, the short environment for commands, the prompt-text scan, the tripwire (`[guard] tripwire_threshold`, on at 3 unless the owner sets another; eval runs leave it off), repo trust for `.tack/config.toml` | — | one-spawn grants and the network proxy (P5); trusted hooks and MCP servers (P5) |
 | checkpoints (§6.8) | shadow-repository snapshots before `bash`, edit and write pre-images, `tack rewind` restoring files and forking the conversation | `snapshots` (on by default) | — |
 | instructions (§6.7) | head and sections of instruction files | `knowledge` (ADR-007), `section_search` | memory pins on code hashes; dreaming; skills, hooks, slash commands |
 | context (§7) | — | turn-1 injection (`inject_context`), the repo map (`repo_map`), masking (`mask_observations`, `compact_at_cliff`, `widen_repeats`), summarizing and re-retrieval (`summarize`, `summary_retrieve`) | the ledger and inspector; staleness (ken K3 is open); auto-context's modes; pinning what faults; the dead-weight trigger |
-| CLI and TUI (§10) | `tack run`, `daemon`, `serve`, `halt`, `resume`, `rewind`, `usage`, `eval`; the TUI: screen model and terminal layer (`internal/tui`, `tack` on a terminal) with inline approvals (a, s, d, and e to edit the rule), Esc to cancel, `@` path completion, Shift+Tab to change mode (auto asks first), a multi-line composer, `/` commands (`/help`, `/cancel`, `/release`, `/quit` or `/exit`, and one per pane; a bare `exit` or `quit` leaves too), and the todos, changes and inspector panes; `tack trust` | — | the TUI's start picker (`session/list` is built; the picker is not); `sessions`, `ctx`, `models`, `servers`, `doctor`, `acp` |
+| CLI and TUI (§10) | `tack run`, `daemon`, `serve`, `halt`, `resume`, `rewind`, `usage`, `eval`; the TUI: screen model and terminal layer (`internal/tui`, `tack` on a terminal) with inline approvals (a, s, d, and e to edit the rule), Esc to cancel, Enter during a run to queue a follow-up and Ctrl-S to steer (`/steer`, `/send`, `/drop`), `@` path completion, Shift+Tab to change mode (auto asks first), a multi-line composer, `/` commands (`/help`, `/cancel`, `/release`, `/quit` or `/exit`, and one per pane; a bare `exit` or `quit` leaves too), and the todos, changes and inspector panes; `tack trust` | — | the TUI's start picker (`session/list` is built; the picker is not); `sessions`, `ctx`, `models`, `servers`, `doctor`, `acp` |
 | clients (§9.4, §11) | generated Swift protocol types | — | `internal/render`, `internal/acp`, the macOS app |
 | evaluation (§15) | E0, the E1 pilot and calibration runners (the pilot's `-screen` runs the P1 screen's two arms on one server), the task miner, `calreport`, the replay tools, `tools/p1screen` (the screen's read, as registered) | — | the P1 screen's record. The screen is registered (`docs/measurements/e1-full-run-p1-rule-registration-2026-11-16.md`, amended 2026-11-18, 2026-11-21 and 2026-11-22) and **ran on 2026-11-29 (night)**; its results are in `~/tack-runs/e1/p1-screen-2026-11-25/runs/results.jsonl` on the Mac (the directory is named for the registration date, not the run date). The record and the read are not written; this table states no verdict |
 

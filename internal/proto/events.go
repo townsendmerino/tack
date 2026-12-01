@@ -50,6 +50,9 @@ const (
 	EvSessionHeld         EventType = "session.held"
 	EvSessionReleased     EventType = "session.released"
 	EvModelStatus         EventType = "model.status"
+	EvUserSteer           EventType = "user.steer"
+	EvFollowupQueued      EventType = "followup.queued"
+	EvFollowupResolved    EventType = "followup.resolved"
 	EvPreflight           EventType = "preflight"
 )
 
@@ -91,6 +94,9 @@ var EventTypes = map[EventType]EventSpec{
 	EvTripwireHit:         {reflect.TypeFor[TripwireHit](), true, true},
 	EvSessionHeld:         {reflect.TypeFor[SessionHeld](), true, true},
 	EvSessionReleased:     {reflect.TypeFor[SessionReleased](), true, true},
+	EvUserSteer:           {reflect.TypeFor[UserSteer](), true, false},
+	EvFollowupQueued:      {reflect.TypeFor[FollowupQueued](), true, false},
+	EvFollowupResolved:    {reflect.TypeFor[FollowupResolved](), true, false},
 	EvPreflight:           {reflect.TypeFor[Preflight](), true, false},
 }
 
@@ -130,6 +136,34 @@ type SessionCreated struct {
 // UserMessage is the user's message that starts a turn.
 type UserMessage struct {
 	Content []ContentBlock `json:"content"`
+}
+
+// UserSteer is steering delivered to the running turn (session/steer): its text joined the user message that answers
+// the previous response's tool calls, after their results. Its cause is the turn's user.message.
+type UserSteer struct {
+	Content []ContentBlock `json:"content"`
+}
+
+// FollowupQueued is a prompt queued while a turn ran (session/prompt with queue, or steering the turn ended before
+// delivering): the next task, waiting. ID names it for session/followup and followup.resolved.
+type FollowupQueued struct {
+	ID      string         `json:"id"`
+	Content []ContentBlock `json:"content"`
+	// At, when set, puts the follow-up back at this index of the queue, not at its end: a start that was refused returns
+	// it to where it was, so a reopened session keeps the order the live one had.
+	At *int `json:"at,omitempty"`
+	// Waiting, when true, means it does not start on its own after a turn ends normally: only session/followup sends
+	// it. Steering a turn ended before delivering is queued waiting, as is a waiting follow-up put back after a refused
+	// start. Follow-ups queued before a turn ends any way but normally wait too; the log shows that by the turn.end's
+	// stop reason (or a last turn with none), not by this field.
+	Waiting bool `json:"waiting,omitempty"`
+}
+
+// FollowupResolved takes a follow-up off the queue: Action "send" when it started as a turn (on its own after a turn
+// that ended normally, or by session/followup), "drop" when the user dropped it.
+type FollowupResolved struct {
+	ID     string `json:"id"`
+	Action string `json:"action"`
 }
 
 // ContextAssembled records a request's composition before it is sent: tokens by ledger kind (DESIGN §7.1) and their

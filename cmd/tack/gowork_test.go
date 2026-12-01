@@ -41,70 +41,131 @@ func TestGoWorkEnv(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if env, note := goWorkEnv(ws, nil); env != "" || note != "" {
+	if env, note := goWorkEnv(ws, nil, ""); env != "" || note != "" {
 		t.Fatalf("no go.work: %q, %q", env, note)
 	}
 	work(ws, "go 1.27\nuse (\n\t.\n\t./tools\n)\n")
-	if env, _ := goWorkEnv(ws, nil); env != "" {
+	if env, _ := goWorkEnv(ws, nil, ""); env != "" {
 		t.Fatalf("only the workspace's own modules: %q", env)
 	}
 	work(ws, "go 1.27\nuse (\n\t.\n\t../aikit\n)\n")
-	env, note := goWorkEnv(ws, nil)
+	env, note := goWorkEnv(ws, nil, "")
 	if env != "GOWORK=off" || !strings.Contains(note, "../aikit") || !strings.Contains(note, "[sandbox] read") ||
 		!strings.Contains(note, realPath(sib)) {
 		t.Fatalf("a sibling outside the sandbox: %q, %q", env, note)
 	}
-	if env, _ := goWorkEnv(ws, []string{sib}); env != "" {
+	if env, _ := goWorkEnv(ws, []string{sib}, ""); env != "" {
 		t.Fatalf("the owner granted the sibling (paths through the symlink): %q", env)
 	}
 	work(ws, "go 1.27\nuse .\nreplace example.com/x => ../x\n")
-	if env, note := goWorkEnv(ws, nil); env != "GOWORK=off" || !strings.Contains(note, "../x") {
+	if env, note := goWorkEnv(ws, nil, ""); env != "GOWORK=off" || !strings.Contains(note, "../x") {
 		t.Fatalf("a local replace outside the sandbox: %q, %q", env, note)
 	}
 	if err := os.Remove(filepath.Join(ws, "go.work")); err != nil {
 		t.Fatal(err)
 	}
 	work(top, "go 1.27\nuse (\n\t./ken\n)\n")
-	if env, note := goWorkEnv(ws, nil); env != "GOWORK=off" || !strings.Contains(note, "outside the workspace") {
+	if env, note := goWorkEnv(ws, nil, ""); env != "GOWORK=off" || !strings.Contains(note, "outside the workspace") {
 		t.Fatalf("a go.work above the workspace, naming only it: %q, %q", env, note)
 	}
-	if env, _ := goWorkEnv(ws, []string{top}); env != "" {
+	if env, _ := goWorkEnv(ws, []string{top}, ""); env != "" {
 		t.Fatalf("the owner granted the go.work's directory: %q", env)
 	}
 }
 
-// TestGoWorkEnvOnTheOwnersLayout: Francis's real layout, ~/tmcode/go.work naming ./ken and ./aikit, with ~/tmcode/ken
-// holding its own go.work naming ../aikit. Both the workspace's go.work and, for a checkout with none, the one above it
-// turn GOWORK off. Skipped where the layout is absent.
+// TestGoWorkEnvOnTheOwnersLayout: Francis's layout, built in a temporary directory so it runs anywhere: tmcode/go.work
+// naming ./ken and ./aikit, tmcode/ken holding its own go.work naming ../aikit, and tmcode/fin, a module with none of its
+// own. ken's go.work names a sibling; fin falls through to tmcode/go.work, a file outside the workspace that Go must
+// read. Both turn GOWORK off, and the owner granting tmcode in [sandbox] read lets both use their go.work.
 func TestGoWorkEnvOnTheOwnersLayout(t *testing.T) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Skip(err)
+	tmcode := filepath.Join(t.TempDir(), "tmcode")
+	files := map[string]string{
+		"go.work":                       "go 1.27.2\n\nuse (\n\t./ken\n\t./aikit\n\t./aikit/chunk/treesitter\n)\n",
+		"ken/go.mod":                    "module github.com/townsendmerino/ken\n",
+		"ken/go.work":                   "go 1.27.4\n\nuse (\n\t.\n\t../aikit\n\t../aikit/chunk/treesitter\n)\n",
+		"aikit/go.mod":                  "module github.com/townsendmerino/aikit\n",
+		"aikit/chunk/treesitter/go.mod": "module github.com/townsendmerino/aikit/chunk/treesitter\n",
+		"fin/go.mod":                    "module example.com/fin\n",
 	}
-	ken := filepath.Join(home, "tmcode", "ken")
-	if _, err := os.Stat(filepath.Join(home, "tmcode", "go.work")); err != nil {
-		t.Skip("no ~/tmcode/go.work here")
-	}
-	if env, note := goWorkEnv(ken, nil); env != "GOWORK=off" || note == "" {
-		t.Fatalf("~/tmcode/ken: %q, %q", env, note)
-	}
-	// A checkout under ~/tmcode with no go.work of its own: Go would use ~/tmcode/go.work, outside the workspace.
-	entries, err := os.ReadDir(filepath.Join(home, "tmcode"))
-	if err != nil {
-		t.Skip(err)
-	}
-	bare := ""
-	for _, e := range entries {
-		d := filepath.Join(home, "tmcode", e.Name())
-		if p, ok := findGoWork(d); e.IsDir() && ok && filepath.Dir(p) == filepath.Join(home, "tmcode") {
-			bare = d
-			break
+	for name, body := range files {
+		p := filepath.Join(tmcode, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
 		}
 	}
-	if bare == "" {
-		t.Skip("no checkout under ~/tmcode without a go.work of its own")
+	ken, fin := filepath.Join(tmcode, "ken"), filepath.Join(tmcode, "fin")
+	if env, note := goWorkEnv(ken, nil, ""); env != "GOWORK=off" || !strings.Contains(note, "names ../aikit") {
+		t.Fatalf("ken: %q, %q", env, note)
 	}
-	if env, note := goWorkEnv(bare, nil); env != "GOWORK=off" || !strings.Contains(note, "outside the workspace") {
-		t.Fatalf("a checkout under ~/tmcode/go.work: %q, %q", env, note)
+	if env, note := goWorkEnv(fin, nil, ""); env != "GOWORK=off" || !strings.Contains(note, "outside the workspace") ||
+		!strings.Contains(note, realPath(tmcode)) {
+		t.Fatalf("fin, falling through to tmcode/go.work: %q, %q", env, note)
+	}
+	for _, ws := range []string{ken, fin} {
+		if env, note := goWorkEnv(ws, []string{tmcode}, ""); env != "" {
+			t.Fatalf("%s with tmcode granted: %q, %q", ws, env, note)
+		}
+	}
+}
+
+// TestGoWorkEnvAtFollowsGosOwnLookup: the decision is per command, from the directory it starts in, by Go's rule: the
+// first go.work walking up from there, or $GOWORK. A stray go.work under examples/ naming an outside directory turns
+// GOWORK off for a command started in examples/ and leaves a command at the root alone; a subdirectory's go.work naming
+// only its own modules leaves Go's choice; GOWORK=off inherited uses none; an inherited GOWORK path outside the sandbox
+// turns it off. The same directories give the same answer every time: no walk, no bound.
+func TestGoWorkEnvAtFollowsGosOwnLookup(t *testing.T) {
+	top := t.TempDir()
+	ws := filepath.Join(top, "repo")
+	examples, tools := filepath.Join(ws, "examples"), filepath.Join(ws, "tools")
+	for _, d := range []string{examples, tools, filepath.Join(examples, "deep", "er")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write := func(p, body string) {
+		t.Helper()
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(examples, "go.work"), "go 1.27\nuse (\n\t.\n\t"+filepath.Join(top, "elsewhere")+"\n)\n")
+	write(filepath.Join(tools, "go.work"), "go 1.27\nuse .\n")
+	cases := []struct {
+		name, dir, gowork, want string
+	}{
+		{"the root, with a stray go.work below", ws, "", ""},
+		{"examples, naming an outside directory", examples, "", "GOWORK=off"},
+		{"deep under examples: the same go.work", filepath.Join(examples, "deep", "er"), "", "GOWORK=off"},
+		{"tools, naming only itself", tools, "", ""},
+		{"examples, GOWORK=off inherited", examples, "off", ""},
+		{"the root, GOWORK naming examples' go.work", ws, filepath.Join(examples, "go.work"), "GOWORK=off"},
+		{"the root, GOWORK naming a file outside", ws, filepath.Join(top, "outside.work"), "GOWORK=off"},
+		{"examples, a relative GOWORK: Go refuses it itself", examples, "go.work", ""},
+		{"examples, GOWORK=auto: the default lookup", examples, "auto", "GOWORK=off"},
+		{"the root, GOWORK=auto: the default lookup", ws, "auto", ""},
+	}
+	write(filepath.Join(top, "outside.work"), "go 1.27\nuse ./repo\n")
+	for _, c := range cases {
+		for range 2 { // deterministic: the same answer twice
+			if env, note := goWorkEnvAt(c.dir, ws, nil, c.gowork); env != c.want || (env == "") != (note == "") {
+				t.Errorf("%s: %q, %q; want %q, with a note exactly when off", c.name, env, note, c.want)
+			}
+		}
+	}
+	// The session's note is the root's decision, as #260 had it: with a go.work above the root, the root uses it, and it
+	// is outside the workspace.
+	write(filepath.Join(top, "go.work"), "go 1.27\nuse ./repo\n")
+	if env, note := goWorkEnv(ws, nil, ""); env != "GOWORK=off" || !strings.Contains(note, "outside the workspace") {
+		t.Errorf("the session's note: %q, %q", env, note)
+	}
+	// The note follows the GOWORK commands inherit: off means no note, and one naming examples' go.work names that file.
+	if env, note := goWorkEnv(ws, nil, "off"); env != "" || note != "" {
+		t.Errorf("the session's note with GOWORK=off inherited: %q, %q", env, note)
+	}
+	if _, note := goWorkEnv(ws, nil, filepath.Join(examples, "go.work")); !strings.Contains(note, filepath.Join(examples, "go.work")) {
+		t.Errorf("the session's note with GOWORK naming examples' go.work: %q", note)
 	}
 }

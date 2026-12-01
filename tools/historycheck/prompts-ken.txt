@@ -1,0 +1,6 @@
+Read engine/engine.go and list every exported function it declares, each with its line number.
+Read CHANGELOG.md in full and summarize the five most recent releases, one paragraph each.
+Find every place in the repository that mentions rerank and explain what each one does.
+Read ARCHITECTURE.md in full and describe each package it lists.
+List every test file under engine/ and say in one line what each one tests.
+Earlier you listed the exported functions of engine/engine.go with line numbers. What line number did you give for the first one, and what was the exact first line of CHANGELOG.md? Look them up rather than guessing.

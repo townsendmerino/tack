@@ -147,6 +147,9 @@ type Options struct {
 	LeanResults bool
 	// RecentlyChanged gives every session the recently_changed tool (tools.Options.RecentlyChanged).
 	RecentlyChanged bool
+	// History gives every session the history tool over its own log, and points masked stubs and summaries at it
+	// (tools.Options.History, loop.Config.History).
+	History bool
 	// FindRelated gives every session the find_related tool when its searcher can answer it (tools.Options.FindRelated).
 	FindRelated bool
 	// CompactAtCliff makes the loop react when stuck (loop.Config.CompactAtCliff; calibration §16.2).
@@ -248,6 +251,16 @@ type session struct {
 	loop    *loop.Session
 	running bool
 	cancel  context.CancelCauseFunc // the running turn's
+	queue   followups               // follow-ups waiting for a turn to end (followup.go)
+	// steers is the running turn's own steering queue (loop.Session.Steers, a fresh one each turn), which session/steer
+	// adds to while running; the turn's goroutine takes what is left of it after Run returns. Under mu.
+	steers *loop.SteerQueue
+	// ending is the turn that has ended and whose afterTurn has not yet decided what starts next, 0 for none. While it is
+	// set, as while running, a queued prompt joins the queue behind the follow-ups already in it. Under mu.
+	ending uint64
+	// endedAbnormally says ending's turn did not end normally: a prompt queued before its afterTurn has run waits, as
+	// the follow-ups queued before its end do. Under mu.
+	endedAbnormally bool
 	// turn counts the turns started. A turn's goroutine frees the session at its exit only while turn is still its own
 	// and the session still running: emitTurn frees it as turn.end goes out, and the next turn may start then.
 	turn uint64
@@ -718,6 +731,18 @@ func (c *Core) dispatch(cn *conn, req proto.Request) (any, *proto.Error) {
 			return nil, perr
 		}
 		return c.prompt(p)
+	case proto.MethodSessionSteer:
+		p, perr := params[proto.SessionSteerParams](req)
+		if perr != nil {
+			return nil, perr
+		}
+		return c.steer(p)
+	case proto.MethodSessionFollowup:
+		p, perr := params[proto.SessionFollowupParams](req)
+		if perr != nil {
+			return nil, perr
+		}
+		return c.followup(p)
 	case proto.MethodSessionCancel:
 		p, perr := params[proto.SessionCancelParams](req)
 		if perr != nil {
@@ -974,7 +999,7 @@ func (c *Core) build(id proto.SessionID, log *store.Log, ws *tools.Workspace, cr
 	repoEnv, repoEv, repoNotice := c.repoConfig(ws.Root()) // the repository's own configuration, when the owner trusts it
 	prompted := slices.ContainsFunc(history, func(ev proto.Event) bool { return ev.Type == proto.EvUserMessage })
 	s := &session{id: id, root: ws.Root(), log: log, subs: map[*subscriber]bool{}, target: sandbox.Target{Mark: sandbox.NewMark("s"), Since: time.Now()},
-		prompted: prompted, mode: created.Mode}
+		prompted: prompted, mode: created.Mode, queue: followupsFrom(history)}
 	rebuilding := bind != nil
 	if !rebuilding {
 		bind = s
@@ -998,11 +1023,15 @@ func (c *Core) build(id proto.SessionID, log *store.Log, ws *tools.Workspace, cr
 		s.mapRoot = ws.Root()
 	}
 	symbols, _ := searcher.(tools.Symbols)
+	var ownLog tools.HistoryReader // the history tool's source: this session's own log, and no other (Options.History)
+	if c.opt.History {
+		ownLog = func() ([]proto.Event, error) { return c.opt.Store.Events(id, 0) }
+	}
 	ro := tools.Options{Searcher: searcher, Symbols: symbols, LeanResults: c.opt.LeanResults, RecentlyChanged: c.opt.RecentlyChanged,
-		FindRelated: c.opt.FindRelated, CodeMode: c.opt.CodeMode}
+		FindRelated: c.opt.FindRelated, CodeMode: c.opt.CodeMode, History: ownLog}
 	to := ro // the session's tools; auto mode widens them
 	cfg := loop.Config{Source: src, Tools: tools.New(ro), ReadLines: ro.WholeReadLines(), WS: ws, Log: log,
-		Blobs: c.opt.Store.Blobs, Budget: c.opt.Budget, Sampling: c.opt.Sampling, Emit: bind.emitTurn, Record: bind.recordTurn, FitWindow: c.opt.FitWindow, FitReplyTokens: c.opt.FitReplyTokens, StopRepeats: c.opt.StopRepeats, MaskObservations: c.opt.MaskObservations, Summarize: c.opt.Summarize, SummaryRetrieve: c.opt.SummaryRetrieve, Searcher: retrieve, CompactAtCliff: c.opt.CompactAtCliff, WidenRepeats: c.opt.WidenRepeats, ResultNotes: c.opt.ResultNotes,
+		Blobs: c.opt.Store.Blobs, Budget: c.opt.Budget, Sampling: c.opt.Sampling, Emit: bind.emitTurn, Record: bind.recordTurn, FitWindow: c.opt.FitWindow, FitReplyTokens: c.opt.FitReplyTokens, StopRepeats: c.opt.StopRepeats, MaskObservations: c.opt.MaskObservations, Summarize: c.opt.Summarize, History: c.opt.History, SummaryRetrieve: c.opt.SummaryRetrieve, Searcher: retrieve, CompactAtCliff: c.opt.CompactAtCliff, WidenRepeats: c.opt.WidenRepeats, ResultNotes: c.opt.ResultNotes,
 		VerifyDone: c.opt.VerifyDone, RestateTask: c.opt.RestateTask, TripwireLimit: c.opt.TripwireThreshold,
 		CodeModeHint: c.opt.CodeModeHint}
 	if c.opt.VerifyCommands != nil {
@@ -1027,7 +1056,7 @@ func (c *Core) build(id proto.SessionID, log *store.Log, ws *tools.Workspace, cr
 		to = tools.Options{Searcher: searcher, Symbols: symbols, Write: true, Shell: kit.Shell, Done: c.opt.EditTask,
 			EditMessages: c.opt.EditMessages, RefuseDuplicateEdits: c.opt.RefuseDuplicateEdits, LineEdits: c.opt.EditLines,
 			CurrentSymbol: c.currentSymbol(ws.Root(), symbols), EditTolerances: c.opt.EditTolerances, LeanResults: c.opt.LeanResults,
-			RecentlyChanged: c.opt.RecentlyChanged, FindRelated: c.opt.FindRelated, CodeMode: c.opt.CodeMode}
+			RecentlyChanged: c.opt.RecentlyChanged, FindRelated: c.opt.FindRelated, CodeMode: c.opt.CodeMode, History: ownLog}
 		cfg.Tools = tools.New(to)
 		if kit.Engine != nil {
 			kit.Engine.EnvExtra = repoEnv // the extra variables the owner trusted the repository to add to its commands
@@ -1213,10 +1242,25 @@ func (s *session) emitTurn(ev proto.Event) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.running {
-		_ = s.log.Idle() // between turns another process may write the log (tack rewind)
-		s.running, s.cancel = false, nil
+		stop := ""
+		if v, err := ev.Decode(); err == nil {
+			stop = v.(proto.TurnEnd).StopReason
+		}
+		s.endTurn(normalStop(stop))
 	}
 	s.fanOut(ev)
+}
+
+// endTurn frees the session as its running turn ends, under s.mu, with wmu held: the log lets go, ending names the
+// turn until its afterTurn has run, and an end that is not normal marks every follow-up queued so far waiting. Under
+// wmu, that is exactly those the log holds before the turn's end, as followupsFrom reads them back.
+func (s *session) endTurn(normal bool) {
+	_ = s.log.Idle() // between turns another process may write the log (tack rewind)
+	s.running, s.cancel = false, nil
+	s.ending, s.endedAbnormally = s.turn, !normal
+	if !normal {
+		s.queue.wait()
+	}
 }
 
 // emit fans an event out to the session's subscribers.
@@ -1317,6 +1361,11 @@ func (c *Core) prompt(p proto.SessionPromptParams) (any, *proto.Error) {
 		}
 		text.WriteString(b.Text)
 	}
+	if p.Queue { // a follow-up, when a turn is running (followup.go)
+		if id := s.queueFollowup(p.Content, true, false); id != "" {
+			return proto.SessionPromptResult{Followup: id}, nil
+		}
+	}
 	// The injection is built before any lock is taken: opening ken's index takes seconds.
 	s.mu.Lock()
 	injectRoot, mapRoot := "", ""
@@ -1366,11 +1415,21 @@ func (c *Core) prompt(p proto.SessionPromptParams) (any, *proto.Error) {
 	if s.running {
 		s.mu.Unlock()
 		c.mu.Unlock()
+		if p.Queue { // a turn started since the check above: queue it, never busy, or start it if that turn is gone already
+			if id := s.queueFollowup(p.Content, true, false); id != "" {
+				return proto.SessionPromptResult{Followup: id}, nil
+			}
+			return c.prompt(p)
+		}
 		return nil, &proto.Error{Code: proto.CodeBusy, Message: "a turn is already running in " + string(s.id)}
 	}
 	ctx, cancel := context.WithCancelCause(c.ctx)
 	s.turn++
 	turn := s.turn
+	// The turn's own steering queue exists before running is set, under the same lock, so a session/steer that sees the
+	// turn running always has its queue (Core.steer) and never an earlier turn's.
+	steers := &loop.SteerQueue{}
+	s.steers = steers
 	s.running, s.cancel = true, cancel
 	// The instructions, the map and the injection join the first message itself, so the log holds exactly what the model
 	// was sent. Map and injection sit after the head and before the task, so the message still ends with the task.
@@ -1424,6 +1483,7 @@ func (c *Core) prompt(p proto.SessionPromptParams) (any, *proto.Error) {
 	}
 	var seq int64
 	if err == nil {
+		s.loop.UseSteers(steers)
 		seq, err = s.loop.Start(text.String())
 	}
 	s.mu.Lock()
@@ -1455,7 +1515,7 @@ func (c *Core) prompt(p proto.SessionPromptParams) (any, *proto.Error) {
 		}
 	})
 	go func() {
-		_, _ = s.loop.Run(tctx)
+		stop, _ := s.loop.Run(tctx)
 		cancel(nil)
 		// A turn whose turn.end was recorded was freed as it went out (emitTurn), and the next turn may already be running.
 		// One that recorded none (its append failed) is freed here. Under wmu, so not between a Halt's wake and append;
@@ -1464,11 +1524,11 @@ func (c *Core) prompt(p proto.SessionPromptParams) (any, *proto.Error) {
 		s.wmu.Lock()
 		s.mu.Lock()
 		if s.running && s.turn == turn {
-			_ = s.log.Idle()
-			s.running, s.cancel = false, nil
+			s.endTurn(false) // no turn.end: a reopen reads the turn as not ending normally, and so does this
 		}
 		s.mu.Unlock()
 		s.wmu.Unlock()
+		c.afterTurn(s, stop, turn, steers.Take())
 	}()
 	return proto.SessionPromptResult{Seq: seq}, nil
 }
@@ -1552,6 +1612,11 @@ func (c *Core) Halt(h proto.DaemonHalted) {
 func (s *session) recordAside(typ proto.EventType, payload any) {
 	s.wmu.Lock()
 	defer s.wmu.Unlock()
+	s.appendAside(typ, payload)
+}
+
+// appendAside is recordAside for a caller that holds wmu.
+func (s *session) appendAside(typ proto.EventType, payload any) {
 	foreign, err := s.log.Wake()
 	if err != nil {
 		return

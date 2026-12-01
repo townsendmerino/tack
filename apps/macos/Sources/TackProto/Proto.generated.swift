@@ -13,12 +13,14 @@ public enum Method {
     public static let permissionRespond = "permission/respond"
     public static let sessionCancel = "session/cancel"
     public static let sessionEvent = "session/event"
+    public static let sessionFollowup = "session/followup"
     public static let sessionFork = "session/fork"
     public static let sessionList = "session/list"
     public static let sessionNew = "session/new"
     public static let sessionPrompt = "session/prompt"
     public static let sessionRelease = "session/release"
     public static let sessionSetMode = "session/setMode"
+    public static let sessionSteer = "session/steer"
     public static let sessionSubscribe = "session/subscribe"
     public static let usageSummary = "usage/summary"
     public static let workspaceComplete = "workspace/complete"
@@ -262,6 +264,30 @@ public struct FileImage: Codable, Equatable, Sendable {
         case path = "path"
         case blob = "blob"
         case absent = "absent"
+    }
+}
+
+public struct FollowupQueued: Codable, Equatable, Sendable {
+    public var id: String
+    public var content: [ContentBlock]
+    public var at: Int?
+    public var waiting: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case id = "id"
+        case content = "content"
+        case at = "at"
+        case waiting = "waiting"
+    }
+}
+
+public struct FollowupResolved: Codable, Equatable, Sendable {
+    public var id: String
+    public var action: String
+
+    enum CodingKeys: String, CodingKey {
+        case id = "id"
+        case action = "action"
     }
 }
 
@@ -523,6 +549,26 @@ public struct SessionEventParams: Codable, Equatable, Sendable {
     }
 }
 
+public struct SessionFollowupParams: Codable, Equatable, Sendable {
+    public var session: SessionID
+    public var id: String
+    public var action: String
+
+    enum CodingKeys: String, CodingKey {
+        case session = "session"
+        case id = "id"
+        case action = "action"
+    }
+}
+
+public struct SessionFollowupResult: Codable, Equatable, Sendable {
+    public var seq: Int64?
+
+    enum CodingKeys: String, CodingKey {
+        case seq = "seq"
+    }
+}
+
 public struct SessionForkParams: Codable, Equatable, Sendable {
     public var session: SessionID
     public var atSeq: Int64
@@ -612,18 +658,22 @@ public struct SessionNewResult: Codable, Equatable, Sendable {
 public struct SessionPromptParams: Codable, Equatable, Sendable {
     public var session: SessionID
     public var content: [ContentBlock]
+    public var queue: Bool?
 
     enum CodingKeys: String, CodingKey {
         case session = "session"
         case content = "content"
+        case queue = "queue"
     }
 }
 
 public struct SessionPromptResult: Codable, Equatable, Sendable {
     public var seq: Int64
+    public var followup: String?
 
     enum CodingKeys: String, CodingKey {
         case seq = "seq"
+        case followup = "followup"
     }
 }
 
@@ -665,6 +715,20 @@ public struct SessionSetModeResult: Codable, Equatable, Sendable {
     enum CodingKeys: String, CodingKey {
         case mode = "mode"
     }
+}
+
+public struct SessionSteerParams: Codable, Equatable, Sendable {
+    public var session: SessionID
+    public var content: [ContentBlock]
+
+    enum CodingKeys: String, CodingKey {
+        case session = "session"
+        case content = "content"
+    }
+}
+
+public struct SessionSteerResult: Codable, Equatable, Sendable {
+    public init() {}
 }
 
 public struct SessionSubscribeParams: Codable, Equatable, Sendable {
@@ -833,6 +897,14 @@ public struct UserMessage: Codable, Equatable, Sendable {
     }
 }
 
+public struct UserSteer: Codable, Equatable, Sendable {
+    public var content: [ContentBlock]
+
+    enum CodingKeys: String, CodingKey {
+        case content = "content"
+    }
+}
+
 public struct WorkspaceCompleteParams: Codable, Equatable, Sendable {
     public var session: SessionID
     public var query: String
@@ -883,6 +955,8 @@ public enum EventPayload: Equatable, Sendable {
     case daemonHaltRefused(DaemonHaltRefused)
     case daemonHalted(DaemonHalted)
     case error(ErrorEvent)
+    case followupQueued(FollowupQueued)
+    case followupResolved(FollowupResolved)
     case modeChanged(ModeChanged)
     case modelStatus(ModelStatus)
     case permissionRequested(PermissionRequested)
@@ -901,6 +975,7 @@ public enum EventPayload: Equatable, Sendable {
     case turnEnd(TurnEnd)
     case usage(Usage)
     case userMessage(UserMessage)
+    case userSteer(UserSteer)
     case unknown(JSONValue)
 }
 
@@ -935,6 +1010,8 @@ public struct Event: Codable, Equatable, Sendable {
         case "daemon.halt_refused": payload = .daemonHaltRefused(try c.decode(DaemonHaltRefused.self, forKey: .payload))
         case "daemon.halted": payload = .daemonHalted(try c.decode(DaemonHalted.self, forKey: .payload))
         case "error": payload = .error(try c.decode(ErrorEvent.self, forKey: .payload))
+        case "followup.queued": payload = .followupQueued(try c.decode(FollowupQueued.self, forKey: .payload))
+        case "followup.resolved": payload = .followupResolved(try c.decode(FollowupResolved.self, forKey: .payload))
         case "mode.changed": payload = .modeChanged(try c.decode(ModeChanged.self, forKey: .payload))
         case "model.status": payload = .modelStatus(try c.decode(ModelStatus.self, forKey: .payload))
         case "permission.requested": payload = .permissionRequested(try c.decode(PermissionRequested.self, forKey: .payload))
@@ -953,6 +1030,7 @@ public struct Event: Codable, Equatable, Sendable {
         case "turn.end": payload = .turnEnd(try c.decode(TurnEnd.self, forKey: .payload))
         case "usage": payload = .usage(try c.decode(Usage.self, forKey: .payload))
         case "user.message": payload = .userMessage(try c.decode(UserMessage.self, forKey: .payload))
+        case "user.steer": payload = .userSteer(try c.decode(UserSteer.self, forKey: .payload))
         default: payload = .unknown(try c.decode(JSONValue.self, forKey: .payload))
         }
     }
@@ -973,6 +1051,8 @@ public struct Event: Codable, Equatable, Sendable {
         case .daemonHaltRefused(let p): try c.encode(p, forKey: .payload)
         case .daemonHalted(let p): try c.encode(p, forKey: .payload)
         case .error(let p): try c.encode(p, forKey: .payload)
+        case .followupQueued(let p): try c.encode(p, forKey: .payload)
+        case .followupResolved(let p): try c.encode(p, forKey: .payload)
         case .modeChanged(let p): try c.encode(p, forKey: .payload)
         case .modelStatus(let p): try c.encode(p, forKey: .payload)
         case .permissionRequested(let p): try c.encode(p, forKey: .payload)
@@ -991,6 +1071,7 @@ public struct Event: Codable, Equatable, Sendable {
         case .turnEnd(let p): try c.encode(p, forKey: .payload)
         case .usage(let p): try c.encode(p, forKey: .payload)
         case .userMessage(let p): try c.encode(p, forKey: .payload)
+        case .userSteer(let p): try c.encode(p, forKey: .payload)
         case .unknown(let v): try c.encode(v, forKey: .payload)
         }
     }

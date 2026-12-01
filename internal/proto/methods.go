@@ -11,6 +11,8 @@ const (
 	MethodSessionNew        = "session/new"
 	MethodSessionSubscribe  = "session/subscribe"
 	MethodSessionPrompt     = "session/prompt"
+	MethodSessionSteer      = "session/steer"
+	MethodSessionFollowup   = "session/followup"
 	MethodSessionCancel     = "session/cancel"
 	MethodSessionFork       = "session/fork"
 	MethodSessionSetMode    = "session/setMode"
@@ -141,10 +143,43 @@ type SessionSubscribeResult struct {
 	Head int64 `json:"head"`
 }
 
-// SessionPromptParams starts a turn with the user's message.
+// SessionPromptParams starts a turn with the user's message. With Queue, a prompt sent while a turn runs is not refused
+// as busy: it is queued as a follow-up (followup.queued) and starts as a turn of its own once the running turn ends
+// normally (end_turn or done). After any other ending a follow-up waits for session/followup (DESIGN §6.3). With no turn
+// running, Queue changes nothing: the prompt starts at once.
 type SessionPromptParams struct {
 	Session SessionID      `json:"session"`
 	Content []ContentBlock `json:"content"`
+	Queue   bool           `json:"queue,omitempty"`
+}
+
+// SessionSteerParams steers the running turn (DESIGN §6.3, "Steering"): the text is queued and enters the conversation at
+// the next request boundary, after that request's tool results, recorded as user.steer; never inside a tool call. Steering
+// that the turn ends before delivering becomes a queued follow-up. With no turn running it is refused (CodeNotRunning).
+type SessionSteerParams struct {
+	Session SessionID      `json:"session"`
+	Content []ContentBlock `json:"content"`
+}
+
+// SessionSteerResult acknowledges a steer; user.steer records its delivery.
+type SessionSteerResult struct{}
+
+// Follow-up actions for session/followup.
+const (
+	FollowupSend = "send" // start it now as a turn of its own; refused as busy while a turn runs
+	FollowupDrop = "drop" // remove it from the queue
+)
+
+// SessionFollowupParams sends or drops a queued follow-up, by the id its followup.queued carries.
+type SessionFollowupParams struct {
+	Session SessionID `json:"session"`
+	ID      string    `json:"id"`
+	Action  string    `json:"action"`
+}
+
+// SessionFollowupResult acknowledges it; Seq is the started turn's user.message when Action was send.
+type SessionFollowupResult struct {
+	Seq int64 `json:"seq,omitempty"`
 }
 
 // SessionCancelParams ends the session's running turn (docs/design/proposal-tui-protocol.md §2). It needs the client
@@ -238,6 +273,8 @@ type SessionListResult struct {
 // as events.
 type SessionPromptResult struct {
 	Seq int64 `json:"seq"`
+	// Followup is the queued follow-up's id when the prompt was queued (Queue, a turn running); Seq is then 0.
+	Followup string `json:"followup,omitempty"`
 }
 
 // SessionEventParams is the payload of the session/event notification.
@@ -378,6 +415,8 @@ var Methods = map[string]MethodSpec{
 	MethodSessionNew:        {reflect.TypeFor[SessionNewParams](), reflect.TypeFor[SessionNewResult]()},
 	MethodSessionSubscribe:  {reflect.TypeFor[SessionSubscribeParams](), reflect.TypeFor[SessionSubscribeResult]()},
 	MethodSessionPrompt:     {reflect.TypeFor[SessionPromptParams](), reflect.TypeFor[SessionPromptResult]()},
+	MethodSessionSteer:      {reflect.TypeFor[SessionSteerParams](), reflect.TypeFor[SessionSteerResult]()},
+	MethodSessionFollowup:   {reflect.TypeFor[SessionFollowupParams](), reflect.TypeFor[SessionFollowupResult]()},
 	MethodSessionCancel:     {reflect.TypeFor[SessionCancelParams](), reflect.TypeFor[SessionCancelResult]()},
 	MethodSessionFork:       {reflect.TypeFor[SessionForkParams](), reflect.TypeFor[SessionForkResult]()},
 	MethodSessionSetMode:    {reflect.TypeFor[SessionSetModeParams](), reflect.TypeFor[SessionSetModeResult]()},

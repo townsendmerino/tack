@@ -143,7 +143,7 @@ var tackLayers = map[string]allow{
 		Imports: []string{"internal/proto"},
 	},
 	"internal/tools": {
-		Imports: []string{"internal/perms", "internal/server", "internal/shell"},
+		Imports: []string{"internal/perms", "internal/proto", "internal/server", "internal/shell"},
 	},
 	"internal/trust": {},
 	"internal/tui": {
@@ -192,6 +192,12 @@ var tackLayers = map[string]allow{
 	"tools/replaycontext": {
 		Imports: []string{"internal/eval/mine", "internal/eval/pilot", "tools/gate"},
 		Tests:   []string{"internal/proto"},
+	},
+	"tools/historycheck": {
+		Imports: []string{"internal/daemon", "internal/proto", "tools/gate"},
+	},
+	"tools/replayhistory": {
+		Imports: []string{"internal/proto", "internal/tools", "tools/gate"},
 	},
 	"tools/replayinteractive": {
 		Imports: []string{"internal/loop", "internal/models", "internal/proto", "internal/server/goinfer/goinfertest",
