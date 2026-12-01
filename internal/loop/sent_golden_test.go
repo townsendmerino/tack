@@ -8,15 +8,30 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/townsendmerino/tack/internal/proto"
 	"github.com/townsendmerino/tack/internal/server/goinfer/goinfertest"
 )
 
 var updateRequests = flag.Bool("update-requests", false, "rewrite testdata/requests-*.golden from this code's requests")
 
 // requestsGolden compares the bodies the server received with testdata/name. The goldens were recorded on the code
-// before request.sent carried the prompt's estimate (64f892d), so a match says the estimate never reached the model.
+// before request.sent carried the prompt's estimate (64f892d) and before it carried the body's size (Bytes), so a match says
+// neither reached the model. It also holds Bytes to what the server received: each request.sent, in order, names the length
+// of the body that arrived.
 func requestsGolden(t *testing.T, h *harness, name string) {
 	t.Helper()
+	var sent []proto.RequestSent
+	for _, v := range h.payloads(proto.EvRequestSent) {
+		sent = append(sent, v.(proto.RequestSent))
+	}
+	if len(sent) != len(h.script.Requests) {
+		t.Fatalf("%d request.sent events for %d requests received", len(sent), len(h.script.Requests))
+	}
+	for i, r := range h.script.Requests {
+		if sent[i].Bytes != len(r) || sent[i].Bytes == 0 {
+			t.Errorf("request %d: request.sent says %d bytes, the server received %d", i+1, sent[i].Bytes, len(r))
+		}
+	}
 	var got bytes.Buffer
 	for _, r := range h.script.Requests {
 		got.Write(r)

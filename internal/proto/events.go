@@ -180,11 +180,14 @@ type ContextAssembled struct {
 // counts but whose usage the budgets do. A summarizer request that fails leaves its request.sent with no usage after
 // it. Prompt is tack's estimate of the request's prompt in tokens, made before it is sent, for display while the server
 // reads it (DESIGN §10's status line); 0 when there is none. The usage event after the response has the server's count.
+// Bytes is the exact size of the request body the client sends, in bytes (server.Sizer), so a log can be replayed with a
+// measured prompt map; 0 or absent when the server cannot say, and in logs written before it was recorded.
 type RequestSent struct {
 	Request int    `json:"request"`
 	Server  string `json:"server"`
 	Model   string `json:"model"`
 	Prompt  int    `json:"prompt,omitempty"`
+	Bytes   int    `json:"bytes,omitempty"`
 }
 
 // AssistantDelta is raw streamed text for the open block (live only). Index is the block's index in the response;

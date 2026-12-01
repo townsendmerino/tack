@@ -503,12 +503,15 @@ func (s *Session) Run(ctx context.Context) (string, error) {
 		if err := s.recordSteers(steers, cause); err != nil {
 			return fail("internal", err)
 		}
+		// The one request this step sends: the size recorded in request.sent is measured on it, and Stream is given it, so the
+		// number is the size of what is sent and not of a second copy.
+		sendReq := s.conv.Request()
 		reqEv, err := s.record(proto.EvRequestSent, cause, proto.RequestSent{Request: n, Server: srv.Name(), Model: s.conv.Model,
-			Prompt: s.promptEstimate(sentBytes)})
+			Prompt: s.promptEstimate(sentBytes), Bytes: wireBytes(srv, sendReq)})
 		if err != nil {
 			return proto.StopError, err
 		}
-		resp, err := s.stream(ctx, srv, reqEv.Seq)
+		resp, err := s.stream(ctx, srv, sendReq, reqEv.Seq)
 		if err == nil && ctx.Err() != nil {
 			// Cancelled while the response was on its way and it arrived whole anyway (the client returned it as the
 			// cancel landed): the user asked to stop, so the turn ends cancelled, not with a reply that would read as
@@ -1100,12 +1103,12 @@ func withNote(result, note string) string {
 
 // stream sends the conversation's next request, emitting deltas live, and retries a full server queue up to three
 // times, waiting as the server asks (DESIGN §6.3, "Errors").
-func (s *Session) stream(ctx context.Context, srv server.Server, reqSeq int64) (*server.Response, error) {
+func (s *Session) stream(ctx context.Context, srv server.Server, req server.Request, reqSeq int64) (*server.Response, error) {
 	onDelta := func(d server.Delta) {
 		_, _ = s.record(proto.EvAssistantDelta, reqSeq, proto.AssistantDelta{Index: d.Index, Kind: d.Kind, Text: d.Text})
 	}
 	for attempt := 0; ; attempt++ {
-		resp, err := srv.Stream(ctx, s.conv.Request(), onDelta)
+		resp, err := srv.Stream(ctx, req, onDelta)
 		var se *server.Error
 		if err == nil || !errors.As(err, &se) || !se.Retryable() || attempt == 3 {
 			return resp, err
