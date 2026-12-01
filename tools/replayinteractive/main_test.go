@@ -435,3 +435,42 @@ func TestKnifeEdgeVerdictIsNeverAPass(t *testing.T) {
 		t.Errorf("failed check: %s", v)
 	}
 }
+
+// TestReadSessionRefusesToolsThatCouldChangeSomething: the replay runs logged calls with the real tools and no permission
+// engine, so a log with a bash call or an edit is refused whole, naming the tool, and run() fails the replay.
+func TestReadSessionRefusesToolsThatCouldChangeSomething(t *testing.T) {
+	for _, tool := range []string{"bash", "edit", "write", "task"} {
+		root, _ := workspace(t, 1, 5)
+		dir := logOf(t, root, []string{"f0.txt"}, []int{400, 800}, "end_turn")
+		b, _ := os.ReadFile(filepath.Join(dir, "events.jsonl"))
+		bad := strings.Replace(string(b), `"name":"read"`, `"name":"`+tool+`"`, 1)
+		if bad == string(b) {
+			t.Fatal("the log has no read call to replace")
+		}
+		os.WriteFile(filepath.Join(dir, "events.jsonl"), []byte(bad), 0o644)
+		if _, err := readSession(dir); err == nil || !strings.Contains(err.Error(), `"`+tool+`"`) {
+			t.Fatalf("%s: readSession gave %v, want an error naming the tool", tool, err)
+		}
+		var out bytes.Buffer
+		if code := run([]string{"-recorded", "16384", dir}, &out); code == 0 || !strings.Contains(out.String(), "VERDICT: FAIL") || !strings.Contains(out.String(), tool) {
+			t.Fatalf("%s: run exit %d, output:\n%s", tool, code, out.String())
+		}
+	}
+}
+
+// TestAsRecordedModePrintsTheWithdrawnBanner: the mode that replays the scripted max_tokens stop says on its output that it
+// is not a reading.
+func TestAsRecordedModePrintsTheWithdrawnBanner(t *testing.T) {
+	root, names := workspace(t, 2, 10)
+	dir := logOf(t, root, names, []int{400, 900, 1300}, "end_turn")
+	var out bytes.Buffer
+	run([]string{"-cut-replies-as-recorded", "-windows", "100000", "-recorded", "100000", "-root", root, dir}, &out)
+	if !strings.Contains(out.String(), "WITHDRAWN: NOT A READING") {
+		t.Fatalf("no banner:\n%s", out.String())
+	}
+	out.Reset()
+	run([]string{"-windows", "100000", "-recorded", "100000", "-root", root, dir}, &out)
+	if strings.Contains(out.String(), "WITHDRAWN") {
+		t.Fatalf("the default mode printed the banner:\n%s", out.String())
+	}
+}

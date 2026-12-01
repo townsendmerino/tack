@@ -52,6 +52,12 @@ const summaryBodyBytes = 3270
 // maxOutputTokens is tack's default per-request output cap (config.Run.MaxTokens).
 const maxOutputTokens = 2048
 
+// replayable are the tools whose logged calls the replay may run. It runs them for real, against a checkout, with no
+// permission engine in the way, so only tools that cannot change anything are allowed: the read-only file tools, and the
+// two ken tools (search, symbol), which the replay has no index for and so answers with an error result. A log with any
+// other call (bash, edit, write, task, a tool that reaches a network) is refused whole, naming the tool.
+var replayable = map[string]bool{"read": true, "glob": true, "grep": true, "search": true, "symbol": true}
+
 // recReq is one recorded conversation request: its reply, and what the server reported for it.
 type recReq struct {
 	reply   []proto.ModelBlock
@@ -117,6 +123,10 @@ func readSession(path string) (*recSession, error) {
 			n := 0
 			for _, blk := range p.Content {
 				if blk.Type == "tool_use" {
+					if !replayable[blk.Name] {
+						return nil, fmt.Errorf("%s: request %d calls %q, which the replay will not run (it has no permission engine; it runs only %s)",
+							path, p.Request, blk.Name, "read, glob, grep, search and symbol")
+					}
 					calls[blk.ID] = [2]int{len(cur.reqs) - 1, n}
 					n++
 				}
@@ -744,6 +754,9 @@ func run(args []string, w io.Writer) int {
 	if len(recs) != fs.NArg() {
 		fmt.Fprintln(w, gate.Verdict(gate.Inconclusive, "replayinteractive: -recorded must give one window per session"))
 		return 1
+	}
+	if *asRecorded {
+		fmt.Fprintln(w, "> **WITHDRAWN: NOT A READING.** `-cut-replies-as-recorded` replays each recorded `max_tokens` reply as the log's server cut it, so a\n> `window_full` it produces at the end of a turn comes from that scripted stop, not from the window being modeled. Arm B rows printed\n> below end the same way and are not a reading. The mode exists only to reproduce the earlier run.")
 	}
 	ctx := context.Background()
 	valid := true

@@ -133,6 +133,11 @@ numbers in the withdrawn reading), so the platform changed nothing and the chang
   script does (`window_full` on the log's last cut reply), which is the artifact the rewrite was added for, so they are not a
   reading. With the rewrite on, which removes that artifact, the first session fails the check. The overall verdict is
   INCONCLUSIVE in every mode, and with `-knife-edge` it names the amendment.
+- **Under `-cut-replies-as-recorded`, arm A's `window_full` on the first session's turn 2 comes from the scripted
+  `max_tokens` stop** (the log's last reply there ended `max_tokens`, and the loop reads such a stop below the cap as
+  `window_full`), not from the replayed prompt reaching the window. It is therefore not evidence that the window was modeled, and
+  the first session's "reproduced" row above says only that the script's stop is reproduced. The tool now prints a
+  "WITHDRAWN: NOT A READING" banner at the top of every output made in that mode.
 - The differing results are mostly the log's "not shown" notes (103 bytes) against full results in the replay: the replay's
   prompt estimate runs low, `fit_window` leaves room, and the replay's history drifts from the log's. A fit on so few
   matching requests cannot fix that.
@@ -162,7 +167,7 @@ On mbp2: `~/goinfer-work/replay-run/replayinteractive [-knife-edge 3] [-cut-repl
 -recorded 16384,32768 SESSION1 SESSION2`, with the two logs under `~/goinfer-work/replay-run/sessions/` and the tool built from
 `tools/replayinteractive` at this head. The outputs are kept beside this record in
 `e1-interactive-replay-2026-12-01/`: `replayinteractive-strict.md`, `-edge3.md`, `-edge3-as-recorded.md` and
-`-strict-as-recorded.md`, **all regenerated at commit `a0d4bc8`** (the tool's code at the head of this branch; later commits change
-only this record and these outputs) on mbp2, after an earlier set had been produced at an intermediate commit with the older
+`-strict-as-recorded.md`, **all regenerated at the commit that adds the banner and the tool allowlist (see the branch's last
+code commit)**; an earlier set was made at `a0d4bc8` on mbp2, after an earlier set had been produced at an intermediate commit with the older
 residual label. `-previous-code-edge3.md` is kept as it was: it is the tool before the review round (`e971118`), for the
 platform comparison, and carries that tool's wording.
