@@ -115,7 +115,7 @@ func TestEditRefusesTackPathsOverlappingTheWorkspace(t *testing.T) {
 			ts := httptest.NewServer(script)
 			defer ts.Close()
 			f, _ := os.OpenFile(p, os.O_APPEND|os.O_WRONLY, 0)
-			fmt.Fprintf(f, "[servers.local]\nkind = \"goinfer-remote\"\nurl = %q\ntoken_file = %q\n", ts.URL, filepath.Join(cd, "token"))
+			fmt.Fprintf(f, "[servers.local]\nkind = \"goinfer-remote\"\nurl = %q\ntoken_file = %q\n[run]\nprofile = \"none\"\n", ts.URL, filepath.Join(cd, "token"))
 			f.Close()
 			var stdout, stderr bytes.Buffer
 			code := dispatch([]string{"run", "--config", p, "--workspace", ws, "--edit", "--json", "Look."}, &stdout, &stderr)
@@ -159,7 +159,7 @@ func TestEditRunBestOf(t *testing.T) {
 	defer ts.Close()
 	cfg := writeConfig(t, ts.URL)
 	f, _ := os.OpenFile(cfg, os.O_APPEND|os.O_WRONLY, 0)
-	fmt.Fprint(f, "[run]\nbest_of = 2\n")
+	fmt.Fprint(f, "best_of = 2\n")
 	f.Close()
 	var stdout, stderr bytes.Buffer
 	code := dispatch([]string{"run", "--config", cfg, "--workspace", ws, "--edit", "--json", "Make Add add."}, &stdout, &stderr)
@@ -277,7 +277,7 @@ func TestSnapshotsOffInTheSandbox(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.WriteString("\n[run]\nsnapshots = false\n")
+	f.WriteString("snapshots = false\n")
 	f.Close()
 	var stdout, stderr bytes.Buffer
 	if code := dispatch([]string{"run", "--config", cfg, "--workspace", ws, "--edit", "--json", "Go."}, &stdout, &stderr); code != exitOK {
