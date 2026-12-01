@@ -38,7 +38,7 @@ func TestTackConfigSwitchesSettingsOn(t *testing.T) {
 	for s := range RunSettings {
 		all = append(all, s)
 	}
-	os.WriteFile(p, []byte(tackConfig(Server{BaseURL: "http://127.0.0.1:1", Model: "qwen"}, out, all...)), 0o600)
+	os.WriteFile(p, []byte(TackConfig(Server{BaseURL: "http://127.0.0.1:1", Model: "qwen"}, out, all...)), 0o600)
 	c, err := config.Load(p)
 	if err != nil {
 		t.Fatalf("tack refuses an arm's settings %v: %v", all, err)
@@ -46,7 +46,7 @@ func TestTackConfigSwitchesSettingsOn(t *testing.T) {
 	if r := c.Run; !r.FitWindow || !r.StopRepeats || !r.ResultNotes || !r.EditMessages || !r.NoInstructions || !r.InstructionsHead || !r.RefuseDuplicateEdits || !r.VerifyDone || !r.InjectContext || !r.RepoMap || !r.MaskObservations || r.BestOf != 3 || !r.LeanResults || !r.CompactAtCliff || !r.WidenRepeats || !r.Summarize || !r.SummaryRetrieve {
 		t.Fatalf("an arm's settings are not all on in its config: %+v", r)
 	}
-	os.WriteFile(p, []byte(tackConfig(Server{BaseURL: "http://127.0.0.1:1", Model: "qwen"}, out)), 0o600)
+	os.WriteFile(p, []byte(TackConfig(Server{BaseURL: "http://127.0.0.1:1", Model: "qwen"}, out)), 0o600)
 	if c, err := config.Load(p); err != nil || c.Run.FitWindow {
 		t.Fatalf("an arm with no settings: fit_window %v, %v", c.Run.FitWindow, err)
 	}
@@ -81,7 +81,7 @@ func TestArmsRunWithKnowledgeOff(t *testing.T) {
 	for s := range RunSettings {
 		all = append(all, s)
 	}
-	os.WriteFile(p, []byte(tackConfig(Server{BaseURL: "http://127.0.0.1:1", Model: "qwen"}, out, all...)), 0o600)
+	os.WriteFile(p, []byte(TackConfig(Server{BaseURL: "http://127.0.0.1:1", Model: "qwen"}, out, all...)), 0o600)
 	c, err := config.Load(p)
 	if err != nil || c.Run.Knowledge {
 		t.Fatalf("an arm's config: knowledge %v, %v", c.Run.Knowledge, err)
@@ -125,7 +125,7 @@ func TestC12SettingsAreArmSettings(t *testing.T) {
 	out := t.TempDir()
 	os.WriteFile(filepath.Join(out, "token"), []byte("k\n"), 0o600)
 	p := filepath.Join(out, "config.toml")
-	os.WriteFile(p, []byte(tackConfig(Server{BaseURL: "http://127.0.0.1:1", Model: "qwen"}, out, "summarize", "summary_retrieve")), 0o600)
+	os.WriteFile(p, []byte(TackConfig(Server{BaseURL: "http://127.0.0.1:1", Model: "qwen"}, out, "summarize", "summary_retrieve")), 0o600)
 	if c, err := config.Load(p); err != nil || !c.Run.Summarize || !c.Run.SummaryRetrieve {
 		t.Fatalf("arm C's config: %v", err)
 	}

@@ -52,7 +52,7 @@ func TestCurrentSymbolWithoutKen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.WriteString("[run]\ncurrent_symbol = true\n")
+	f.WriteString("current_symbol = true\n")
 	f.Close()
 	var stdout, stderr bytes.Buffer
 	code := dispatch([]string{"run", "--config", cfg, "--workspace", ws, "--edit", "--json", "Start n at 1."}, &stdout, &stderr)
