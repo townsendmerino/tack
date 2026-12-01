@@ -50,13 +50,21 @@ func runScriptCtx(t *testing.T, ctx context.Context, tool Tool, ws *Workspace, s
 	return r
 }
 
+// passThrough is an InnerCall that runs s's tool directly, as the loop does less its budgets and redaction.
+func passThrough(s *Set, ws *Workspace) context.Context {
+	return WithInnerCall(context.Background(), func(ctx context.Context, name string, in json.RawMessage) (Result, error) {
+		tool, _ := s.Get(name)
+		return tool.Run(ctx, ws, in)
+	})
+}
+
 func runScript(t *testing.T, s *Set, ws *Workspace, script string) Result {
 	t.Helper()
 	tool, ok := s.Get(ScriptTool)
 	if !ok {
 		t.Fatal("no run_script in a set with CodeMode")
 	}
-	return runScriptCtx(t, context.Background(), tool, ws, script)
+	return runScriptCtx(t, passThrough(s, ws), tool, ws, script)
 }
 
 // TestAScriptReturnsOnlyWhatItPrints: three read-only calls; their results reach the script, only its print returns,
@@ -172,7 +180,10 @@ func TestAScriptPastItsWallIsStopped(t *testing.T) {
 	_, ws, _ := scriptSet(t)
 	st := newScriptTool([]Tool{slowTool{}})
 	st.wall = 50 * time.Millisecond
-	r := runScriptCtx(t, context.Background(), st, ws, "grep(pattern=\"x\")\n")
+	ctx := WithInnerCall(context.Background(), func(ctx context.Context, _ string, in json.RawMessage) (Result, error) {
+		return slowTool{}.Run(ctx, ws, in)
+	})
+	r := runScriptCtx(t, ctx, st, ws, "grep(pattern=\"x\")\n")
 	if !r.IsError || !strings.Contains(r.Text, "ran past its 50ms") || !strings.Contains(r.Outputs, "### grep {\"pattern\":\"x\"}\nfailed:") || r.Calls != 1 {
 		t.Errorf("result %q, outputs %q, calls %d", r.Text, r.Outputs, r.Calls)
 	}
@@ -211,10 +222,55 @@ func TestToGoTakesListsTuplesDictsAndWholeFloats(t *testing.T) {
 		{starlark.Float(2.5), `2.5`},
 		{d, `{"k":2}`},
 	} {
-		got, err := toGo(c.v)
+		items := scriptArgItems
+		got, err := toGo(c.v, &items)
 		b, _ := json.Marshal(got)
 		if err != nil || string(b) != c.want {
 			t.Errorf("toGo(%v) = %s, %v; want %s", c.v, b, err, c.want)
 		}
+	}
+}
+
+// TestToGoRefusesWhatWouldBlowUp: a range is refused before it is expanded, a list repeated inside itself is stopped at
+// the item budget, and a NaN or a string over the limit is refused.
+func TestToGoRefusesWhatWouldBlowUp(t *testing.T) {
+	s, ws, _ := scriptSet(t)
+	for script, want := range map[string]string{
+		"read(path=\"a.go\", limit=range(2147483647))\n":                           "where a string",
+		"x = [1] * 64\ny = [x] * 64\nz = [y] * 64\nread(path=\"a.go\", limit=z)\n": "more than 4096 values",
+		"read(path=\"a.go\", limit=float(\"nan\"))\n":                              "NaN",
+		"read(path=\"x\" * 70000)\n":                                               "over 65536",
+	} {
+		start := time.Now()
+		r := runScript(t, s, ws, script)
+		if !r.IsError || !strings.Contains(r.Text, want) || r.Calls != 0 {
+			t.Errorf("%q: result %q, calls %d", script, r.Text, r.Calls)
+		}
+		if d := time.Since(start); d > 5*time.Second {
+			t.Errorf("%q took %s", script, d)
+		}
+	}
+}
+
+// TestAScriptThatAllocatesTooMuchIsStopped: a script that builds large strings is cancelled once its allocations pass
+// the cap, with an error that says so.
+func TestAScriptThatAllocatesTooMuchIsStopped(t *testing.T) {
+	s, ws, _ := scriptSet(t)
+	tool, _ := s.Get(ScriptTool)
+	st := tool.(scriptTool)
+	st.allocMax = 32 << 20
+	r := runScriptCtx(t, passThrough(s, ws), st, ws, "x = []\nfor i in range(1000):\n    x.append(\"y\" * (8 << 20))\nprint(len(x))\n")
+	if !r.IsError || !strings.Contains(r.Text, "allocated more than 32 MiB") {
+		t.Errorf("result %.300q", r.Text)
+	}
+}
+
+// TestAScriptWithoutTheLoopIsRefused: with no InnerCall, as on any path but the loop's, a script does not run.
+func TestAScriptWithoutTheLoopIsRefused(t *testing.T) {
+	s, ws, _ := scriptSet(t)
+	tool, _ := s.Get(ScriptTool)
+	if r := runScriptCtx(t, context.Background(), tool, ws, "print(read(path=\"a.go\"))\n"); !r.IsError || r.Calls != 0 ||
+		!strings.Contains(r.Text, "only in a session's turn") {
+		t.Errorf("result %q", r.Text)
 	}
 }

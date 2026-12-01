@@ -3,6 +3,7 @@ package loop
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -136,4 +137,61 @@ func TestAScriptsNoteSurvivesTheCap(t *testing.T) {
 		t.Fatalf("not cut: %d bytes", len(fin.Result))
 	}
 	storedOutputs(t, h, fin)
+}
+
+// TestAScriptThroughTheLoopCannotReadADeniedPath: through the loop's InnerCall, the read deny-list holds inside a script:
+// .env is refused, and its content reaches neither the model nor the stored outputs.
+func TestAScriptThroughTheLoopCannotReadADeniedPath(t *testing.T) {
+	h := scriptHarness(t, Budget{}, scriptCall("s1", "print(read(path=\".env\"))\n"), goinfertest.Says("done"))
+	if err := os.WriteFile(filepath.Join(h.ws.Root(), ".env"), []byte("TOKEN=hunter2-secret\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.sess.Turn(context.Background(), "read .env"); err != nil {
+		t.Fatal(err)
+	}
+	fin := h.finished("s1")
+	out := storedOutputs(t, h, fin)
+	if !strings.Contains(fin.Result, "secrets deny-list") || strings.Contains(fin.Result, "hunter2-secret") || strings.Contains(out, "hunter2-secret") {
+		t.Errorf("result %q; stored outputs:\n%s", fin.Result, out)
+	}
+}
+
+// leakySearcher fails with a message holding a credential.
+type leakySearcher struct{}
+
+func (leakySearcher) Search(context.Context, string, int) ([]tools.Hit, error) {
+	return nil, errors.New("index at key=AKIAIOSFODNN7EXAMPLE is down")
+}
+
+// TestAScriptsInnerErrorIsRedacted: an inner call's error text reaches the script redacted, as a result would.
+func TestAScriptsInnerErrorIsRedacted(t *testing.T) {
+	h := newHarness(t, Budget{}, scriptCall("s1", "print(search(query=\"x\")[::-1])\n"), goinfertest.Says("done"))
+	h.sess.cfg.Tools = tools.New(tools.Options{CodeMode: true, Searcher: leakySearcher{}, Blobs: h.st.Blobs})
+	h.sess = New(h.sess.cfg)
+	if _, err := h.sess.Turn(context.Background(), "search"); err != nil {
+		t.Fatal(err)
+	}
+	fin := h.finished("s1")
+	out := storedOutputs(t, h, fin)
+	if strings.Contains(fin.Result, "ELPMAXE7NNDOFSOIAIKA") || strings.Contains(out, "AKIAIOSFODNN7EXAMPLE") || len(fin.Redacted) == 0 {
+		t.Errorf("redacted %v; result %q; outputs %q", fin.Redacted, fin.Result, out)
+	}
+}
+
+// TestAScriptsResultStaysWithinTheCap: the note naming the stored outputs is reserved from the cut, so the result ends
+// with it and stays within the cap.
+func TestAScriptsResultStaysWithinTheCap(t *testing.T) {
+	h := scriptHarness(t, Budget{}, scriptCall("s1", "a = read(path=\"mcp/token_budget.go\")\nfor i in range(200):\n    print(\"line\", i, \"of the long output\")\n"), goinfertest.Says("done"))
+	h.sess.cfg.MaxResultBytes = 400
+	h.sess = New(h.sess.cfg)
+	if _, err := h.sess.Turn(context.Background(), "print a lot"); err != nil {
+		t.Fatal(err)
+	}
+	fin := h.finished("s1")
+	storedOutputs(t, h, fin)
+	// The cut's own marker is outside the cap, as for any result; the head, the tail and the note are within it.
+	marker := regexp.MustCompile(`\n\[… \d+ bytes omitted[^\]]*…\]\n`).FindString(fin.Result)
+	if n := len(fin.Result) - len(marker); n > 400 {
+		t.Errorf("%d bytes besides the cut marker, over the 400-byte cap", n)
+	}
 }

@@ -3,6 +3,7 @@ package loop
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 
 	"github.com/townsendmerino/tack/internal/perms"
@@ -34,10 +35,12 @@ func (c *innerCalls) call(ctx context.Context, name string, input json.RawMessag
 	*c.turn++
 	c.s.calls++
 	r, err := t.Run(ctx, c.s.cfg.WS, input)
-	if err != nil {
-		return r, err
-	}
 	var k []string
+	if err != nil { // its message reaches the script and the outputs: redacted as a result is
+		msg, ek := perms.Redact(err.Error())
+		c.kinds = mergeKinds(c.kinds, ek)
+		return r, errors.New(escapeControl(msg))
+	}
 	r.Text, k = perms.Redact(r.Text)
 	c.kinds = mergeKinds(c.kinds, k)
 	r.Text = escapeControl(r.Text)

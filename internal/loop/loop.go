@@ -965,7 +965,8 @@ func (s *Session) runTool(ctx context.Context, b proto.ModelBlock, callSeq int64
 	// Then the control characters, before anything measures, compares, cuts or stores the text.
 	r.Text, r.Base, r.Note = escapeControl(r.Text), escapeControl(r.Base), escapeControl(r.Note)
 	// A script's inner outputs (run_script) go to the blob store, durable before the call is recorded. The note naming them
-	// is added after any cut, so a cut never drops the handle.
+	// is added after any cut, its length reserved from the cut, so a cut never drops the handle and the result stays
+	// within the cap and fit_window's room.
 	note := ""
 	if r.Outputs != "" && s.cfg.Blobs != nil {
 		h, err := s.cfg.Blobs.Put([]byte(escapeControl(r.Outputs)))
@@ -982,13 +983,13 @@ func (s *Session) runTool(ctx context.Context, b proto.ModelBlock, callSeq int64
 		fin.Outcome = proto.OutcomeError
 	}
 	if room != nil {
-		fin, full, err := s.fit(fin, r.Text, *room)
+		fin, full, err := s.fit(fin, r.Text, *room, len(note))
 		fin.Result = withNote(fin.Result, note)
 		return fin, full, r, err
 	}
-	if len(r.Text) > s.cfg.MaxResultBytes {
+	if capBytes := s.cfg.MaxResultBytes - len(note); len(r.Text) > capBytes {
 		full = []byte(r.Text)
-		head, tail := wholeCut(r.Text, s.cfg.MaxResultBytes*3/4, s.cfg.MaxResultBytes/4)
+		head, tail := wholeCut(r.Text, capBytes*3/4, capBytes/4)
 		handle := store.HandleOf(full)
 		omitted := fmt.Sprintf("\n[… %d bytes omitted …]\n", len(r.Text)-len(head)-len(tail))
 		if _, ok := s.cfg.Tools.Get("read_output"); ok {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"runtime/metrics"
 	"slices"
 	"strings"
 	"time"
@@ -32,6 +33,15 @@ const (
 	// what it prints after this.
 	scriptPrintMax   = 1 << 20
 	scriptOutputsMax = 4 << 20
+	// scriptArgItems and scriptArgBytes bound one call's arguments: values counted through every nesting, and the
+	// input's JSON.
+	scriptArgItems = 4096
+	scriptArgBytes = 64 << 10
+	// scriptAllocMax bounds what a script allocates, read from the process's cumulative heap allocations every
+	// scriptAllocEvery and at each call. It is a bound, not an account: the count is the process's, and one Starlark
+	// operation can allocate up to its own limit (1 GiB) before the next reading cancels the script.
+	scriptAllocMax   = 256 << 20
+	scriptAllocEvery = 10 * time.Millisecond
 )
 
 // ErrBudgetSpent is an InnerCall's refusal of a call past the turn's or the session's tool-call budget.
@@ -54,13 +64,14 @@ func WithInnerCall(ctx context.Context, call InnerCall) context.Context {
 // text. Only what the script prints returns, under the loop's cap. The calls and their outputs go back in
 // Result.Outputs, which the loop redacts and stores; Result.Calls counts them.
 type scriptTool struct {
-	tools map[string]Tool
-	names []string // sorted
-	wall  time.Duration
+	tools    map[string]Tool
+	names    []string // sorted
+	wall     time.Duration
+	allocMax uint64
 }
 
 func newScriptTool(all []Tool) scriptTool {
-	st := scriptTool{tools: map[string]Tool{}, wall: scriptWall}
+	st := scriptTool{tools: map[string]Tool{}, wall: scriptWall, allocMax: scriptAllocMax}
 	for _, t := range all {
 		n := t.Spec().Name
 		if t.ReadOnly() && slices.Contains(scriptReadOnly, n) {
@@ -108,7 +119,11 @@ func (t scriptTool) Run(ctx context.Context, ws *Workspace, input json.RawMessag
 	if err := json.Unmarshal(input, &in); err != nil || strings.TrimSpace(in.Script) == "" {
 		return errorf("run_script needs a script"), nil
 	}
-	inner, _ := ctx.Value(innerCallKey{}).(InnerCall)
+	inner, ok := ctx.Value(innerCallKey{}).(InnerCall)
+	if !ok {
+		// Without the loop's InnerCall, inner calls would skip the budgets and the redaction: refuse.
+		return errorf("run_script runs only in a session's turn"), nil
+	}
 	ctx, cancel := context.WithTimeout(ctx, t.wall)
 	defer cancel()
 
@@ -119,34 +134,37 @@ func (t scriptTool) Run(ctx context.Context, ws *Workspace, input json.RawMessag
 	thread.SetMaxExecutionSteps(scriptSteps)
 	stop := context.AfterFunc(ctx, func() { thread.Cancel(fmt.Sprintf("the script ran past its %s", t.wall)) })
 	defer stop()
+	over := watchAllocs(ctx, t.allocMax, func() {
+		thread.Cancel(fmt.Sprintf("the script allocated more than %d MiB", t.allocMax>>20))
+	})
 
 	predeclared := starlark.StringDict{}
 	for _, name := range t.names {
-		tool := t.tools[name]
 		predeclared[name] = starlark.NewBuiltin(name, func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
+			if over() {
+				return nil, fmt.Errorf("the script allocated more than %d MiB", t.allocMax>>20)
+			}
 			if len(args) > 0 {
 				return nil, fmt.Errorf("%s: pass its inputs as keyword arguments, as %s(path=...)", name, name)
 			}
 			m := map[string]any{}
+			items := scriptArgItems
 			for _, kv := range kwargs {
 				k := string(kv[0].(starlark.String))
-				v, err := toGo(kv[1])
+				v, err := toGo(kv[1], &items)
 				if err != nil {
 					return nil, fmt.Errorf("%s: %s: %v", name, k, err)
 				}
 				m[k] = v
 			}
-			raw, _ := json.Marshal(m)
-			var r Result
-			var err error
-			if inner != nil {
-				r, err = inner(ctx, name, raw)
-				if errors.Is(err, ErrBudgetSpent) {
-					log.write(fmt.Sprintf("### %s %s\nnot run: %v\n\n", name, raw, err))
-					return nil, err
-				}
-			} else {
-				r, err = tool.Run(ctx, ws, raw)
+			raw, err := json.Marshal(m)
+			if err != nil || len(raw) > scriptArgBytes {
+				return nil, fmt.Errorf("%s: its arguments are over %d bytes, or not JSON", name, scriptArgBytes)
+			}
+			r, err := inner(ctx, name, raw)
+			if errors.Is(err, ErrBudgetSpent) {
+				log.write(fmt.Sprintf("### %s %s\nnot run: %v\n\n", name, raw, err))
+				return nil, err
 			}
 			calls++
 			if err != nil {
@@ -177,10 +195,18 @@ func (t scriptTool) Run(ctx context.Context, ws *Workspace, input json.RawMessag
 	return res, nil
 }
 
-// toGo converts a keyword argument to the JSON value a tool's input takes.
-func toGo(v starlark.Value) (any, error) {
+// toGo converts a keyword argument to the JSON value a tool's input takes. items is what the call's arguments may
+// still hold, counted across every nested value, so a list repeated inside itself cannot multiply out; a range is
+// refused before it is expanded, and so is a string longer than scriptArgBytes, a NaN or an infinity.
+func toGo(v starlark.Value, items *int) (any, error) {
+	if *items--; *items < 0 {
+		return nil, fmt.Errorf("more than %d values in one call's arguments", scriptArgItems)
+	}
 	switch x := v.(type) {
 	case starlark.String:
+		if len(x) > scriptArgBytes {
+			return nil, fmt.Errorf("a string of %d bytes, over %d", len(x), scriptArgBytes)
+		}
 		return string(x), nil
 	case starlark.Int:
 		n, ok := x.Int64()
@@ -189,18 +215,26 @@ func toGo(v starlark.Value) (any, error) {
 		}
 		return n, nil
 	case starlark.Float:
-		if f := float64(x); f == math.Trunc(f) && math.Abs(f) < 1<<53 {
+		f := float64(x)
+		switch {
+		case math.IsNaN(f) || math.IsInf(f, 0):
+			return nil, errors.New("a NaN or an infinity")
+		case f == math.Trunc(f) && math.Abs(f) < 1<<53:
 			return int64(f), nil
 		}
-		return float64(x), nil
+		return f, nil
 	case starlark.Bool:
 		return bool(x), nil
 	case starlark.NoneType:
 		return nil, nil
-	case starlark.Indexable: // a list or a tuple
-		out := make([]any, 0, x.Len())
-		for i := range x.Len() {
-			e, err := toGo(x.Index(i))
+	case *starlark.List, starlark.Tuple:
+		xs := x.(starlark.Indexable)
+		if xs.Len() > *items {
+			return nil, fmt.Errorf("more than %d values in one call's arguments", scriptArgItems)
+		}
+		out := make([]any, 0, xs.Len())
+		for i := range xs.Len() {
+			e, err := toGo(xs.Index(i), items)
 			if err != nil {
 				return nil, err
 			}
@@ -208,13 +242,16 @@ func toGo(v starlark.Value) (any, error) {
 		}
 		return out, nil
 	case *starlark.Dict:
+		if x.Len() > *items {
+			return nil, fmt.Errorf("more than %d values in one call's arguments", scriptArgItems)
+		}
 		out := map[string]any{}
 		for _, kv := range x.Items() {
 			k, ok := kv[0].(starlark.String)
 			if !ok {
 				return nil, errors.New("a dict whose keys are not strings")
 			}
-			e, err := toGo(kv[1])
+			e, err := toGo(kv[1], items)
 			if err != nil {
 				return nil, err
 			}
@@ -222,5 +259,33 @@ func toGo(v starlark.Value) (any, error) {
 		}
 		return out, nil
 	}
-	return nil, fmt.Errorf("a %s, where a string, number, boolean, list or dict is wanted", v.Type())
+	return nil, fmt.Errorf("a %s, where a string, number, boolean, list, tuple or dict is wanted", v.Type())
+}
+
+// watchAllocs reads the process's cumulative heap allocations every scriptAllocEvery until ctx ends, and calls cancel
+// once they have grown past max since it started. over reports whether they have, read now.
+func watchAllocs(ctx context.Context, max uint64, cancel func()) (over func() bool) {
+	sample := []metrics.Sample{{Name: "/gc/heap/allocs:bytes"}}
+	read := func() uint64 {
+		metrics.Read(sample)
+		return sample[0].Value.Uint64()
+	}
+	start := read()
+	over = func() bool { return read()-start > max }
+	go func() {
+		tick := time.NewTicker(scriptAllocEvery)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+				if over() {
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+	return over
 }
