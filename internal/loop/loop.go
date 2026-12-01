@@ -93,6 +93,9 @@ type Config struct {
 	// FitReplyTokens is the reply FitWindow's reserve allows for, in max_tokens' place; 0 is max_tokens, the reserve
 	// as it was before the setting (docs/measurements/e1-window-estimate-2026-11-30.md). It does not change max_tokens.
 	FitReplyTokens int
+	// CodeModeHint ends the system prompt with CodeModeHint when Tools has run_script (tools.Options.CodeMode); without
+	// run_script it changes nothing.
+	CodeModeHint bool
 	// StopRepeats ends a turn with repeat_loop when one call repeats RepeatLimit times with an unchanged result
 	// (RepeatGuard; calibration pre-registration §4.5).
 	StopRepeats bool
@@ -239,6 +242,9 @@ func New(cfg Config) *Session {
 		Sampling: cfg.Sampling}
 	if cfg.EditTask {
 		conv.System, conv.ToolChoice = EditSystemPrompt, "any"
+	}
+	if _, ok := cfg.Tools.Get(tools.ScriptTool); ok && cfg.CodeModeHint {
+		conv.System += "\n" + CodeModeHint
 	}
 	s := &Session{cfg: cfg, conv: conv}
 	if cfg.Perms != nil && len(cfg.VerifyCommands) > 0 {

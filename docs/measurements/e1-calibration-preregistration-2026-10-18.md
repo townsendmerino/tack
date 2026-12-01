@@ -3150,3 +3150,31 @@ inside counts toward the turn's tool-call budget.
 `run_script`, though every request listed it. Under §23.2, code mode stops before a screen. The record is
 `e1-calibration-c17-tier1-2026-12-01.md`, which also gives how the three runs came to be run (a launcher's false stop
 after task 1, and the Mac's time on battery).
+
+## 24. Amendment C18: code mode, with a system-prompt line naming run_script — Francis, 2026-12-01 08:17, registered before any run
+
+C17 (§23) stopped at tier 1 because the model never called `run_script`, though every request offered it. Francis
+decided (08:17) on one more cheap try: the same tier 1 with a line in the system prompt naming the tool. **If C18's
+tier 1 fails, code mode stops for good.**
+
+- **The line, fixed here** (`loop.CodeModeHint`). It ends the system prompt when `code_mode_hint` is on and the session
+  has `run_script`:
+
+  > - To look at several files or searches at once, write one run_script that calls them and prints only what matters.
+
+- **Arms:**
+  - **A:** bundle-v1's seven, written out: `fit_window`, `stop_repeats`, `result_notes`, `instructions_head`,
+    `refuse_duplicate_edits`, `verify_done` and `edit_tolerances`, with `profile = "none"`.
+  - **B:** A plus `code_mode` and `code_mode_hint`.
+  - The line is its own setting, so C17's B (`code_mode` alone) still builds the request it did, and with `code_mode`
+    off no request changes.
+- **Everything else is C17's, unchanged:**
+  - **Tier 1:** tasks 1, 4 and 8, B only, one run each, in order, each after the cell check.
+  - **The pass rule:** at least 2 of the 3 runs call `run_script` at least once, with at least half of those calls
+    running without a script error.
+  - **A fail stops the candidate;** here, code mode as a whole.
+  - **The memory backstop:** a run it stops is void, counted and reported, and re-run once in tier 1.
+  - **The screen**, if tier 1 passes: §23.3, with this B, put to the owner for the night.
+- **Added mechanism metric:** `run_script` calls per run, in tier 1 and in the screen.
+- **Build:** tack at the commit that adds this section, built clean from a pinned clone on both machines. goinfer
+  v0.24.1 and the server as §23.

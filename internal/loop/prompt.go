@@ -86,3 +86,7 @@ func UserText(first bool, workspaceRoot, text string) string {
 	}
 	return "Repository: " + filepath.Base(workspaceRoot) + "\n\n" + text
 }
+
+// CodeModeHint is the line the system prompt ends with when Config.CodeModeHint is on and the session has run_script:
+// C18's wording, fixed by its registration (calibration pre-registration §24).
+const CodeModeHint = "- To look at several files or searches at once, write one run_script that calls them and prints only what matters."

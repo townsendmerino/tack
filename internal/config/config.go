@@ -317,6 +317,9 @@ type Run struct {
 	// task-harness-article-ideas-2026-11.md §1). Each call inside counts toward the turn's tool-call budget. Default off;
 	// an E1 arm setting for C17 (calibration pre-registration §23).
 	CodeMode bool `toml:"code_mode"`
+	// CodeModeHint ends the system prompt with one line naming run_script and when to use it (loop.Config.CodeModeHint;
+	// C18, calibration pre-registration §24). It needs code_mode. Default off.
+	CodeModeHint bool `toml:"code_mode_hint"`
 	// InjectContext puts the code ken finds for a session's first prompt, up to 1,600 tokens, into its first message
 	// (core.Options.InjectContext; calibration §13.1). Without [ken], tack opens ken's index in bm25 mode for it, at the
 	// first prompt, and adds no tool. Default off.
@@ -646,6 +649,9 @@ func (c *Config) validate() error {
 	}
 	if r.FitReplyTokens < 0 || r.FitReplyTokens > 1<<20 {
 		return fmt.Errorf("run: fit_reply_tokens is %d; it must be 0 (max_tokens) to %d", r.FitReplyTokens, 1<<20)
+	}
+	if r.CodeModeHint && !r.CodeMode {
+		return errors.New("run: code_mode_hint needs code_mode, which gives the session the run_script it names")
 	}
 	if c.Run.SummaryRetrieveShare == 0 { // on c.Run: r is a copy
 		c.Run.SummaryRetrieveShare, r.SummaryRetrieveShare = DefaultSummaryRetrieveShare, DefaultSummaryRetrieveShare
