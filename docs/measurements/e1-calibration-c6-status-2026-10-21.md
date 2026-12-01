@@ -3,7 +3,27 @@
 <!-- citations-at: ac4cded -->
 
 A resume note for C6, the loop changes measured on Qwen3-8B at 16,384 (pre-registration §12). First written
-2026-10-21; brought up to date 2026-10-30, and for the bundle's standing 2026-11-07.
+2026-10-21; brought up to date 2026-10-30, for the bundle's standing 2026-11-07, and with a list of what has run since, 2026-11-30.
+
+## Since 2026-11-07: C8 to C15 (2026-11-30)
+
+C6 itself is unchanged: the bundle is adopted on Qwen3-8B at 16,384, and 4.3 (loopback) is still held. What has run
+since is the 35B's screens and the handoff. Records are `docs/measurements/e1-*.md`; the registrations are in
+`e1-calibration-preregistration-2026-10-18.md`.
+
+| id | what | result | record |
+|---|---|---|---|
+| C8 (2026-10-30) | the bundle on Qwen3.6-35B-A3B at 16,384, then 32,768 | 7 of 9 on the first set; 12 of 36 at 16k and 13 of 36 at 32k. The 35B has been E1's model since | `-c8-qwen36-2026-10-30` |
+| C9 (2026-11-01) | `mask_observations`; `best_of`, on the 35B | masking d = −1, not shown; `best_of` d = +3, parked | `-c9-screens-2026-11-01` |
+| C10 (2026-11-01, 11-02) | `lean_results`; `compact_at_cliff` | `lean_results` d = +2, parked (in the base by Francis's override); `compact_at_cliff` d = +1, not shown | `-c10-lean-2026-11-01`, `-c10-cliff-2026-11-02` |
+| C11 (2026-11-07) | the bundle with snapshots on, one night | d = +3, parked; no second night (above) | `-c11-onenight-2026-11-07` |
+| C12 (finished 2026-11-24) | `summarize` and `summary_retrieve`, 108 runs | `summarize` d = +1, not shown; `summary_retrieve` d = +2, not decided because `summarize` was not shown | `-c12-2026-11-30` (the partial read: `e1-summarize-screen-partial-2026-11-21`) |
+| C13 (2026-11-18) | Qwen3-Coder-30B-A3B | E0 void (the swap guard halted the server); smoke 16 of 20, parked. Francis stopped C13 there; the 35B stays E1's model | `e0-nobara-qwen3coder-30b-2026-11-18` |
+| C14 (task doc, 2026-11-24) | Inkling 2 Mini through llama.cpp | the task doc says open, nothing built or run, at 2026-11-24 | `docs/tasks/task-e1-c14-inkling-2-mini-2026-11.md` |
+| C15 (2026-11-30) | the explore-then-edit handoff | gate 0 missed twice; the R3 trigger then failed tier 1, 0 of 3; Francis stopped the handoff | `e1-handoff-gate0-2026-11-30`, `e1-handoff-tier1-2026-11-30` |
+
+- **The P1 screen** ran on 2026-11-29 (night); its record is not written, and the read is Francis's.
+- **Open decisions** below are as of 2026-11-07; the list under "Open decisions for Francis" is not refreshed here.
 
 ## Where it stands, 2026-11-07
 

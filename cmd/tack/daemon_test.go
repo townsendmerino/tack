@@ -562,3 +562,87 @@ func stopAsAnotherStarts(t *testing.T, atInit bool) {
 		t.Fatalf("the next daemon (pid %d) no longer holds the lock; stop should have left it", pid)
 	}
 }
+
+// TestDaemonSessionsLoadTheInstructionFile: a session the daemon hosts (as the TUI's are) loads the workspace's
+// CLAUDE.md as DESIGN §6.7 says, with the profile's instructions_head applied: its budgeted head under bundle-v1; the
+// file by section with instructions_head off, where a section marked for a read of a.go is not in the first message and
+// arrives with that read's result, as only section mode does; and nothing under no_instructions, whose first message
+// is still the task.
+func TestDaemonSessionsLoadTheInstructionFile(t *testing.T) {
+	ws := t.TempDir()
+	// Long enough that section mode cannot load it whole (15% of the window): the background section is its bulk.
+	claude := "# notes\n\n## Rules\n\nStage explicit paths.\n\n## Tests\n\nRun the canary.\n\n## Background\n\n" +
+		strings.Repeat("Some history of how the build came to be this way, kept for reference.\n", 400) +
+		"\n## Reading a.go\n<!-- tack:on read:a.go -->\n\nCheck the build tags in a.go.\n"
+	if err := errors.Join(os.WriteFile(filepath.Join(ws, "CLAUDE.md"), []byte(claude), 0o644),
+		os.WriteFile(filepath.Join(ws, "a.go"), []byte("package a\n"), 0o644)); err != nil {
+		t.Fatal(err)
+	}
+	// run returns the first user.message line and the read call's result, from tack run --daemon --json.
+	run := func(runTable string) (first, readResult string) {
+		t.Helper()
+		ts := httptest.NewServer(goinfertest.NewScripted("m", 16384,
+			goinfertest.Calls("", "r1", "read", `{"path":"a.go"}`), goinfertest.Says("ok")))
+		defer ts.Close()
+		dir, err := os.MkdirTemp("/tmp", "tack-") // short: the daemon's socket path must fit
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer os.RemoveAll(dir)
+		cfg := filepath.Join(dir, "config.toml")
+		body := "state_dir = \"" + filepath.Join(dir, "s") + "\"\n[daemon]\nshutdown_grace = \"1s\"\n" +
+			"[servers.local]\nkind = \"goinfer-remote\"\nurl = \"" + ts.URL + "\"\n" + runTable
+		if err := os.WriteFile(cfg, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ran := make(chan int, 1)
+		go func() { ran <- dispatch([]string{"daemon", "run", "-config", cfg}, &bytes.Buffer{}, &bytes.Buffer{}) }()
+		defer func() {
+			dispatch([]string{"daemon", "stop", "-config", cfg}, &bytes.Buffer{}, &bytes.Buffer{})
+			select {
+			case <-ran:
+			case <-time.After(10 * time.Second):
+				t.Error("the daemon did not stop")
+			}
+		}()
+		for deadline := time.Now().Add(5 * time.Second); ; {
+			if dispatch([]string{"daemon", "status", "-config", cfg}, &bytes.Buffer{}, &bytes.Buffer{}) == exitOK {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("the daemon did not start")
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		var out, errb bytes.Buffer
+		if code := dispatch([]string{"run", "--daemon", "--json", "--config", cfg, "--workspace", ws, "hi"}, &out, &errb); code != exitOK {
+			t.Fatalf("%q: exit %d: %s", runTable, code, errb.String())
+		}
+		for line := range strings.SplitSeq(out.String(), "\n") {
+			var ev struct {
+				Type    string `json:"type"`
+				Payload struct {
+					ID     string `json:"id"`
+					Result string `json:"result"`
+				} `json:"payload"`
+			}
+			if json.Unmarshal([]byte(line), &ev) == nil && ev.Type == "tool.finished" && ev.Payload.ID == "r1" {
+				readResult = ev.Payload.Result
+			}
+		}
+		return userMessageLine(out.String()), readResult
+	}
+	if l, _ := run(""); !strings.Contains(l, "Stage explicit paths.") || strings.Contains(l, "Run the canary.") || !strings.Contains(l, "## Tests") {
+		t.Errorf("bundle-v1: not the head: %s", l)
+	}
+	l, read := run("[run]\ninstructions_head = false\n")
+	if !strings.Contains(l, "Stage explicit paths.") || strings.Contains(l, "Check the build tags") {
+		t.Errorf("instructions_head off: the first message is not the file by section: %s", l)
+	}
+	if !strings.Contains(read, "Check the build tags in a.go.") {
+		t.Errorf("instructions_head off: the read of a.go did not bring its section: %q", read)
+	}
+	if l, _ := run("[run]\nno_instructions = true\n"); !strings.Contains(l, `"text":"hi"`) || strings.Contains(l, "Stage explicit paths.") || strings.Contains(l, "## Tests") {
+		t.Errorf("no_instructions: want the task alone: %s", l)
+	}
+}

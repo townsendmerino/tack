@@ -1,0 +1,10 @@
+module tokcount
+
+go 1.27.0
+
+require github.com/townsendmerino/goinfer v0.0.0
+
+require golang.org/x/text v0.40.0 // indirect
+
+// A goinfer checkout beside this module.
+replace github.com/townsendmerino/goinfer => ../goinfer
