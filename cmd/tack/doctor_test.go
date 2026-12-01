@@ -84,7 +84,7 @@ func TestDoctorBuild(t *testing.T) {
 		if edit == nil {
 			edit = kit(sh)
 		}
-		line, err := doctorBuild(context.Background(), edit, c.ws, nil, time.Minute)
+		line, err := doctorBuild(context.Background(), edit, c.ws, "", time.Minute)
 		got := line
 		if err != nil {
 			got = err.Error()
@@ -170,18 +170,37 @@ func TestOneLineCutsAtARune(t *testing.T) {
 	}
 }
 
-// TestDoctorBuildRunsTheDeclaredCheck: with a [[verify]] command declared for the workspace, the build check runs it, Go
-// workspace or not, and a workspace with neither a declaration nor a go.mod is n/a with the hint to declare one.
+// TestDoctorBuildRunsTheDeclaredCheck: the build check is the [[verify]] build declared for the workspace; a workspace
+// with neither a declared build nor a go.mod is n/a with the hint to declare one. Through tack doctor, a workspace whose
+// [[verify]] declares only a test suite gets no build check from it: the suite never runs.
 func TestDoctorBuildRunsTheDeclaredCheck(t *testing.T) {
 	ws := t.TempDir()
 	sh := &scriptedShell{}
 	edit := func(string, sandbox.Target) (core.EditKit, error) { return core.EditKit{Shell: sh}, nil }
-	line, err := doctorBuild(context.Background(), edit, ws, []string{"make check", "make lint"}, time.Minute)
-	if err != nil || len(sh.ran) != 1 || sh.ran[0] != "make check" || !strings.HasPrefix(line, "make check passed") {
+	line, err := doctorBuild(context.Background(), edit, ws, "make build", time.Minute)
+	if err != nil || len(sh.ran) != 1 || sh.ran[0] != "make build" || !strings.HasPrefix(line, "make build passed") {
 		t.Fatalf("declared: %q, %v, ran %q", line, err, sh.ran)
 	}
-	if _, err := doctorBuild(context.Background(), edit, t.TempDir(), nil, time.Minute); !errors.Is(err, errNA) ||
-		!strings.Contains(err.Error(), "declare one in [[verify]]") {
+	if _, err := doctorBuild(context.Background(), edit, t.TempDir(), "", time.Minute); !errors.Is(err, errNA) ||
+		!strings.Contains(err.Error(), "declare one as build in [[verify]]") {
 		t.Fatalf("neither: %v", err)
+	}
+	cfg := writeConfig(t, "http://127.0.0.1:1")
+	b, err := os.ReadFile(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	suite := fmt.Sprintf("[[verify]]\nworkspace = %q\ncommands = [\"make test\"]\n", ws) // after the top-level keys
+	withSuite := bytes.Replace(b, []byte("[servers.local]"), []byte(suite+"[servers.local]"), 1)
+	if bytes.Equal(withSuite, b) {
+		t.Fatalf("no [servers.local] to put [[verify]] before:\n%s", b)
+	}
+	if err := os.WriteFile(cfg, withSuite, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	dispatch([]string{"doctor", "-config", cfg, "-workspace", ws}, &stdout, &stderr)
+	if out := stdout.String(); !strings.Contains(out, "n/a   build check: tack knows no build check") || strings.Contains(out, "make test") {
+		t.Fatalf("a [[verify]] test suite became the build check:\n%s\n%s", out, stderr.String())
 	}
 }

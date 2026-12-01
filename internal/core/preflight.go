@@ -14,11 +14,11 @@ import (
 // is the code's failure, not the environment's (shell.EnvironmentFailure).
 const PreflightCap = 2 * time.Minute
 
-// preflightCheck is loop.Config.Preflight for a session in root: its build check (tools.BuildCheck, with declared, the
-// workspace's [[verify]] commands, first) run once through the session's own sandboxed shell, as its bash calls run,
+// preflightCheck is loop.Config.Preflight for a session in root: its build check (tools.BuildCheck: declared, the
+// workspace's [[verify]] build, else Go's build; never its tests) run once through the session's own sandboxed shell, as its bash calls run,
 // and judged by shell.EnvironmentFailure. The owner turned it on, so it is approved by mode; the sandbox still holds
 // it.
-func preflightCheck(sh tools.Shell, root string, declared []string) func(context.Context) proto.Preflight {
+func preflightCheck(sh tools.Shell, root, declared string) func(context.Context) proto.Preflight {
 	return func(ctx context.Context) proto.Preflight {
 		cmd := tools.BuildCheck(root, declared)
 		if cmd == "" {

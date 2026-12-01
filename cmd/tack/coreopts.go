@@ -33,6 +33,7 @@ func coreOptions(cfg *config.Config, name, stateDir string, st *store.Store, hc 
 		RefuseDuplicateEdits: cfg.Run.RefuseDuplicateEdits,
 		VerifyDone:           cfg.Run.VerifyDone,
 		VerifyCommands:       cfg.VerifyCommands,
+		VerifyBuild:          cfg.VerifyBuild,
 		BuildAfterEdit:       cfg.Run.BuildAfterEdit,
 		Preflight:            cfg.Run.Preflight,
 		RestateTask:          cfg.Run.RestateTask,

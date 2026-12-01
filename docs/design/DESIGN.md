@@ -486,7 +486,9 @@ Around the turn:
   calls in a row; per session 2,000,000 tokens and 1,000 tool calls.
 - **Preflight** (`[run] preflight`, off by default). At a session's first turn, before any request, the workspace's
   build check (`internal/tools/buildcheck.go:BuildCheck`, the one `tack doctor` runs) runs once in the session's own
-  sandboxed shell. Its result is a `preflight` event in the log and never enters the conversation, so the model's
+  sandboxed shell. That check only ever builds: the `build` the owner declared for the workspace in `[[verify]]`, else
+  `go build` in a Go workspace, else none, with a note. It never runs `[[verify]]` `commands`, which may be the task's
+  own tests: a suite that fails before the fix would read as the environment's failure. Its result is a `preflight` event in the log and never enters the conversation, so the model's
   requests are the same bytes with it on or off (`internal/loop/preflight_test.go`); it is therefore not an eval arm
   setting. A failure the environment caused (`internal/shell/envfail.go:EnvironmentFailure`: a missing program, or
   the Go toolchain's own report of a sandbox refusal or a network fetch) ends the turn `environment` before any
@@ -581,7 +583,8 @@ the permission engine's own parser, runs one of
   makes the command not count. In a Go workspace none of these count, so every registered arm (each a Go repository)
   reads as it did;
 - one of the workspace's own verification commands, which only the owner declares, in the owner's `config.toml`:
-  `[[verify]]` with `workspace` and `commands`. A call counts when it runs the same program with the declared arguments
+  `[[verify]]` with `workspace` and `commands` (and an optional `build`, the workspace's build check for `tack doctor`
+  and preflight, which never run `commands`). A call counts when it runs the same program with the declared arguments
   first and in order; anything after them is allowed, so a declared bare program (`make`) counts with any arguments
   (`make clean`), and `make check` counts `make check -n` but not `make -j4 check`. tack resolves the declared lines once
   per session, and a line naming no program it finds is a notice for the owner and a line in the refusal, not a silent
@@ -1702,8 +1705,8 @@ and small, because tack's session model was drawn close to ACP's.
   (answering and serving its model; an on-demand server counts as "not started yet" only when nothing listens; never
   started, and a child's model loaded only under `-load`, which prints goinfer's own fit line, runs the child from a
   directory of its own and refuses while a daemon is up), ken's index for the workspace, the sandbox, and the
-  workspace's build check run in the sandbox within `-cap`. The build check is the workspace's first command declared
-  in `[[verify]]`, else `go build -o /dev/null ./...`, which writes nothing into the workspace
+  workspace's build check run in the sandbox within `-cap`. The build check is the workspace's `build` declared in
+  `[[verify]]`, never its `commands` (which may be its tests), else `go build -o /dev/null ./...`, which writes nothing into the workspace
   (`internal/tools/buildcheck.go:BuildCheck`). A failed build check says whether the environment caused it
   (`internal/shell/envfail.go:EnvironmentFailure`: tack's shell finding no program, the sandbox refusing an exec, or
   the Go toolchain's own unindented `go:` line), it ran to the cap, or the code caused it. Built
