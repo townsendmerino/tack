@@ -3,6 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -129,5 +132,116 @@ func TestDropDownloads(t *testing.T) {
 	in := "go: downloading x v1\n--- FAIL: TestA (0.00s)\ngo: downloading y v2\n    a_test.go:3: go: downloading is text here\nFAIL\n"
 	if got, want := dropDownloads(in), "--- FAIL: TestA (0.00s)\n    a_test.go:3: go: downloading is text here\nFAIL\n"; got != want {
 		t.Errorf("%q, want %q", got, want)
+	}
+}
+
+// TestRefusal: a base run whose named tests pass (exit 0), that was stopped, or that go test timed out gave no failing
+// output to count, and is refused; a failure, a build failure included, is not.
+func TestRefusal(t *testing.T) {
+	for _, c := range []struct {
+		exit    int
+		out     string
+		stopped bool
+		want    string
+	}{
+		{1, "--- FAIL: TestA\nFAIL\n", false, ""},
+		{1, "pkg/a_test.go:3:2: undefined: X\nFAIL\tm [build failed]\n", false, ""},
+		{0, "ok  \tm\t0.1s\n", false, "pass at base"},
+		{-1, "", true, "stopped"},
+		{1, "--- FAIL\n", true, "stopped"},
+		{2, "panic: test timed out after 2m0s\n", false, "timed out"},
+	} {
+		got := refusal(c.exit, c.out, c.stopped)
+		if c.want == "" && got != "" || c.want != "" && !strings.Contains(got, c.want) {
+			t.Errorf("exit %d stopped %v %q: %q, want %q", c.exit, c.stopped, c.out, got, c.want)
+		}
+	}
+}
+
+// passingBase is a mirror of module m whose "fix" commit adds TestAdd, which already passes at base.
+func passingBase(t *testing.T) (mirrors string, c mine.Candidate) {
+	t.Helper()
+	repo := t.TempDir()
+	git(t, repo, "init", "-q")
+	write(t, repo, "go.mod", "module m\n\ngo 1.22\n")
+	write(t, repo, "a.go", "package m\n\nfunc Add(a, b int) int {\n\treturn a + b\n}\n")
+	git(t, repo, "add", "-A")
+	git(t, repo, "commit", "-qm", "base")
+	base := git(t, repo, "rev-parse", "HEAD")
+	write(t, repo, "a.go", "package m\n\nfunc Add(a, b int) int {\n\treturn b + a\n}\n")
+	write(t, repo, "a_test.go", "package m\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) {\n\tif Add(1, 2) != 3 {\n\t\tt.Fatal(\"Add\")\n\t}\n}\n")
+	git(t, repo, "add", "-A")
+	git(t, repo, "commit", "-qm", "not a fix")
+	commit := git(t, repo, "rev-parse", "HEAD")
+	mirrors = t.TempDir()
+	if out, err := exec.Command("git", "clone", "-q", "--bare", repo, filepath.Join(mirrors, "m.git")).CombinedOutput(); err != nil {
+		t.Fatalf("clone: %v %s", err, out)
+	}
+	return mirrors, mine.Candidate{Repo: "m", Base: base, Commit: commit, Tests: []string{"TestAdd"}, Packages: []string{"./"},
+		TestFiles: []string{"a_test.go"}, Statement: "Make Add add.", ReviewedBy: "t", Verified: &mine.Verified{OK: true}}
+}
+
+// TestMeasureRefusesAPassingBase: a task whose named tests already pass at base is refused, not measured.
+func TestMeasureRefusesAPassingBase(t *testing.T) {
+	mirrors, c := passingBase(t)
+	_, err := measure(context.Background(), mirrors, pilot.Task{N: 3, Candidate: c})
+	var r refused
+	if !errors.As(err, &r) || !strings.Contains(r.Error(), "pass at base") {
+		t.Errorf("%v, want a refusal", err)
+	}
+}
+
+// TestSpanTextRefusesAMissingSpan: a gold span outside the base tree is an error, not a smaller minimum.
+func TestSpanTextRefusesAMissingSpan(t *testing.T) {
+	tree := map[string]string{"a.go": "l1\nl2\nl3\n"}
+	if got, n, err := spanText(tree, []pilot.LineSpan{{File: "a.go", Start: 2, End: 3}}); err != nil || got != "a.go:2-3\nl2\nl3\n" || n != 2 {
+		t.Errorf("%q %d %v", got, n, err)
+	}
+	for _, s := range []pilot.LineSpan{{File: "b.go", Start: 1, End: 1}, {File: "a.go", Start: 2, End: 9}, {File: "a.go", Start: 0, End: 1}} {
+		if _, _, err := spanText(tree, []pilot.LineSpan{s}); err == nil {
+			t.Errorf("%+v: no error", s)
+		}
+	}
+}
+
+// TestRecordedCountIsTheOnlyOne: the cassette must answer exactly one count_tokens request; none, or more than one, is
+// an error, so the count read is the one the budget test recorded.
+func TestRecordedCountIsTheOnlyOne(t *testing.T) {
+	dir := t.TempDir()
+	one := `{"note":"n","interactions":[{"request":{"method":"POST","path":"/v1/messages/count_tokens","body":{}},"response":{"status":200,"content_type":"application/json","body":"{\"input_tokens\":1316}"}}]}`
+	two := `{"note":"n","interactions":[` + one[len(`{"note":"n","interactions":[`):len(one)-2] + `,` + one[len(`{"note":"n","interactions":[`):len(one)-2] + `]}`
+	other := strings.Replace(one, "/v1/messages/count_tokens", "/v1/messages", 1)
+	for name, body := range map[string]string{"one": one, "two": two, "other": other} {
+		if err := os.WriteFile(filepath.Join(dir, name+".json"), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, err := recordedCount(filepath.Join(dir, "one.json")); n != 1316 || err != nil {
+		t.Errorf("one: %d, %v", n, err)
+	}
+	for _, name := range []string{"two", "other"} {
+		if _, err := recordedCount(filepath.Join(dir, name+".json")); err == nil {
+			t.Errorf("%s: no error", name)
+		}
+	}
+}
+
+// TestRunNamesRefusedTasks: through run, a refused task fails the verdict, named with why; the tool goes on to the rest.
+func TestRunNamesRefusedTasks(t *testing.T) {
+	mirrors, c := passingBase(t)
+	line, err := json.Marshal(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tasks := filepath.Join(t.TempDir(), "tasks.jsonl")
+	if err := os.WriteFile(tasks, append(append(line, '\n'), append(line, '\n')...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var b bytes.Buffer
+	code := run([]string{"-mirrors", mirrors, "-tasks", tasks, "-fixed", filepath.Join("..", "..", "internal", "loop", "testdata", "fixed-prompt.json")}, &b, io.Discard)
+	out := b.String()
+	if code != 1 || !strings.Contains(out, "VERDICT: FAIL — fitceiling: 0 tasks measured, 2 refused: task 1: the named tests pass at base") ||
+		!strings.Contains(out, "; task 2: the named tests pass at base") {
+		t.Errorf("exit %d:\n%s", code, out)
 	}
 }
