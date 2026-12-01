@@ -212,6 +212,13 @@ func (v *View) Apply(ev proto.Event) {
 		if e.Action == proto.FollowupDrop {
 			v.note("· dropped " + e.ID)
 		}
+	case proto.Preflight:
+		switch e.Outcome {
+		case proto.PreflightEnvironment:
+			v.note("! preflight: " + e.Command + " failed, and not because of the code: " + e.Reason + "; the model was not started")
+		case proto.PreflightFailed:
+			v.note("· preflight: " + e.Command + ": the workspace does not build; the model starts with it as it is")
+		}
 	case proto.BudgetExceeded:
 		v.note(fmt.Sprintf("! the %s budget tripped: %g of %g", strings.ReplaceAll(e.Budget, "_", " "), e.Value, e.Limit))
 	case proto.DaemonHalted:

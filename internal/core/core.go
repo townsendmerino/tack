@@ -79,6 +79,10 @@ type Options struct {
 	Edit func(root string, group sandbox.Target) (EditKit, error)
 	// EditTask makes every auto-mode session an edit task (loop.Config.EditTask): tool calls required, ended by done.
 	EditTask bool
+	// Preflight runs the workspace's build check once in the sandbox before a session's first request, and ends that turn
+	// before any request when the environment fails it (loop.Config.Preflight; preflight.go). Sessions that can run
+	// commands only, and never a subagent. It changes no request's bytes, so it is not an eval arm setting.
+	Preflight bool
 	// FitWindow caps every session's tool results at the room its window has left (loop.Config.FitWindow).
 	FitWindow bool
 	// StopRepeats ends a session's turn when one call repeats unchanged (loop.Config.StopRepeats).
@@ -138,6 +142,8 @@ type Options struct {
 	CompactAtCliff bool
 	// WidenRepeats widens a repeated whole read or grep (loop.Config.WidenRepeats).
 	WidenRepeats bool
+	// CodeMode gives every session run_script over its read-only tools (tools.Options.CodeMode).
+	CodeMode bool
 	// OpenSpans opens a symbol index over a workspace root for CurrentSymbol alone: it adds no tool. The Core opens one per
 	// root on first use, shares it between that root's sessions, and closes it in Close when it is an io.Closer.
 	OpenSpans func(ctx context.Context, root string) (tools.Symbols, error)
@@ -984,7 +990,7 @@ func (c *Core) build(id proto.SessionID, log *store.Log, ws *tools.Workspace, cr
 	}
 	symbols, _ := searcher.(tools.Symbols)
 	ro := tools.Options{Searcher: searcher, Symbols: symbols, LeanResults: c.opt.LeanResults, RecentlyChanged: c.opt.RecentlyChanged,
-		FindRelated: c.opt.FindRelated}
+		FindRelated: c.opt.FindRelated, CodeMode: c.opt.CodeMode}
 	to := ro // the session's tools; auto mode widens them
 	cfg := loop.Config{Source: src, Tools: tools.New(ro), ReadLines: ro.WholeReadLines(), WS: ws, Log: log,
 		Blobs: c.opt.Store.Blobs, Budget: c.opt.Budget, Sampling: c.opt.Sampling, Emit: bind.emitTurn, Record: bind.recordTurn, FitWindow: c.opt.FitWindow, StopRepeats: c.opt.StopRepeats, MaskObservations: c.opt.MaskObservations, Summarize: c.opt.Summarize, SummaryRetrieve: c.opt.SummaryRetrieve, Searcher: retrieve, CompactAtCliff: c.opt.CompactAtCliff, WidenRepeats: c.opt.WidenRepeats, ResultNotes: c.opt.ResultNotes,
@@ -1009,13 +1015,16 @@ func (c *Core) build(id proto.SessionID, log *store.Log, ws *tools.Workspace, cr
 		to = tools.Options{Searcher: searcher, Symbols: symbols, Write: true, Shell: kit.Shell, Done: c.opt.EditTask,
 			EditMessages: c.opt.EditMessages, RefuseDuplicateEdits: c.opt.RefuseDuplicateEdits, LineEdits: c.opt.EditLines,
 			CurrentSymbol: c.currentSymbol(ws.Root(), symbols), EditTolerances: c.opt.EditTolerances, LeanResults: c.opt.LeanResults,
-			RecentlyChanged: c.opt.RecentlyChanged, FindRelated: c.opt.FindRelated}
+			RecentlyChanged: c.opt.RecentlyChanged, FindRelated: c.opt.FindRelated, CodeMode: c.opt.CodeMode}
 		cfg.Tools = tools.New(to)
 		if kit.Engine != nil {
 			kit.Engine.EnvExtra = repoEnv // the extra variables the owner trusted the repository to add to its commands
 		}
 		cfg.Perms, cfg.Mode, cfg.EditTask = kit.Engine, created.Mode, c.opt.EditTask
 		cfg.BuildAfterEdit, cfg.Shell = c.opt.BuildAfterEdit, kit.Shell
+		if c.opt.Preflight && created.Parent == "" {
+			cfg.Preflight = preflightCheck(kit.Shell, ws.Root())
+		}
 		s.kit = kit.Close
 		s.engine = kit.Engine
 		root := ws.Root()

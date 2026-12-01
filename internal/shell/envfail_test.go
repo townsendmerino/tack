@@ -2,9 +2,11 @@ package shell
 
 import "testing"
 
-// TestEnvironmentFailure: the environment is blamed only on evidence the code cannot produce: a missing program (exit
-// 127) or the Go toolchain's own unindented "go: " line naming a sandbox refusal or a network fetch. The same words in a
-// failing test's output, a hang to the cap, a compile error and a failing test are the code's ("").
+// TestEnvironmentFailure: the environment is blamed only on evidence the code cannot produce: tack's shell finding no
+// program, the sandbox refusing an exec (126, operation not permitted), or the Go toolchain's own unindented "go: "
+// line naming a sandbox refusal or a network fetch. The same words in a failing test's output, a hang to the cap, a
+// compile error, a failing test, a wrapper script's own exit 127 and a script without its execute bit are the code's
+// ("").
 func TestEnvironmentFailure(t *testing.T) {
 	cases := []struct {
 		name string
@@ -12,6 +14,13 @@ func TestEnvironmentFailure(t *testing.T) {
 		env  bool
 	}{
 		{"missing program", Result{Exit: 127, Output: `"cargo": executable file not found in $PATH`}, true},
+		{"a wrapper script exits 127", Result{Exit: 127, Output: "./scripts/test.sh: line 3: pytest: command not found"}, false},
+		{"127 with no word of why", Result{Exit: 127}, false},
+		{"exec refused by the sandbox", Result{Exit: 126, Output: "bash: ./scripts/test.sh: Operation not permitted"}, true},
+		{"go test could not start its test binary", Result{Exit: 1, Output: "fork/exec /var/folders/x/go-build1/b001/w.test: operation not permitted\nFAIL\texample.com/w\t0.00s"}, true},
+		{"a test's own exec, indented", Result{Exit: 1, Output: "    w_test.go:9: fork/exec /bin/x: operation not permitted\nFAIL"}, false},
+		{"126, the words indented in a test's output", Result{Exit: 126, Output: "    w_test.go:9: open /x: operation not permitted"}, false},
+		{"a script without its execute bit", Result{Exit: 126, Output: "bash: ./scripts/test.sh: Permission denied"}, false},
 		{"toolchain refused", Result{Exit: 1, Output: "go: creating work dir: mkdir /var/folders/x/go-build1: operation not permitted"}, true},
 		{"module download", Result{Exit: 1, Output: "go: downloading example.com/m v1.0.0\ngo: example.com/m@v1.0.0: Get \"https://proxy.golang.org/...\": dial tcp: lookup proxy.golang.org: no such host"}, true},
 		{"a test's own denial", Result{Exit: 1, Output: "--- FAIL: TestWrite (0.00s)\n    w_test.go:9: open /etc/x: operation not permitted\nFAIL\nFAIL\tm\t0.01s"}, false},
@@ -21,6 +30,7 @@ func TestEnvironmentFailure(t *testing.T) {
 		{"compile error", Result{Exit: 1, Output: "# example.com/w\n./x.go:3:30: undefined: c"}, false},
 		{"failing test", Result{Exit: 1, Output: "--- FAIL: TestAdd (0.00s)\nFAIL"}, false},
 		{"passed", Result{Exit: 0}, false},
+		{"passed, with a go: line about the cache", Result{Exit: 0, Output: "go: failed to trim cache: open /Users/o/Library/Caches/go-build/trim.txt: operation not permitted"}, false},
 	}
 	for _, c := range cases {
 		if got := EnvironmentFailure(c.r); (got != "") != c.env {

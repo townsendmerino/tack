@@ -60,6 +60,9 @@ type Result struct {
 	// ShowWide is set with Base by a widened read: the loop calls it when it shows the widened view, so the workspace
 	// records those lines as shown (it records the base view's lines itself).
 	ShowWide func()
+	// Outputs is set by run_script: the calls it made and their whole outputs. The loop redacts it as it does Text,
+	// stores it in the blob store before the call is recorded, and names it in a note read_output can follow.
+	Outputs string
 	// Ran and Wrote are set by bash: what the shell's own record says ran and what its redirections wrote (shell.Result).
 	Ran   []shell.Ran
 	Wrote []string
@@ -113,6 +116,9 @@ type Options struct {
 	FindRelated bool
 	// Subagent, when set, adds task, which runs it (task.go). Give it only to a parent session: a child gets none.
 	Subagent Subagent
+	// CodeMode adds run_script, a Starlark script over the set's read-only tools (script.go). The loop runs its calls
+	// (WithInnerCall).
+	CodeMode bool
 }
 
 // NewSet builds the read-only set. searcher may be nil; with one, the search tool is included.
@@ -157,6 +163,9 @@ func New(o Options) *Set {
 	}
 	if o.Subagent != nil {
 		ts = append(ts, taskTool{run: o.Subagent})
+	}
+	if o.CodeMode {
+		ts = append(ts, newScriptTool(ts))
 	}
 	s := &Set{byName: map[string]Tool{}}
 	for _, t := range ts {

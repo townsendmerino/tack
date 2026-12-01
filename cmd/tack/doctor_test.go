@@ -68,7 +68,7 @@ func TestDoctorBuild(t *testing.T) {
 	}{
 		{"passes", goWS, shell.Result{}, nil, "go build -o /dev/null ./... passed in the sandbox", false, false},
 		{"code", goWS, shell.Result{Exit: 1, Output: "./x.go:3: undefined: c"}, nil, "the workspace does not build (exit 1): ./x.go:3: undefined: c", false, true},
-		{"toolchain", goWS, shell.Result{Exit: 127, Output: "go: not found"}, nil, "the environment: a program it needs is not installed", false, true},
+		{"toolchain", goWS, shell.Result{Exit: 127, Output: `"go": executable file not found in $PATH`}, nil, "the environment: a program it needs is not installed", false, true},
 		{"denied", goWS, shell.Result{Exit: 1, Output: "go: creating work dir: mkdir /x: operation not permitted"}, nil, "the environment: the sandbox refused", false, true},
 		{"a test's own denial", goWS, shell.Result{Exit: 1, Output: "    x_test.go:9: open /x: operation not permitted"}, nil, "the workspace does not build", false, true},
 		{"hang", goWS, shell.Result{Exit: -1, Stopped: "the command ran past its timeout (1m0s) and was killed"}, nil, "did not finish within 1m0s", false, true},

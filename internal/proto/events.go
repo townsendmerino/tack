@@ -53,6 +53,7 @@ const (
 	EvUserSteer           EventType = "user.steer"
 	EvFollowupQueued      EventType = "followup.queued"
 	EvFollowupResolved    EventType = "followup.resolved"
+	EvPreflight           EventType = "preflight"
 )
 
 // EventSpec describes an event type: its payload, whether the log persists it (live-only events are streamed and
@@ -96,6 +97,7 @@ var EventTypes = map[EventType]EventSpec{
 	EvUserSteer:           {reflect.TypeFor[UserSteer](), true, false},
 	EvFollowupQueued:      {reflect.TypeFor[FollowupQueued](), true, false},
 	EvFollowupResolved:    {reflect.TypeFor[FollowupResolved](), true, false},
+	EvPreflight:           {reflect.TypeFor[Preflight](), true, false},
 }
 
 // ModelStatus is how a session's model server stands while a turn waits on it (DESIGN §8.2, §10), live only, for the
@@ -323,7 +325,10 @@ const (
 	StopInterrupted = "interrupted"
 	// StopShutdown: the daemon shut down between the turn's steps (DESIGN §6.1, drain); the session can be continued.
 	StopShutdown = "shutdown"
-	StopError    = "error"
+	// StopEnvironment: [run] preflight found the workspace's build check failing for the environment's reason (preflight precedes
+	// it), so the turn ended before any request; it is never the model's failure.
+	StopEnvironment = "environment"
+	StopError       = "error"
 )
 
 // TurnEnd closes a turn. The store fsyncs after it.
@@ -502,3 +507,26 @@ type MaskedResult struct {
 	ID   string `json:"id"`
 	Stub string `json:"stub"`
 }
+
+// Preflight is [run] preflight's check at a session's first turn (DESIGN §6.3): the workspace's build check run once in the
+// sandbox before the first request. It is recorded in the log and never enters the conversation, so the model's requests
+// are the same bytes with preflight on or off. Outcome is PreflightPassed, PreflightFailed (the code does not build: the
+// turn goes on, and the model meets it as it would have) or PreflightEnvironment (the sandbox, the toolchain or the
+// network, in Reason: the turn ends StopEnvironment before any request, so the failure is never charged to the model).
+// Output is the command's output, trimmed to its last PreflightOutputMax bytes.
+type Preflight struct {
+	Command string `json:"command"`
+	Outcome string `json:"outcome"`
+	Reason  string `json:"reason,omitempty"`
+	Output  string `json:"output,omitempty"`
+}
+
+// Preflight outcomes.
+const (
+	PreflightPassed      = "passed"
+	PreflightFailed      = "failed"
+	PreflightEnvironment = "environment"
+)
+
+// PreflightOutputMax is the most of a preflight's output its event keeps, from the end.
+const PreflightOutputMax = 4096
