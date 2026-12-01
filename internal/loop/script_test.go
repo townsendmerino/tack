@@ -84,7 +84,9 @@ func TestAScriptsCallsAreChargedToTheTurn(t *testing.T) {
 		"s1", tools.ScriptTool, scriptInput("for i in range(3):\n    read(path=\"mcp/token_budget.go\")\nprint(\"read\")\n"),
 		"r1", "read", `{"path":"mcp/token_budget.go"}`),
 		goinfertest.Says("done"))
-	h.sess.Turn(context.Background(), "read")
+	if _, err := h.sess.Turn(context.Background(), "read"); err != nil {
+		t.Fatal(err)
+	}
 	if fin := h.finished("s1"); fin.Outcome != proto.OutcomeOK || fin.Calls != 3 {
 		t.Fatalf("the script: %+v", fin)
 	}
@@ -121,22 +123,6 @@ func TestAScriptsInnerResultsAreRedacted(t *testing.T) {
 	if strings.Contains(out, "AKIAIOSFODNN7EXAMPLE") || strings.Contains(fin.Result, "ELPMAXE7NNDOFSOIAIKA") || len(fin.Redacted) == 0 {
 		t.Errorf("redacted %v; result %q; stored outputs:\n%s", fin.Redacted, fin.Result, out)
 	}
-}
-
-// TestAScriptsNoteSurvivesTheCap: when what a script prints is cut to the result cap, the note naming its outputs still
-// ends the result.
-func TestAScriptsNoteSurvivesTheCap(t *testing.T) {
-	h := scriptHarness(t, Budget{}, scriptCall("s1", "a = read(path=\"mcp/token_budget.go\")\nfor i in range(200):\n    print(\"line\", i, \"of the long output\")\n"), goinfertest.Says("done"))
-	h.sess.cfg.MaxResultBytes = 400
-	h.sess = New(h.sess.cfg)
-	if _, err := h.sess.Turn(context.Background(), "print a lot"); err != nil {
-		t.Fatal(err)
-	}
-	fin := h.finished("s1")
-	if !fin.Truncated {
-		t.Fatalf("not cut: %d bytes", len(fin.Result))
-	}
-	storedOutputs(t, h, fin)
 }
 
 // TestAScriptThroughTheLoopCannotReadADeniedPath: through the loop's InnerCall, the read deny-list holds inside a script:
@@ -194,4 +180,53 @@ func TestAScriptsResultStaysWithinTheCap(t *testing.T) {
 	if n := len(fin.Result) - len(marker); n > 400 {
 		t.Errorf("%d bytes besides the cut marker, over the 400-byte cap", n)
 	}
+}
+
+// TestAScriptStopsPartwayAtTheTurnsBudget: with 3 tool calls in the turn, a script of 5 reads runs 2 (3 with itself)
+// and stops there, inside the script, at the turn's own count.
+func TestAScriptStopsPartwayAtTheTurnsBudget(t *testing.T) {
+	b := testBudget
+	b.MaxToolCalls = 3
+	h := scriptHarness(t, b, scriptCall("s1", "for i in range(5):\n    read(path=\"mcp/token_budget.go\")\n"), goinfertest.Says("done"))
+	if _, err := h.sess.Turn(context.Background(), "read"); err != nil {
+		t.Fatal(err)
+	}
+	if fin := h.finished("s1"); fin.Outcome != proto.OutcomeError || fin.Calls != 2 || !strings.Contains(fin.Result, "budget is spent") {
+		t.Fatalf("tool.finished %+v", fin)
+	}
+}
+
+// TestAScriptsOutputsThatCannotBeStoredEndNothing: when the blob store refuses the outputs, the call's result stands
+// with a note saying so, and the turn goes on.
+func TestAScriptsOutputsThatCannotBeStoredEndNothing(t *testing.T) {
+	h := scriptHarness(t, Budget{}, scriptCall("s1", "print(len(read(path=\"mcp/token_budget.go\")))\n"), goinfertest.Says("done"))
+	blobs := filepath.Join(h.st.Root(), "blobs")
+	if err := os.Chmod(blobs, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(blobs, 0o700) })
+	stop, err := h.sess.Turn(context.Background(), "read")
+	if err != nil || stop != proto.StopEndTurn {
+		t.Fatalf("stop %q, %v", stop, err)
+	}
+	if fin := h.finished("s1"); fin.Outcome != proto.OutcomeOK || !strings.Contains(fin.Result, "their outputs could not be stored") {
+		t.Errorf("tool.finished %+v", fin)
+	}
+}
+
+// TestAScriptsResultStaysWithinFitWindowsRoom: with fit_window on and a small window, what a script prints is cut to the
+// room, and its note is reserved from it.
+func TestAScriptsResultStaysWithinFitWindowsRoom(t *testing.T) {
+	h := scriptHarness(t, Budget{}, scriptCall("s1", "a = read(path=\"mcp/token_budget.go\")\nfor i in range(400):\n    print(\"line\", i, \"of the long output\")\n"), goinfertest.Says("done"))
+	h.sess.cfg.FitWindow = true
+	h.sess = New(h.sess.cfg)
+	h.script.Window = 2000 // a request of about 100 tokens: room of a few thousand bytes
+	if _, err := h.sess.Turn(context.Background(), "print a lot"); err != nil {
+		t.Fatal(err)
+	}
+	fin := h.finished("s1")
+	if !fin.Truncated || !strings.Contains(fin.Result, "to fit the window") {
+		t.Fatalf("not cut to the window: %d bytes", len(fin.Result))
+	}
+	storedOutputs(t, h, fin)
 }

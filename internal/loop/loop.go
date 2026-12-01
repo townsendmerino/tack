@@ -982,11 +982,11 @@ func (s *Session) runTool(ctx context.Context, b proto.ModelBlock, callSeq int64
 	// within the cap and fit_window's room.
 	note := ""
 	if r.Outputs != "" && s.cfg.Blobs != nil {
-		h, err := s.cfg.Blobs.Put([]byte(escapeControl(r.Outputs)))
-		if err != nil {
-			return proto.ToolFinished{}, nil, tools.Result{}, err
+		if h, err := s.cfg.Blobs.Put([]byte(escapeControl(r.Outputs))); err == nil {
+			note = fmt.Sprintf("\n\n[tack: the script made %d calls; read_output with handle %q pages their whole outputs]", r.Calls, h)
+		} else { // a store that fails loses the outputs, not the session: the call's own result stands
+			note = fmt.Sprintf("\n\n[tack: the script made %d calls; their outputs could not be stored: %s]", r.Calls, escapeControl(err.Error()))
 		}
-		note = fmt.Sprintf("\n\n[tack: the script made %d calls; read_output with handle %q pages their whole outputs]", r.Calls, h)
 	}
 	if pick != nil { // chooses, on redacted and escaped text, what is shown (Config.CompactAtCliff's widening)
 		pick(&r)
@@ -1000,7 +1000,7 @@ func (s *Session) runTool(ctx context.Context, b proto.ModelBlock, callSeq int64
 		fin.Result = withNote(fin.Result, note)
 		return fin, full, r, err
 	}
-	if capBytes := s.cfg.MaxResultBytes - len(note); len(r.Text) > capBytes {
+	if capBytes := max(s.cfg.MaxResultBytes-len(note), s.cfg.MaxResultBytes/2); len(r.Text) > capBytes {
 		full = []byte(r.Text)
 		head, tail := wholeCut(r.Text, capBytes*3/4, capBytes/4)
 		handle := store.HandleOf(full)

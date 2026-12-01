@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"go.starlark.net/starlark"
 	"go.starlark.net/syntax"
@@ -37,10 +38,12 @@ const (
 	// input's JSON.
 	scriptArgItems = 4096
 	scriptArgBytes = 64 << 10
-	// scriptAllocMax bounds what a script allocates, read from the process's cumulative heap allocations every
-	// scriptAllocEvery and at each call. It is a bound, not an account: the count is the process's, and one Starlark
-	// operation can allocate up to its own limit (1 GiB) before the next reading cancels the script.
-	scriptAllocMax   = 256 << 20
+	// scriptAllocMax is a backstop against a script exhausting the daemon's memory, not a limit a script's outcome
+	// should meet: it reads the process's cumulative heap allocations every scriptAllocEvery and at each call, so it
+	// counts other sessions' and the inner tools' allocations too, and depends on load. It is set high enough that a
+	// script within the usual work never meets it; one that does is told it was stopped by the backstop, and a measured
+	// run so stopped is void. One Starlark operation can allocate up to its own limit (1 GiB) before the next reading.
+	scriptAllocMax   = 1 << 30
 	scriptAllocEvery = 10 * time.Millisecond
 )
 
@@ -106,7 +109,11 @@ func (c *capped) write(s string) {
 		return
 	}
 	if !c.dropped {
-		c.b.WriteString(s[:max(0, c.max-c.b.Len())])
+		cut := max(0, c.max-c.b.Len())
+		for cut > 0 && !utf8.RuneStart(s[cut]) { // never inside a character
+			cut--
+		}
+		c.b.WriteString(s[:cut])
 		c.b.WriteString(fmt.Sprintf("\n[… past %d bytes, the rest is not kept …]\n", c.max))
 		c.dropped = true
 	}
@@ -124,25 +131,33 @@ func (t scriptTool) Run(ctx context.Context, ws *Workspace, input json.RawMessag
 		// Without the loop's InnerCall, inner calls would skip the budgets and the redaction: refuse.
 		return errorf("run_script runs only in a session's turn"), nil
 	}
+	parent := ctx
 	ctx, cancel := context.WithTimeout(ctx, t.wall)
 	defer cancel()
+	// stopped says why the script's context ended: the turn was cancelled, or the script ran past its wall time.
+	stopped := func() string {
+		if parent.Err() != nil {
+			return "the turn was cancelled"
+		}
+		return fmt.Sprintf("the script ran past its %s", t.wall)
+	}
 
 	printed := &capped{max: scriptPrintMax}
 	log := &capped{max: scriptOutputsMax}
 	calls := 0
 	thread := &starlark.Thread{Name: ScriptTool, Print: func(_ *starlark.Thread, msg string) { printed.write(msg + "\n") }}
 	thread.SetMaxExecutionSteps(scriptSteps)
-	stop := context.AfterFunc(ctx, func() { thread.Cancel(fmt.Sprintf("the script ran past its %s", t.wall)) })
+	stop := context.AfterFunc(ctx, func() { thread.Cancel(stopped()) })
 	defer stop()
 	over := watchAllocs(ctx, t.allocMax, func() {
-		thread.Cancel(fmt.Sprintf("the script allocated more than %d MiB", t.allocMax>>20))
+		thread.Cancel(fmt.Sprintf("the memory backstop stopped the script: the daemon allocated more than %d MiB while it ran (process-wide, not this script alone)", t.allocMax>>20))
 	})
 
 	predeclared := starlark.StringDict{}
 	for _, name := range t.names {
 		predeclared[name] = starlark.NewBuiltin(name, func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 			if over() {
-				return nil, fmt.Errorf("the script allocated more than %d MiB", t.allocMax>>20)
+				return nil, fmt.Errorf("the memory backstop stopped the script: the daemon allocated more than %d MiB while it ran (process-wide, not this script alone)", t.allocMax>>20)
 			}
 			if len(args) > 0 {
 				return nil, fmt.Errorf("%s: pass its inputs as keyword arguments, as %s(path=...)", name, name)
@@ -169,7 +184,7 @@ func (t scriptTool) Run(ctx context.Context, ws *Workspace, input json.RawMessag
 			calls++
 			if err != nil {
 				if ctx.Err() != nil {
-					err = fmt.Errorf("the script ran past its %s", t.wall)
+					err = errors.New(stopped())
 				}
 				log.write(fmt.Sprintf("### %s %s\nfailed: %v\n\n", name, raw, err))
 				return nil, fmt.Errorf("%s: %v", name, err)
