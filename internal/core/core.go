@@ -226,6 +226,7 @@ type session struct {
 	loop    *loop.Session
 	running bool
 	cancel  context.CancelCauseFunc // the running turn's
+	queue   followups               // follow-ups waiting for a turn to end (followup.go)
 	// turn counts the turns started. A turn's goroutine frees the session at its exit only while turn is still its own
 	// and the session still running: emitTurn frees it as turn.end goes out, and the next turn may start then.
 	turn uint64
@@ -693,6 +694,18 @@ func (c *Core) dispatch(cn *conn, req proto.Request) (any, *proto.Error) {
 			return nil, perr
 		}
 		return c.prompt(p)
+	case proto.MethodSessionSteer:
+		p, perr := params[proto.SessionSteerParams](req)
+		if perr != nil {
+			return nil, perr
+		}
+		return c.steer(p)
+	case proto.MethodSessionFollowup:
+		p, perr := params[proto.SessionFollowupParams](req)
+		if perr != nil {
+			return nil, perr
+		}
+		return c.followup(p)
 	case proto.MethodSessionCancel:
 		p, perr := params[proto.SessionCancelParams](req)
 		if perr != nil {
@@ -946,7 +959,7 @@ func (c *Core) build(id proto.SessionID, log *store.Log, ws *tools.Workspace, cr
 	repoEnv, repoEv, repoNotice := c.repoConfig(ws.Root()) // the repository's own configuration, when the owner trusts it
 	prompted := slices.ContainsFunc(history, func(ev proto.Event) bool { return ev.Type == proto.EvUserMessage })
 	s := &session{id: id, root: ws.Root(), log: log, subs: map[*subscriber]bool{}, target: sandbox.Target{Mark: sandbox.NewMark("s"), Since: time.Now()},
-		prompted: prompted, mode: created.Mode}
+		prompted: prompted, mode: created.Mode, queue: followupsFrom(history)}
 	rebuilding := bind != nil
 	if !rebuilding {
 		bind = s
@@ -1281,6 +1294,11 @@ func (c *Core) prompt(p proto.SessionPromptParams) (any, *proto.Error) {
 		}
 		text.WriteString(b.Text)
 	}
+	if p.Queue { // a follow-up, when a turn is running (followup.go)
+		if id := s.queueFollowup(p.Content, true); id != "" {
+			return proto.SessionPromptResult{Followup: id}, nil
+		}
+	}
 	// The injection is built before any lock is taken: opening ken's index takes seconds.
 	s.mu.Lock()
 	injectRoot, mapRoot := "", ""
@@ -1330,6 +1348,9 @@ func (c *Core) prompt(p proto.SessionPromptParams) (any, *proto.Error) {
 	if s.running {
 		s.mu.Unlock()
 		c.mu.Unlock()
+		if p.Queue { // a turn started since the check above: queue it all the same, never busy
+			return proto.SessionPromptResult{Followup: s.queueFollowup(p.Content, false)}, nil
+		}
 		return nil, &proto.Error{Code: proto.CodeBusy, Message: "a turn is already running in " + string(s.id)}
 	}
 	ctx, cancel := context.WithCancelCause(c.ctx)
@@ -1419,7 +1440,7 @@ func (c *Core) prompt(p proto.SessionPromptParams) (any, *proto.Error) {
 		}
 	})
 	go func() {
-		_, _ = s.loop.Run(tctx)
+		stop, _ := s.loop.Run(tctx)
 		cancel(nil)
 		// A turn whose turn.end was recorded was freed as it went out (emitTurn), and the next turn may already be running.
 		// One that recorded none (its append failed) is freed here. Under wmu, so not between a Halt's wake and append;
@@ -1433,6 +1454,7 @@ func (c *Core) prompt(p proto.SessionPromptParams) (any, *proto.Error) {
 		}
 		s.mu.Unlock()
 		s.wmu.Unlock()
+		c.afterTurn(s, stop)
 	}()
 	return proto.SessionPromptResult{Seq: seq}, nil
 }
@@ -1516,6 +1538,11 @@ func (c *Core) Halt(h proto.DaemonHalted) {
 func (s *session) recordAside(typ proto.EventType, payload any) {
 	s.wmu.Lock()
 	defer s.wmu.Unlock()
+	s.appendAside(typ, payload)
+}
+
+// appendAside is recordAside for a caller that holds wmu.
+func (s *session) appendAside(typ proto.EventType, payload any) {
 	foreign, err := s.log.Wake()
 	if err != nil {
 		return

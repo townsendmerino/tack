@@ -1,0 +1,192 @@
+package core
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/townsendmerino/tack/internal/proto"
+	"github.com/townsendmerino/tack/internal/server/goinfer/goinfertest"
+)
+
+// held is a model server that holds its first /v1/messages request until release is closed, so a test can act while a
+// turn is running; started is closed when that request arrives.
+type held struct {
+	*goinfertest.Scripted
+	once             sync.Once
+	started, release chan struct{}
+}
+
+func holdFirst(replies ...goinfertest.Reply) *held {
+	return &held{Scripted: goinfertest.NewScripted("m", 16384, replies...), started: make(chan struct{}), release: make(chan struct{})}
+}
+
+func (h *held) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/v1/messages" {
+		h.once.Do(func() { close(h.started); <-h.release })
+	}
+	h.Scripted.ServeHTTP(w, r)
+}
+
+func text(s string) []proto.ContentBlock { return []proto.ContentBlock{proto.Text(s)} }
+
+// promptQueued sends a queued prompt and returns its result.
+func (f *fixture) promptQueued(t *testing.T, sid proto.SessionID, s string) proto.SessionPromptResult {
+	t.Helper()
+	var r proto.SessionPromptResult
+	if err := f.client.Call(proto.MethodSessionPrompt, proto.SessionPromptParams{Session: sid, Content: text(s), Queue: true}, &r); err != nil {
+		t.Fatalf("queued prompt %q: %v", s, err)
+	}
+	return r
+}
+
+func userTexts(evs []proto.Event) []string {
+	var out []string
+	for _, ev := range evs {
+		if v, err := ev.Decode(); err == nil {
+			if m, ok := v.(proto.UserMessage); ok {
+				out = append(out, m.Content[0].Text)
+			}
+		}
+	}
+	return out
+}
+
+func codeOf(err error) int {
+	var pe *proto.Error
+	if errors.As(err, &pe) {
+		return pe.Code
+	}
+	return 0
+}
+
+// TestAFollowupStartsAfterANormalEnd: while a turn runs, a plain prompt is still refused as busy, and a prompt with queue
+// is never busy: it is queued (followup.queued, before the running turn's turn.end) and starts as a turn of its own once
+// that turn ends normally, recorded followup.resolved send.
+func TestAFollowupStartsAfterANormalEnd(t *testing.T) {
+	m := holdFirst(goinfertest.Says("first"), goinfertest.Says("second"))
+	f := newFixtureOn(t, m)
+	sid := f.session(t)
+	f.client.Call(proto.MethodSessionSubscribe, proto.SessionSubscribeParams{Session: sid}, nil)
+	f.prompt(t, sid, "first task")
+	<-m.started
+	err := f.client.Call(proto.MethodSessionPrompt, proto.SessionPromptParams{Session: sid, Content: text("plain")}, nil)
+	if codeOf(err) != proto.CodeBusy {
+		t.Fatalf("a plain prompt while running: %v; want busy", err)
+	}
+	if r := f.promptQueued(t, sid, "second task"); r.Followup != "f1" || r.Seq != 0 {
+		t.Fatalf("queued: %+v", r)
+	}
+	close(m.release)
+	first := f.waitTurnEnd(t)
+	if !slices.Contains(types(first), proto.EvFollowupQueued) {
+		t.Fatalf("the first turn's events lack followup.queued: %v", types(first))
+	}
+	second := f.waitTurnEnd(t)
+	if got := userTexts(second); len(got) != 1 || got[0] != "second task" {
+		t.Fatalf("the follow-up's turn: %q, %v", got, types(second))
+	}
+	if !slices.Contains(types(second), proto.EvFollowupResolved) {
+		t.Fatalf("no followup.resolved: %v", types(second))
+	}
+}
+
+// TestAFollowupWaitsAfterACancel: a turn that ends cancelled leaves its follow-up queued; it starts only when the user
+// sends it (session/followup send), and a dropped one never starts.
+func TestAFollowupWaitsAfterACancel(t *testing.T) {
+	m := holdFirst(goinfertest.Says("first"), goinfertest.Says("sent"))
+	f := newFixtureOn(t, m)
+	sid := f.session(t)
+	f.client.Call(proto.MethodSessionSubscribe, proto.SessionSubscribeParams{Session: sid}, nil)
+	f.prompt(t, sid, "first task")
+	<-m.started
+	f.promptQueued(t, sid, "next task")
+	f.promptQueued(t, sid, "dropped task")
+	if err := f.client.Call(proto.MethodSessionCancel, proto.SessionCancelParams{Session: sid}, nil); err != nil {
+		t.Fatal(err)
+	}
+	close(m.release)
+	f.waitTurnEnd(t)
+	select {
+	case ev := <-f.events:
+		if ev.Type == proto.EvUserMessage {
+			t.Fatalf("a follow-up started after a cancel: %v", ev)
+		}
+	case <-time.After(300 * time.Millisecond):
+	}
+	if err := f.client.Call(proto.MethodSessionFollowup, proto.SessionFollowupParams{Session: sid, ID: "f2", Action: proto.FollowupDrop}, nil); err != nil {
+		t.Fatal(err)
+	}
+	var r proto.SessionFollowupResult
+	if err := f.client.Call(proto.MethodSessionFollowup, proto.SessionFollowupParams{Session: sid, ID: "f1", Action: proto.FollowupSend}, &r); err != nil || r.Seq == 0 {
+		t.Fatalf("send: %+v, %v", r, err)
+	}
+	if got := userTexts(f.waitTurnEnd(t)); len(got) != 1 || got[0] != "next task" {
+		t.Fatalf("the sent follow-up's turn: %q", got)
+	}
+	err := f.client.Call(proto.MethodSessionFollowup, proto.SessionFollowupParams{Session: sid, ID: "f2", Action: proto.FollowupSend}, nil)
+	if codeOf(err) != proto.CodeNoFollowup {
+		t.Fatalf("sending a dropped follow-up: %v", err)
+	}
+}
+
+// TestASteerReachesTheRunningTurn: session/steer during a turn's request enters the next request after the tool results
+// answering it, recorded as user.steer; with no turn running it is refused.
+func TestASteerReachesTheRunningTurn(t *testing.T) {
+	m := holdFirst(goinfertest.Calls("", "t1", "glob", `{"pattern":"*.go"}`), goinfertest.Says("done"))
+	f := newFixtureOn(t, m)
+	sid := f.session(t)
+	f.client.Call(proto.MethodSessionSubscribe, proto.SessionSubscribeParams{Session: sid}, nil)
+	err := f.client.Call(proto.MethodSessionSteer, proto.SessionSteerParams{Session: sid, Content: text("x")}, nil)
+	if codeOf(err) != proto.CodeNotRunning {
+		t.Fatalf("a steer with no turn: %v", err)
+	}
+	f.prompt(t, sid, "list the go files")
+	<-m.started
+	if err := f.client.Call(proto.MethodSessionSteer, proto.SessionSteerParams{Session: sid, Content: text("only the tests")}, nil); err != nil {
+		t.Fatal(err)
+	}
+	close(m.release)
+	evs := f.waitTurnEnd(t)
+	if !slices.Contains(types(evs), proto.EvUserSteer) || len(m.Requests) != 2 {
+		t.Fatalf("events %v, %d requests", types(evs), len(m.Requests))
+	}
+	var req struct {
+		Messages []struct {
+			Content []map[string]any `json:"content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(m.Requests[1], &req); err != nil {
+		t.Fatal(err)
+	}
+	last := req.Messages[len(req.Messages)-1].Content
+	if len(last) != 2 || last[0]["type"] != "tool_result" || last[1]["text"] != "only the tests" {
+		t.Fatalf("the answer to t1: %v", last)
+	}
+}
+
+// TestAReopenedSessionShowsItsQueue: the queue a session's log describes is every followup.queued not yet resolved, and
+// the next id follows the last one issued.
+func TestAReopenedSessionShowsItsQueue(t *testing.T) {
+	ev := func(seq int64, typ proto.EventType, p any) proto.Event {
+		e, err := proto.NewEvent(seq, time.Now(), typ, 0, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e
+	}
+	q := followupsFrom([]proto.Event{
+		ev(1, proto.EvFollowupQueued, proto.FollowupQueued{ID: "f1", Content: text("a")}),
+		ev(2, proto.EvFollowupQueued, proto.FollowupQueued{ID: "f2", Content: text("b")}),
+		ev(3, proto.EvFollowupResolved, proto.FollowupResolved{ID: "f1", Action: proto.FollowupSend}),
+		ev(4, proto.EvFollowupQueued, proto.FollowupQueued{ID: "f3", Content: text("c")}),
+		ev(5, proto.EvFollowupResolved, proto.FollowupResolved{ID: "f3", Action: proto.FollowupDrop}),
+	})
+	if len(q.items) != 1 || q.items[0].id != "f2" || q.made != 3 {
+		t.Fatalf("%+v", q)
+	}
+}

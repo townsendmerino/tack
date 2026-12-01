@@ -1,0 +1,158 @@
+package core
+
+import (
+	"fmt"
+	"slices"
+
+	"github.com/townsendmerino/tack/internal/proto"
+)
+
+// followups is a session's queue of follow-ups (session/prompt with queue; DESIGN §6.3): next tasks sent while a turn
+// ran, each started as a turn of its own once a turn ends normally. Under session.mu.
+type followups struct {
+	items []queuedFollowup
+	made  int // ids issued so far, from the log on a reopened session: the next is "f<made+1>"
+}
+
+type queuedFollowup struct {
+	id      string
+	content []proto.ContentBlock
+}
+
+// followupsFrom is the queue a session's log describes: every followup.queued not yet resolved, in order.
+func followupsFrom(history []proto.Event) followups {
+	var q followups
+	for _, ev := range history {
+		v, err := ev.Decode()
+		if err != nil {
+			continue
+		}
+		switch p := v.(type) {
+		case proto.FollowupQueued:
+			q.made++
+			q.items = append(q.items, queuedFollowup{id: p.ID, content: p.Content})
+		case proto.FollowupResolved:
+			q.remove(p.ID)
+		}
+	}
+	return q
+}
+
+func (q *followups) remove(id string) (queuedFollowup, bool) {
+	i := slices.IndexFunc(q.items, func(f queuedFollowup) bool { return f.id == id })
+	if i < 0 {
+		return queuedFollowup{}, false
+	}
+	f := q.items[i]
+	q.items = slices.Delete(q.items, i, i+1)
+	return f, true
+}
+
+// queueFollowup queues content as a follow-up and records followup.queued, when only is false or a turn is running.
+// It holds wmu across the check and the append, so the event cannot fall after the running turn's turn.end, which the
+// turn records under wmu too. It returns the follow-up's id, or "" when only was set and no turn ran.
+func (s *session) queueFollowup(content []proto.ContentBlock, only bool) string {
+	s.wmu.Lock()
+	defer s.wmu.Unlock()
+	s.mu.Lock()
+	if only && !s.running {
+		s.mu.Unlock()
+		return ""
+	}
+	s.queue.made++
+	f := queuedFollowup{id: fmt.Sprintf("f%d", s.queue.made), content: content}
+	s.queue.items = append(s.queue.items, f)
+	s.mu.Unlock()
+	s.appendAside(proto.EvFollowupQueued, proto.FollowupQueued{ID: f.id, Content: content})
+	return f.id
+}
+
+// afterTurn runs as a turn's goroutine ends, with the turn's stop reason. Steering the turn ended before delivering is
+// queued as a follow-up. After a normal end (end_turn, done) the first follow-up starts as a turn of its own; after any
+// other end every follow-up waits for session/followup, since that ending asks the user something first (Francis,
+// 2026-11-30, the harness-ideas task's HA-4).
+func (c *Core) afterTurn(s *session, stop string) {
+	for _, t := range s.loop.TakeSteers() {
+		s.queueFollowup([]proto.ContentBlock{proto.Text(t)}, false)
+	}
+	if stop != proto.StopEndTurn && stop != proto.StopDone {
+		return
+	}
+	s.mu.Lock()
+	if len(s.queue.items) == 0 {
+		s.mu.Unlock()
+		return
+	}
+	id := s.queue.items[0].id
+	s.mu.Unlock()
+	_, _ = c.sendFollowup(s, id) // refused (busy, halted, draining): it stays queued
+}
+
+// sendFollowup starts the queued follow-up id as a turn, then records followup.resolved send.
+func (c *Core) sendFollowup(s *session, id string) (int64, *proto.Error) {
+	s.mu.Lock()
+	i := slices.IndexFunc(s.queue.items, func(f queuedFollowup) bool { return f.id == id })
+	if i < 0 {
+		s.mu.Unlock()
+		return 0, &proto.Error{Code: proto.CodeNoFollowup, Message: fmt.Sprintf("no follow-up %q is queued in %s", id, s.id)}
+	}
+	content := s.queue.items[i].content
+	s.mu.Unlock()
+	res, perr := c.prompt(proto.SessionPromptParams{Session: s.id, Content: content})
+	if perr != nil {
+		return 0, perr
+	}
+	s.mu.Lock()
+	s.queue.remove(id)
+	s.mu.Unlock()
+	s.recordAside(proto.EvFollowupResolved, proto.FollowupResolved{ID: id, Action: proto.FollowupSend})
+	return res.(proto.SessionPromptResult).Seq, nil
+}
+
+// followup is session/followup: send a queued follow-up now, or drop it.
+func (c *Core) followup(p proto.SessionFollowupParams) (any, *proto.Error) {
+	s, perr := c.session(p.Session)
+	if perr != nil {
+		return nil, perr
+	}
+	switch p.Action {
+	case proto.FollowupSend:
+		seq, perr := c.sendFollowup(s, p.ID)
+		if perr != nil {
+			return nil, perr
+		}
+		return proto.SessionFollowupResult{Seq: seq}, nil
+	case proto.FollowupDrop:
+		s.mu.Lock()
+		_, ok := s.queue.remove(p.ID)
+		s.mu.Unlock()
+		if !ok {
+			return nil, &proto.Error{Code: proto.CodeNoFollowup, Message: fmt.Sprintf("no follow-up %q is queued in %s", p.ID, s.id)}
+		}
+		s.recordAside(proto.EvFollowupResolved, proto.FollowupResolved{ID: p.ID, Action: proto.FollowupDrop})
+		return proto.SessionFollowupResult{}, nil
+	}
+	return nil, &proto.Error{Code: proto.CodeInvalidParams, Message: fmt.Sprintf("action %q: want %q or %q", p.Action, proto.FollowupSend, proto.FollowupDrop)}
+}
+
+// steer is session/steer: the running turn gets the text at its next request boundary (loop.Session.Steer).
+func (c *Core) steer(p proto.SessionSteerParams) (any, *proto.Error) {
+	s, perr := c.session(p.Session)
+	if perr != nil {
+		return nil, perr
+	}
+	var text string
+	for _, b := range p.Content {
+		if b.Type != "text" {
+			return nil, &proto.Error{Code: proto.CodeInvalidParams, Message: "content type " + b.Type + " is not supported yet"}
+		}
+		text += b.Text
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.running {
+		return nil, &proto.Error{Code: proto.CodeNotRunning, Message: "no turn is running in " + string(s.id) + "; send a prompt instead"}
+	}
+	s.loop.Steer(text)
+	return proto.SessionSteerResult{}, nil
+}
