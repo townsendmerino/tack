@@ -7,7 +7,9 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -791,10 +793,13 @@ func TestAQueuedPromptIsRefusedAsAPromptWouldBe(t *testing.T) {
 	}
 }
 
-// TestAFollowupWhoseQueuingFailsNeverRuns: a sender that asks for a follow-up while its followup.queued append is in
-// flight waits for that append; when it fails, the follow-up is gone, so the caller's error and what ran agree: the
-// sender finds nothing to send, nothing runs, and no followup.resolved is written for a follow-up never queued. A drop
-// in the same window finds nothing too.
+// TestAFollowupWhoseQueuingFailsNeverRuns: a send, and a drop, that ask for a follow-up while its followup.queued append
+// is in flight wait for that append; when it fails, the follow-up is gone, so the caller's error and what ran agree:
+// the sender finds nothing to act on, nothing runs, nothing is left queued, and the log holds no followup.resolved for
+// a follow-up it never says was queued.
+//
+// The failure is staged inside the append through the session's own beforeAside, which fails only that append and
+// leaves the log healthy, so a follow-up wrongly sent or dropped would show in it.
 func TestAFollowupWhoseQueuingFailsNeverRuns(t *testing.T) {
 	for _, action := range []string{proto.FollowupSend, proto.FollowupDrop} {
 		f := newFixture(t, goinfertest.Says("must not run"))
@@ -802,9 +807,14 @@ func TestAFollowupWhoseQueuingFailsNeverRuns(t *testing.T) {
 		f.client.Call(proto.MethodSessionSubscribe, proto.SessionSubscribeParams{Session: sid}, nil)
 		s := f.sessionOf(t, sid)
 		got := make(chan *proto.Error, 1)
-		haltHook = func() { // inside queueFollowup's append, after the follow-up is in the queue
-			haltHook = nil
+		started := make(chan struct{})
+		s.beforeAside = func(typ proto.EventType) error { // inside queueFollowup's append, the follow-up queued, wmu held
+			if typ != proto.EvFollowupQueued {
+				return nil
+			}
+			s.beforeAside = nil
 			go func() {
+				close(started)
 				if action == proto.FollowupSend {
 					_, perr := f.core.sendFollowup(s, "f1", false)
 					got <- perr
@@ -813,10 +823,10 @@ func TestAFollowupWhoseQueuingFailsNeverRuns(t *testing.T) {
 				_, perr := f.core.followup(proto.SessionFollowupParams{Session: sid, ID: "f1", Action: proto.FollowupDrop})
 				got <- perr
 			}()
-			time.Sleep(50 * time.Millisecond) // the sender reaches the queue, or waits, before the append fails
-			s.log.Close()
+			<-started
+			waitBlockedOnLock(t, "core.(*Core).sendFollowup", "core.(*Core).followup") // the sender is at the queue or waiting
+			return errors.New("disk full")                                             // this append alone fails
 		}
-		t.Cleanup(func() { haltHook = nil })
 		if _, err := s.queueFollowup(text("never queued"), false, false); err == nil {
 			t.Fatalf("%s: the append did not fail", action)
 		}
@@ -830,5 +840,37 @@ func TestAFollowupWhoseQueuingFailsNeverRuns(t *testing.T) {
 		if left != 0 {
 			t.Errorf("%s: %d follow-ups left queued", action, left)
 		}
+		evs, err := f.core.opt.Store.Events(sid, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, ev := range evs {
+			switch ev.Type {
+			case proto.EvFollowupResolved, proto.EvFollowupQueued:
+				t.Errorf("%s: the log holds %s for a follow-up never queued", action, ev.Type)
+			case proto.EvUserMessage:
+				t.Errorf("%s: a turn started", action)
+			}
+		}
+		f.noTurnStarts(t, action+": the follow-up ran")
 	}
+}
+
+// waitBlockedOnLock waits until a goroutine whose stack holds one of fns is parked on a sync.Mutex, which is where a
+// sender ends up whether it waits for the queuing or has taken the follow-up and waits to record it. It fails the test
+// after a few seconds, so a sender that never gets there cannot let the test pass.
+func waitBlockedOnLock(t *testing.T, fns ...string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	buf := make([]byte, 1<<20)
+	for time.Now().Before(deadline) {
+		n := runtime.Stack(buf, true)
+		for g := range strings.SplitSeq(string(buf[:n]), "\n\n") {
+			if strings.Contains(g, "sync.(*Mutex).Lock") && slices.ContainsFunc(fns, func(fn string) bool { return strings.Contains(g, fn) }) {
+				return
+			}
+		}
+		runtime.Gosched()
+	}
+	t.Fatalf("no goroutine in %v reached a lock", fns)
 }
