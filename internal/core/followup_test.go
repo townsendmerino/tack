@@ -790,3 +790,45 @@ func TestAQueuedPromptIsRefusedAsAPromptWouldBe(t *testing.T) {
 		t.Fatalf("a follow-up the log cannot take: %v, %d queued; want busy and none", err, queued)
 	}
 }
+
+// TestAFollowupWhoseQueuingFailsNeverRuns: a sender that asks for a follow-up while its followup.queued append is in
+// flight waits for that append; when it fails, the follow-up is gone, so the caller's error and what ran agree: the
+// sender finds nothing to send, nothing runs, and no followup.resolved is written for a follow-up never queued. A drop
+// in the same window finds nothing too.
+func TestAFollowupWhoseQueuingFailsNeverRuns(t *testing.T) {
+	for _, action := range []string{proto.FollowupSend, proto.FollowupDrop} {
+		f := newFixture(t, goinfertest.Says("must not run"))
+		sid := f.session(t)
+		f.client.Call(proto.MethodSessionSubscribe, proto.SessionSubscribeParams{Session: sid}, nil)
+		s := f.sessionOf(t, sid)
+		got := make(chan *proto.Error, 1)
+		haltHook = func() { // inside queueFollowup's append, after the follow-up is in the queue
+			haltHook = nil
+			go func() {
+				if action == proto.FollowupSend {
+					_, perr := f.core.sendFollowup(s, "f1", false)
+					got <- perr
+					return
+				}
+				_, perr := f.core.followup(proto.SessionFollowupParams{Session: sid, ID: "f1", Action: proto.FollowupDrop})
+				got <- perr
+			}()
+			time.Sleep(50 * time.Millisecond) // the sender reaches the queue, or waits, before the append fails
+			s.log.Close()
+		}
+		t.Cleanup(func() { haltHook = nil })
+		if _, err := s.queueFollowup(text("never queued"), false, false); err == nil {
+			t.Fatalf("%s: the append did not fail", action)
+		}
+		perr := <-got
+		if perr == nil || perr.Code != proto.CodeNoFollowup {
+			t.Errorf("%s: the sender got %v; want no follow-up to act on", action, perr)
+		}
+		s.mu.Lock()
+		left := len(s.queue.items)
+		s.mu.Unlock()
+		if left != 0 {
+			t.Errorf("%s: %d follow-ups left queued", action, left)
+		}
+	}
+}
