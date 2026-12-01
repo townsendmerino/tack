@@ -716,7 +716,7 @@ func run(args []string, w io.Writer) int {
 		return 1
 	}
 	var wins, recs []int
-	for _, s := range strings.Split(*windows, ",") {
+	for s := range strings.SplitSeq(*windows, ",") {
 		n, err := strconv.Atoi(strings.TrimSpace(s))
 		if err != nil || n <= 0 {
 			fmt.Fprintln(w, gate.Verdict(gate.Fail, "replayinteractive: bad -windows "+*windows))
@@ -724,7 +724,7 @@ func run(args []string, w io.Writer) int {
 		}
 		wins = append(wins, n)
 	}
-	for _, s := range strings.Split(*recorded, ",") {
+	for s := range strings.SplitSeq(*recorded, ",") {
 		n, err := strconv.Atoi(strings.TrimSpace(s))
 		if err != nil || n <= 0 {
 			fmt.Fprintln(w, gate.Verdict(gate.Inconclusive, "replayinteractive: -recorded needs each session's window"))
