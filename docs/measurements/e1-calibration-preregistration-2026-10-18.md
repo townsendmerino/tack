@@ -3143,3 +3143,10 @@ inside counts toward the turn's tool-call budget.
   thinking off. The 30-minute cap, snapshots on.
 - **Time:** about 4.5 to 5 hours, as C16 took (23:14 to 03:10). A night run, prepared and then put to the owner; not
   queued.
+
+### 23.4 Outcome: stopped at tier 1
+
+**Tier 1 (2026-12-01, 07:23 to 07:57 PST): 0 of 3 runs met §23.2's criterion; 2 were needed.** The model never called
+`run_script`, though every request listed it. Under §23.2, code mode stops before a screen. The record is
+`e1-calibration-c17-tier1-2026-12-01.md`, which also gives how the three runs came to be run (a launcher's false stop
+after task 1, and the Mac's time on battery).
