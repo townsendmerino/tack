@@ -1003,3 +1003,28 @@ func TestEnvForGetsEachCommandsDirectory(t *testing.T) {
 		t.Fatalf("EnvFor saw GOWORK %q; want the inherited value, then the export", seen)
 	}
 }
+
+// TestEnvForNeverUndoesTheCommandsOwnExport: when EnvFor sets GOWORK=off for a command that itself exports GOWORK=off,
+// the export is the command's and stays for the next one, though the value is the same; one only prefixing a program
+// (GOWORK=off echo) lasts for that program and is not saved. A session with no saved exports (a nil map) is safe.
+func TestEnvForNeverUndoesTheCommandsOwnExport(t *testing.T) {
+	s := session(t, false)
+	off := true
+	s.EnvFor = func(string, func(string) string) []string {
+		if off {
+			return []string{"GOWORK=off"}
+		}
+		return nil
+	}
+	runOK(t, s, "GOWORK=off echo prefixed")
+	off = false
+	if r := runOK(t, s, "echo after-prefix:$GOWORK"); strings.TrimSpace(r.Output) != "after-prefix:" {
+		t.Fatalf("a prefix assignment, or the override, was saved: %q", r.Output)
+	}
+	off = true
+	runOK(t, s, "export GOWORK=off")
+	off = false
+	if r := runOK(t, s, "echo after-export:$GOWORK"); strings.TrimSpace(r.Output) != "after-export:off" {
+		t.Fatalf("the command's own export was rolled back: %q", r.Output)
+	}
+}

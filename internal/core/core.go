@@ -1361,8 +1361,16 @@ func (c *Core) prompt(p proto.SessionPromptParams) (any, *proto.Error) {
 		}
 		text.WriteString(b.Text)
 	}
-	if p.Queue { // a follow-up, when a turn is running (followup.go)
-		if id := s.queueFollowup(p.Content, true, false); id != "" {
+	if p.Queue { // a follow-up, when a turn is running (followup.go), refused first as a prompt would be
+		if strings.TrimSpace(text.String()) == "" {
+			return nil, &proto.Error{Code: proto.CodeInvalidParams, Message: "a follow-up needs text"}
+		}
+		if perr := c.refusesTurns(s); perr != nil {
+			return nil, perr
+		}
+		if id, err := s.queueFollowup(p.Content, true, false); err != nil {
+			return nil, queueError(s, err)
+		} else if id != "" {
 			return proto.SessionPromptResult{Followup: id}, nil
 		}
 	}
@@ -1416,7 +1424,9 @@ func (c *Core) prompt(p proto.SessionPromptParams) (any, *proto.Error) {
 		s.mu.Unlock()
 		c.mu.Unlock()
 		if p.Queue { // a turn started since the check above: queue it, never busy, or start it if that turn is gone already
-			if id := s.queueFollowup(p.Content, true, false); id != "" {
+			if id, err := s.queueFollowup(p.Content, true, false); err != nil {
+				return nil, queueError(s, err)
+			} else if id != "" {
 				return proto.SessionPromptResult{Followup: id}, nil
 			}
 			return c.prompt(p)
@@ -1533,6 +1543,33 @@ func (c *Core) prompt(p proto.SessionPromptParams) (any, *proto.Error) {
 	return proto.SessionPromptResult{Seq: seq}, nil
 }
 
+// queueError is a follow-up that could not be recorded, as the client hears it: busy while another tack process writes
+// the session's log, as a prompt is.
+func queueError(s *session, err error) *proto.Error {
+	if errors.Is(err, store.ErrLogBusy) {
+		return &proto.Error{Code: proto.CodeBusy, Message: fmt.Sprintf("session %s's log is open in another tack process; queue it again when it is done", s.id)}
+	}
+	return &proto.Error{Code: proto.CodeInternalError, Message: "queueing the follow-up: " + err.Error()}
+}
+
+// refusesTurns is why no turn may start in s now, nil when one may: the daemon halted or draining, or the session held.
+// A queued prompt is checked against it before it joins the queue, so a follow-up is never accepted that no turn could
+// run; prompt's own checks below still decide for a turn that starts.
+func (c *Core) refusesTurns(s *session) *proto.Error {
+	c.mu.Lock()
+	h, draining := c.halted, c.draining
+	c.mu.Unlock()
+	switch {
+	case h != nil:
+		return &proto.Error{Code: proto.CodeHalted, Message: (&halt.Halted{DaemonHalted: *h}).Error() + "; run tack resume"}
+	case draining:
+		return &proto.Error{Code: proto.CodeShuttingDown, Message: "the daemon is shutting down; prompt again once it has restarted"}
+	case s.loop.Held():
+		return &proto.Error{Code: proto.CodeHeld, Message: "the session is held for the owner's review; the owner releases it from the TUI (/release)"}
+	}
+	return nil
+}
+
 // searcher returns the root's search engine, opening it on first use; nil when ken is not configured.
 func (c *Core) searcher(root string) (tools.Searcher, error) {
 	if c.opt.OpenSearcher == nil {
@@ -1601,7 +1638,7 @@ func (c *Core) Halt(h proto.DaemonHalted) {
 		for _, p := range listed {
 			ev.Processes = append(ev.Processes, proto.HaltProcess{PID: p.PID, Name: p.Name, Start: p.Start})
 		}
-		s.recordAside(proto.EvDaemonHaltRefused, ev)
+		_ = s.recordAside(proto.EvDaemonHaltRefused, ev) // unrecorded while another process writes the log
 	}
 }
 
@@ -1609,17 +1646,17 @@ func (c *Core) Halt(h proto.DaemonHalted) {
 // passes it on, after what another process wrote while the log was idle. While another process is writing the log
 // the event goes unrecorded: appending would take the log back and swallow what that process wrote. A running turn
 // keeps its log; an idle session's is given up again.
-func (s *session) recordAside(typ proto.EventType, payload any) {
+func (s *session) recordAside(typ proto.EventType, payload any) error {
 	s.wmu.Lock()
 	defer s.wmu.Unlock()
-	s.appendAside(typ, payload)
+	return s.appendAside(typ, payload)
 }
 
-// appendAside is recordAside for a caller that holds wmu.
-func (s *session) appendAside(typ proto.EventType, payload any) {
+// appendAside is recordAside for a caller that holds wmu. It returns why the event went unrecorded, nil when it was.
+func (s *session) appendAside(typ proto.EventType, payload any) error {
 	foreign, err := s.log.Wake()
 	if err != nil {
-		return
+		return err
 	}
 	for _, ev := range foreign {
 		s.emit(ev)
@@ -1627,7 +1664,8 @@ func (s *session) appendAside(typ proto.EventType, payload any) {
 	if haltHook != nil {
 		haltHook()
 	}
-	if e, err := s.log.Append(typ, 0, payload); err == nil {
+	e, err := s.log.Append(typ, 0, payload)
+	if err == nil {
 		s.emit(e)
 	}
 	s.mu.Lock() // the check and the idle together, as a turn's end does them
@@ -1635,6 +1673,7 @@ func (s *session) appendAside(typ proto.EventType, payload any) {
 		_ = s.log.Idle() // the append took the lock back; a running turn keeps it
 	}
 	s.mu.Unlock()
+	return err
 }
 
 // Resume lets new turns start again.

@@ -31,35 +31,63 @@ func TestReplayTheFixture(t *testing.T) {
 	}
 }
 
-// TestReplayFailsOnAMiss: a stub naming the wrong request, and an item whose words history cannot find, each fail the
-// cell, so the replay checks history against the log and not against itself.
+// TestReplayFailsOnAMiss: each kind of miss fails the cell, and for the reason it names, so the replay checks history
+// against the log and not against itself.
 func TestReplayFailsOnAMiss(t *testing.T) {
 	b, err := os.ReadFile(fixture)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, edit := range map[string]func(string) string{
+	orig := string(b)
+	long := strings.Repeat("unrepeated words ", 400) // a first line longer than history's cap: never shown whole
+	for _, c := range []struct {
+		name, reason string
+		edit         func(string) string
+	}{
 		// Request 4 read only lines 101-200, so it does not hold the masked read's first line.
-		"a stub naming the wrong request": func(s string) string { return strings.Replace(s, "(request 1, ", "(request 4, ", 1) },
-		// A result of a call named history, with text nothing else holds: the tool skips its own calls' results, while the
-		// replay counts it as an item.
-		"an item history cannot find by its words": func(s string) string {
-			return s + `{"seq":900,"time":"2026-12-01T00:00:00Z","type":"assistant.message","payload":{"request":9,"content":[{"type":"tool_use","id":"x1","name":"history","input":{}}],"stop_reason":"tool_use"}}` + "\n" +
-				`{"seq":901,"time":"2026-12-01T00:00:00Z","type":"tool.finished","payload":{"id":"x1","outcome":"ok","result":"a sentence no other item holds","truncated":false}}` + "\n"
-		},
-		"a masked result history cannot find": func(s string) string {
-			// The masked read's result is recorded once in its tool.finished; giving that event an unknown type hides it
-			// from history while the compaction still names it.
-			i := strings.Index(s, `"type":"tool.finished"`)
-			return s[:i] + `"type":"tool.hidden"` + s[i+len(`"type":"tool.finished"`):]
-		},
+		{"a stub naming the wrong request", "by its stub's request 4",
+			func(s string) string { return strings.Replace(s, "(request 1, ", "(request 4, ", 1) }},
+		// The masked call renamed history: the replay still has its result from the log, but history skips its own
+		// calls' results, so asking request 1 reaches history and comes back without it.
+		{"a masked result history does not return", "masked t1 by its stub's request 1",
+			func(s string) string {
+				return strings.Replace(s, `"id":"t1","name":"read"`, `"id":"t1","name":"history"`, 1)
+			}},
+		// A result whose first line is longer than the cap: history finds it, but cut, so its first line never shows.
+		{"an item history cannot show by its words", "by words",
+			func(s string) string {
+				return s + `{"seq":900,"time":"2026-12-01T00:00:00Z","type":"assistant.message","payload":{"request":9,"content":[{"type":"tool_use","id":"x1","name":"read","input":{}}],"stop_reason":"tool_use"}}` + "\n" +
+					`{"seq":901,"time":"2026-12-01T00:00:00Z","type":"tool.finished","payload":{"id":"x1","outcome":"ok","result":"` + long + `","truncated":false}}` + "\n"
+			}},
 	} {
+		edited := c.edit(orig)
+		if edited == orig {
+			t.Fatalf("%s: the edit changed nothing", c.name)
+		}
 		p := filepath.Join(t.TempDir(), "events.jsonl")
-		if err := os.WriteFile(p, []byte(edit(string(b))), 0o644); err != nil {
+		if err := os.WriteFile(p, []byte(edited), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if c := replay(p); c.Outcome != gate.Fail {
-			t.Errorf("%s: %s %+v", name, c.Outcome, c.Fields)
+		if cell := replay(p); cell.Outcome != gate.Fail || !strings.Contains(cell.Detail, c.reason) {
+			t.Errorf("%s: %s, detail %q; want a failure naming %q", c.name, cell.Outcome, cell.Detail, c.reason)
 		}
+	}
+}
+
+// TestReplaySkipsHistorysOwnResults: a history call's result is not an item, as the history tool itself skips it, so a
+// log in which the model called history replays clean.
+func TestReplaySkipsHistorysOwnResults(t *testing.T) {
+	b, err := os.ReadFile(fixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(b) + `{"seq":900,"time":"2026-12-01T00:00:00Z","type":"assistant.message","payload":{"request":9,"content":[{"type":"tool_use","id":"h1","name":"history","input":{"words":"port"}}],"stop_reason":"tool_use"}}` + "\n" +
+		`{"seq":901,"time":"2026-12-01T00:00:00Z","type":"tool.finished","payload":{"id":"h1","outcome":"ok","result":"[request 1, user message]\nThe server listens on port 8091","truncated":false}}` + "\n"
+	p := filepath.Join(t.TempDir(), "events.jsonl")
+	if err := os.WriteFile(p, []byte(s), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if c := replay(p); c.Outcome != gate.OK || field(c, "items") != "8" {
+		t.Errorf("%s items %s: %s", c.Outcome, field(c, "items"), c.Detail)
 	}
 }
