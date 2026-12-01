@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"io"
+	"math"
 	"regexp"
 	"strconv"
 	"strings"
@@ -93,7 +94,9 @@ type reserveArm struct {
 	// A = 2,048 only: limited responses whose cuts and notes match the log, the shown bytes' error on them, and the
 	// overruns the logged numbers alone show (the next prompt plus its reply over the window).
 	limitedAll, limitedAgree, loggedOver int
-	shownErr                             dist
+	// overrunsOld is the first reading's count; unmeasured, the limited responses whose next request has no measured prompt.
+	overrunsOld, unmeasured int
+	shownErr                dist
 }
 
 // replayReserve re-scores one run's responses for each arm. It needs every request's prompt.
@@ -139,18 +142,37 @@ func replayReserve(arms []*reserveArm, window int, s []sent, c conv) {
 				}
 				arm.shownErr = append(arm.shownErr, float64(o.shown-loggedShown))
 			}
-			if !limitedNow || i+1 >= len(s) || c.prompt[i+1] == 0 || loggedShown == 0 {
+			if !limitedNow || i+1 >= len(s) {
+				continue
+			}
+			if c.prompt[i+1] == 0 { // the next request has no measured prompt: refused, or the run ended there
+				arm.unmeasured++
 				continue
 			}
 			arm.limited++
 			grown := c.prompt[i+1] - c.prompt[i] - c.output[i]
-			perByte := float64(grown) / float64(loggedShown)
-			next := c.prompt[i+1] + int(float64(o.shown-loggedShown)*perByte)
+			// The first reading: extra bytes against the log's, at grown / loggedShown, unguarded. Kept to report beside the
+			// corrected one.
+			if loggedShown > 0 {
+				next := c.prompt[i+1] + int(float64(o.shown-loggedShown)*float64(grown)/float64(loggedShown))
+				if next+c.output[i+1] > window {
+					arm.overrunsOld++
+					if c.prompt[i+1]+c.output[i+1] > window {
+						arm.loggedOver++
+					}
+				}
+			}
+			// The corrected reading: extra bytes against the replay's own A = 2,048, so today's rule adds none by construction,
+			// at the response's measured tokens a byte, held to at most 1/fitMinRate (the most tack assumes) and taken as that
+			// when the prompt did not grow (a compaction) or the response showed under fitMinBytes (a note-only one).
+			base := fitResponse(sizes, roomFor(window, c.prompt[i], c.output[i], s[i].bytes, 2048))
+			perByte := 1 / fitMinRate
+			if grown > 0 && loggedShown >= fitMinBytes {
+				perByte = min(float64(grown)/float64(loggedShown), perByte)
+			}
+			next := c.prompt[i+1] + int(math.Ceil(float64(max(0, o.shown-base.shown))*perByte))
 			if next+c.output[i+1] > window {
 				arm.overruns++
-				if c.prompt[i+1]+c.output[i+1] > window {
-					arm.loggedOver++
-				}
 			}
 		}
 		if first > 0 {
@@ -168,14 +190,14 @@ func reportReserve(w io.Writer, arms []*reserveArm) {
 		for i, p := range a.firstNote {
 			d[i] = float64(p)
 		}
-		fmt.Fprintf(w, "  A=%d: notes %d; runs with a note %d; overruns %d of %d limited responses (%.2f%%)\n", a.a, a.notes,
-			a.runsWithNote, a.overruns, a.limited, 100*share(a.overruns, a.limited))
+		fmt.Fprintf(w, "  A=%d: notes %d; runs with a note %d; overruns %d of %d limited responses (%.2f%%); first reading %d (%.2f%%); next request unmeasured %d\n",
+			a.a, a.notes, a.runsWithNote, a.overruns, a.limited, 100*share(a.overruns, a.limited), a.overrunsOld, 100*share(a.overrunsOld, a.limited), a.unmeasured)
 		fmt.Fprintln(w, "    "+d.line("prompt at a run's first note"))
 		if a.a == 2048 {
 			fmt.Fprintf(w, "    validation: %d of %d responses' note counts match the log (%.1f%%)\n", a.agree, a.responses, 100*share(a.agree, a.responses))
 			fmt.Fprintf(w, "    validation on the %d limited responses: cuts and notes both match in %d (%.1f%%)\n", a.limitedAll, a.limitedAgree, 100*share(a.limitedAgree, a.limitedAll))
 			fmt.Fprintln(w, "    "+a.shownErr.line("bytes shown, replay minus log, on limited responses"))
-			fmt.Fprintf(w, "    of its %d overruns, %d show in the logged numbers alone (next prompt plus reply over the window)\n", a.overruns, a.loggedOver)
+			fmt.Fprintf(w, "    of the first reading's %d overruns, %d show in the logged numbers alone (next prompt plus reply over the window)\n", a.overrunsOld, a.loggedOver)
 			continue
 		}
 		base := arms[0]

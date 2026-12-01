@@ -113,3 +113,30 @@ func TestRoomFor(t *testing.T) {
 		t.Errorf("room %d and %d", a, b)
 	}
 }
+
+// TestOverrunCheckFloorAndGuards: today's rule (A = 2,048) adds no overrun by construction; a smaller allowance's extra
+// bytes are counted when the prompt shrank before the next request (a compaction) and when the response showed only a
+// note, at the most tokens a byte tack assumes, where the first reading missed the one and inflated the other.
+func TestOverrunCheckFloorAndGuards(t *testing.T) {
+	note := "[window nearly full: this output (20000 bytes, 400 lines) is not shown. Finish up: x]"
+	run := func(next int) (*reserveArm, *reserveArm) {
+		arms := []*reserveArm{{a: 2048}, {a: 304}}
+		s := []sent{{bytes: 120000}, {bytes: 120000}}
+		c := conv{prompt: []int{15000, next}, output: []int{30, 30}, results: [][]string{{note}, nil}}
+		replayReserve(arms, 16384, s, c)
+		return arms[0], arms[1]
+	}
+	// A compaction: the next prompt is no larger. The 304 arm shows about 3,400 bytes more, about 1,700 tokens at the
+	// most tack assumes: an overrun.
+	today, small := run(15000)
+	if today.overruns != 0 || small.overruns != 1 {
+		t.Errorf("after a compaction: overruns %d at 2,048 (want 0), %d at 304 (want 1)", today.overruns, small.overruns)
+	}
+	if small.overrunsOld != 0 {
+		t.Errorf("the first reading counted %d; it is kept to show it missed this one", small.overrunsOld)
+	}
+	// Room to spare: no arm overruns.
+	if today, small := run(12000); today.overruns != 0 || small.overruns != 0 {
+		t.Errorf("with room: overruns %d and %d", today.overruns, small.overruns)
+	}
+}
