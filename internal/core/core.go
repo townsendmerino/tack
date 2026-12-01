@@ -142,6 +142,8 @@ type Options struct {
 	CompactAtCliff bool
 	// WidenRepeats widens a repeated whole read or grep (loop.Config.WidenRepeats).
 	WidenRepeats bool
+	// CodeMode gives every session run_script over its read-only tools (tools.Options.CodeMode).
+	CodeMode bool
 	// OpenSpans opens a symbol index over a workspace root for CurrentSymbol alone: it adds no tool. The Core opens one per
 	// root on first use, shares it between that root's sessions, and closes it in Close when it is an io.Closer.
 	OpenSpans func(ctx context.Context, root string) (tools.Symbols, error)
@@ -975,7 +977,7 @@ func (c *Core) build(id proto.SessionID, log *store.Log, ws *tools.Workspace, cr
 	}
 	symbols, _ := searcher.(tools.Symbols)
 	ro := tools.Options{Searcher: searcher, Symbols: symbols, LeanResults: c.opt.LeanResults, RecentlyChanged: c.opt.RecentlyChanged,
-		FindRelated: c.opt.FindRelated}
+		FindRelated: c.opt.FindRelated, CodeMode: c.opt.CodeMode}
 	to := ro // the session's tools; auto mode widens them
 	cfg := loop.Config{Source: src, Tools: tools.New(ro), ReadLines: ro.WholeReadLines(), WS: ws, Log: log,
 		Blobs: c.opt.Store.Blobs, Budget: c.opt.Budget, Sampling: c.opt.Sampling, Emit: bind.emitTurn, Record: bind.recordTurn, FitWindow: c.opt.FitWindow, StopRepeats: c.opt.StopRepeats, MaskObservations: c.opt.MaskObservations, Summarize: c.opt.Summarize, SummaryRetrieve: c.opt.SummaryRetrieve, Searcher: retrieve, CompactAtCliff: c.opt.CompactAtCliff, WidenRepeats: c.opt.WidenRepeats, ResultNotes: c.opt.ResultNotes,
@@ -1000,7 +1002,7 @@ func (c *Core) build(id proto.SessionID, log *store.Log, ws *tools.Workspace, cr
 		to = tools.Options{Searcher: searcher, Symbols: symbols, Write: true, Shell: kit.Shell, Done: c.opt.EditTask,
 			EditMessages: c.opt.EditMessages, RefuseDuplicateEdits: c.opt.RefuseDuplicateEdits, LineEdits: c.opt.EditLines,
 			CurrentSymbol: c.currentSymbol(ws.Root(), symbols), EditTolerances: c.opt.EditTolerances, LeanResults: c.opt.LeanResults,
-			RecentlyChanged: c.opt.RecentlyChanged, FindRelated: c.opt.FindRelated}
+			RecentlyChanged: c.opt.RecentlyChanged, FindRelated: c.opt.FindRelated, CodeMode: c.opt.CodeMode}
 		cfg.Tools = tools.New(to)
 		if kit.Engine != nil {
 			kit.Engine.EnvExtra = repoEnv // the extra variables the owner trusted the repository to add to its commands
