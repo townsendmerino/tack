@@ -177,26 +177,23 @@ func contains(xs []string, x string) bool {
 	return false
 }
 
-// TestValidityNoticesADifferentEnding: a log that ended end_turn against a replay that ended window_full is not
-// reproduced, and run() then reads no arm B row and returns INCONCLUSIVE.
+// TestValidityNoticesADifferentEnding: a log that ended window_full against a replay that ended end_turn is not
+// reproduced, and run() then reads no arm B row and returns INCONCLUSIVE; the same log marked end_turn passes.
 func TestValidityNoticesADifferentEnding(t *testing.T) {
-	root, names := workspace(t, 24, 60)
-	prompts := make([]int, len(names)+1)
-	for i := range prompts {
-		prompts[i] = 400 + 1250*i // what a log of reads this size would have recorded
-	}
-	dir := logOf(t, root, names, prompts, "end_turn")
+	root, names := workspace(t, 4, 20)
+	prompts := []int{400, 1000, 1600, 2200, 2500}
+	dir := logOf(t, root, names, prompts, "window_full")
 	rs, _ := readSession(dir)
-	small, err := replay(context.Background(), rs, root, armA, 16384, fitPrompt{Slope: 0.25})
+	r, err := replay(context.Background(), rs, root, armA, 100000, fitPrompt{Slope: 0.25})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if v := checkValidity(rs, small); v.sameStops {
+	if v := checkValidity(rs, r); v.sameStops {
 		t.Fatalf("replay ended %v against the log's %v and the check said they match", v.stopsRepl, v.stopsLog)
 	}
 	var out bytes.Buffer
-	code := run([]string{"-windows", "16384", "-recorded", "16384", dir}, &out)
-	if code == 0 || !strings.Contains(out.String(), "VERDICT: INCONCLUSIVE") {
+	code := run([]string{"-windows", "100000", "-recorded", "100000", dir}, &out)
+	if code == 0 || !strings.Contains(out.String(), "VERDICT: INCONCLUSIVE") || !strings.Contains(out.String(), "no arm B row is read") {
 		t.Fatalf("exit %d, output:\n%s", code, out.String())
 	}
 }
@@ -222,5 +219,49 @@ func TestRunRequiresARecordedWindowPerSession(t *testing.T) {
 	var out bytes.Buffer
 	if code := run([]string{"-recorded", "16384", "a", "b"}, &out); code == 0 || !strings.Contains(out.String(), "INCONCLUSIVE") {
 		t.Fatalf("exit %d:\n%s", code, out.String())
+	}
+}
+
+// TestFitRecoversTheMapFromMatchingRows: with recorded prompts that are an exact affine function of the replay's bytes
+// and results that all match, fitFor returns that function; with one recorded result changed, the rows after it are
+// left out of the fit (historyMatches), so the changed result does not bend the line.
+func TestFitRecoversTheMapFromMatchingRows(t *testing.T) {
+	root, names := workspace(t, 6, 40)
+	dir := logOf(t, root, names, make([]int, len(names)+1), "end_turn")
+	rs, err := readSession(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	truth := fitPrompt{Intercept: 300, Slope: 0.3}
+	first, err := replay(context.Background(), rs, root, armA, 1<<20, truth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for k, row := range first.rows {
+		rs.turns[0].reqs[k].prompt = truth.tokens(row.bytes)
+	}
+	// Each recorded result is what the real read returns, so the recorded sizes are the replay's.
+	for k := range rs.turns[0].reqs {
+		for j := range rs.turns[0].reqs[k].results {
+			rs.turns[0].reqs[k].results[j] = first.finished[0][k+j]
+		}
+	}
+	got, n, err := fitFor(context.Background(), rs, root, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != len(first.rows) || absf(got.Slope-0.3) > 0.005 || absf(got.Intercept-300) > 30 {
+		t.Fatalf("fit %+v on %d rows, want about {300 0.3} on %d", got, n, len(first.rows))
+	}
+	rs.turns[0].reqs[2].results[0]++ // the log's third result differs from the replay's
+	r, err := replay(context.Background(), rs, root, armA, 1<<20, truth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	match := historyMatches(rs, r)
+	for k, ok := range match {
+		if want := k <= 2; ok != want { // rows 0 to 2 precede the differing result; rows after it are out
+			t.Fatalf("row %d: history matches = %v, want %v (%v)", k, ok, want, match)
+		}
 	}
 }

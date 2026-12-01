@@ -24,6 +24,13 @@ check are the product's code, not a copy.
   the instruction head the logged requests carried (about 800 tokens), so a rate through the origin would put every
   request low by that much, and the intercept takes it. The scripted server reports that estimate as usage and answers
   `count_tokens` with it.
+  **Amended again 2026-12-01, after a first run of the validity check and before any arm B row was read:** the line is
+  fitted only on requests whose history matches the log (every earlier tool result has its recorded byte size, in this
+  turn and the turns before it), because a row after a result that differs would teach the line the difference. The first
+  run fitted every row; its validity lines were: the first session's turn endings reproduced, with a median prompt error
+  of 1,360 tokens (largest 5,199) and 7 of 26 tool results differing; the second session's turn endings not reproduced,
+  because the replay's token budget (the product's per-turn default, which the log's prefix reuse had kept under) ended
+  its turns as `budget`. The budgets are now lifted (a replay has no reuse to credit), and the line is fitted as above.
 - **The summarizer** is answered with a summary of 3,270 bytes carrying the seven headings: the median body of C12's 295
   summaries (`e1-calibration-c12-2026-11-30.md`'s runs). Its content is not a real summary.
 - **No cache model:** time and re-prefill cost are not replayed, only prompt size.
