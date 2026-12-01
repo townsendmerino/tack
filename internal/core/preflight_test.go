@@ -42,7 +42,11 @@ func TestPreflightThroughTheCore(t *testing.T) {
 		evs, _ := editTurn(t, c.ws, func(o *Options) {
 			o.Preflight = c.on
 			o.Edit = func(root string, _ sandbox.Target) (EditKit, error) {
-				return EditKit{Shell: scriptShell{exit: c.exit, ran: &ran}, Engine: &perms.Engine{Root: root, Sandboxed: true}}, nil
+				out := ""
+				if c.exit == 127 { // tack's shell found no go: the environment's (shell.EnvironmentFailure)
+					out = `"go": executable file not found in $PATH`
+				}
+				return EditKit{Shell: scriptShell{exit: c.exit, out: out, ran: &ran}, Engine: &perms.Engine{Root: root, Sandboxed: true}}, nil
 			}
 		}, goinfertest.Calls("", "d", "done", `{"reason":"x"}`), goinfertest.Calls("", "d2", "done", `{"reason":"x"}`)) // a second done: one with no change is refused once
 		var got []proto.Preflight

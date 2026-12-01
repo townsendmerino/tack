@@ -2,9 +2,11 @@ package shell
 
 import "testing"
 
-// TestEnvironmentFailure: the environment is blamed only on evidence the code cannot produce: a missing program (exit
-// 127) or the Go toolchain's own unindented "go: " line naming a sandbox refusal or a network fetch. The same words in a
-// failing test's output, a hang to the cap, a compile error and a failing test are the code's ("").
+// TestEnvironmentFailure: the environment is blamed only on evidence the code cannot produce: tack's shell finding no
+// program, the sandbox refusing an exec (126, operation not permitted), or the Go toolchain's own unindented "go: "
+// line naming a sandbox refusal or a network fetch. The same words in a failing test's output, a hang to the cap, a
+// compile error, a failing test, a wrapper script's own exit 127 and a script without its execute bit are the code's
+// ("").
 func TestEnvironmentFailure(t *testing.T) {
 	cases := []struct {
 		name string
@@ -12,6 +14,11 @@ func TestEnvironmentFailure(t *testing.T) {
 		env  bool
 	}{
 		{"missing program", Result{Exit: 127, Output: `"cargo": executable file not found in $PATH`}, true},
+		{"a wrapper script exits 127", Result{Exit: 127, Output: "./scripts/test.sh: line 3: pytest: command not found"}, false},
+		{"127 with no word of why", Result{Exit: 127}, false},
+		{"exec refused by the sandbox", Result{Exit: 126, Output: "bash: ./scripts/test.sh: Operation not permitted"}, true},
+		{"tack's shell refused an exec", Result{Exit: 127, Output: "fork/exec /opt/tools/bin/lint: operation not permitted"}, true},
+		{"a script without its execute bit", Result{Exit: 126, Output: "bash: ./scripts/test.sh: Permission denied"}, false},
 		{"toolchain refused", Result{Exit: 1, Output: "go: creating work dir: mkdir /var/folders/x/go-build1: operation not permitted"}, true},
 		{"module download", Result{Exit: 1, Output: "go: downloading example.com/m v1.0.0\ngo: example.com/m@v1.0.0: Get \"https://proxy.golang.org/...\": dial tcp: lookup proxy.golang.org: no such host"}, true},
 		{"a test's own denial", Result{Exit: 1, Output: "--- FAIL: TestWrite (0.00s)\n    w_test.go:9: open /etc/x: operation not permitted\nFAIL\nFAIL\tm\t0.01s"}, false},
