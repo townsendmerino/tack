@@ -47,7 +47,8 @@ var stubRequest = regexp.MustCompile(`\(request (\d+),`)
 //   - every masked result (a compaction's masked list) is fetched by the request number its stub names, paging as
 //     the tool's hints say, and must show the result's first line;
 //   - every item a summary covered (a compaction's summarized seqs) is fetched by its first line's words;
-//   - every other user message and tool result is fetched by its first line's words.
+//   - every other user message and tool result is fetched by its first line's words. A history call's own result is
+//     not an item, as the history tool itself skips it.
 //
 // A miss of any kind fails the cell. Items whose first line is under minLine bytes are skipped, and counted.
 func replay(path string) gate.Cell {
@@ -74,14 +75,24 @@ func replay(path string) gate.Cell {
 	itemAt := map[int64]string{}   // a user message's or a result's seq: its text
 	stubs := map[string]string{}   // a masked call id: its stub
 	summarized := map[int64]bool{}
+	ownCalls := map[string]bool{} // calls of history itself
 	for _, ev := range evs {
 		v, err := ev.Decode()
 		if err != nil {
 			continue
 		}
 		switch p := v.(type) {
+		case proto.AssistantMessage:
+			for _, b := range p.Content {
+				if b.Type == "tool_use" && b.Name == "history" {
+					ownCalls[b.ID] = true
+				}
+			}
 		case proto.ToolFinished:
-			results[p.ID], itemAt[ev.Seq] = p.Result, p.Result
+			results[p.ID] = p.Result // every result, for a masked call's lookup
+			if !ownCalls[p.ID] {     // history's own results are not items, as the tool itself skips them
+				itemAt[ev.Seq] = p.Result
+			}
 		case proto.UserMessage:
 			var b strings.Builder
 			for _, c := range p.Content {

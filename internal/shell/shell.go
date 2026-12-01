@@ -367,6 +367,12 @@ func run(req request, out io.Writer) reply {
 	}
 	for _, kv := range req.EnvAfter { // this command's alone: what it did not change itself goes back to what was saved
 		k, val, _ := strings.Cut(kv, "=")
+		if assigns(file, k) { // the command set it itself (export GOWORK=off): keep what it set, even the same value
+			continue
+		}
+		if rep.State.Env == nil {
+			rep.State.Env = map[string]string{}
+		}
 		if v := r.Vars[k]; v.IsSet() && v.Kind == expand.String && v.Str == val {
 			if old, ok := req.State.Env[k]; ok {
 				rep.State.Env[k] = old
@@ -376,6 +382,32 @@ func run(req request, out io.Writer) reply {
 		}
 	}
 	return rep
+}
+
+// assigns reports whether the command assigns name for the rest of the shell, as export, declare or a bare NAME=value
+// do; an assignment prefixing a command that runs (NAME=value cmd) lasts only for that command and does not count.
+func assigns(f *syntax.File, name string) bool {
+	found := false
+	syntax.Walk(f, func(n syntax.Node) bool {
+		switch x := n.(type) {
+		case *syntax.DeclClause:
+			for _, a := range x.Args {
+				if a.Name != nil && a.Name.Value == name {
+					found = true
+				}
+			}
+		case *syntax.CallExpr:
+			if len(x.Args) == 0 {
+				for _, a := range x.Assigns {
+					if a.Name != nil && a.Name.Value == name {
+						found = true
+					}
+				}
+			}
+		}
+		return !found
+	})
+	return found
 }
 
 // checker is the child's run-time check.
