@@ -9,7 +9,8 @@ import (
 )
 
 // followups is a session's queue of follow-ups (session/prompt with queue; DESIGN §6.3): next tasks sent while a turn
-// ran, each started as a turn of its own once a turn ends normally. Under session.mu.
+// ran. After a turn ends normally the first that is not waiting starts as a turn of its own; a waiting one starts only
+// by session/followup. Under session.mu.
 type followups struct {
 	items []queuedFollowup
 	made  int // ids issued so far, from the log on a reopened session: the next is "f<made+1>"
@@ -18,12 +19,34 @@ type followups struct {
 type queuedFollowup struct {
 	id      string
 	content []proto.ContentBlock
+	waiting bool // only session/followup starts it: it was queued before or during an abnormal end, or was left steering
 }
 
-// followupsFrom is the queue a session's log describes: every followup.queued not yet resolved, in order.
+// wait marks every queued follow-up waiting: a turn ended in a way that asks the user something first.
+func (q *followups) wait() {
+	for i := range q.items {
+		q.items[i].waiting = true
+	}
+}
+
+// next is the id of the first follow-up that is not waiting, or "" for none.
+func (q *followups) next() string {
+	for _, f := range q.items {
+		if !f.waiting {
+			return f.id
+		}
+	}
+	return ""
+}
+
+// followupsFrom is the queue a session's log describes: every followup.queued not yet resolved, in order, each waiting
+// as the live session had it. A turn.end that is not normal makes every follow-up waiting that was queued before it, or
+// after it and before the next turn's user.message: afterTurn marks those, since nothing is queued between its end and
+// the next turn's start.
 func followupsFrom(history []proto.Event) followups {
 	var q followups
 	issued := map[string]bool{} // a refused send queues an id again; it counts once
+	held := false               // since an abnormal turn.end, with no turn started since
 	for _, ev := range history {
 		v, err := ev.Decode()
 		if err != nil {
@@ -35,7 +58,7 @@ func followupsFrom(history []proto.Event) followups {
 				issued[p.ID] = true
 				q.made++
 			}
-			f := queuedFollowup{id: p.ID, content: p.Content}
+			f := queuedFollowup{id: p.ID, content: p.Content, waiting: p.Waiting || held}
 			if p.At != nil {
 				q.items = slices.Insert(q.items, min(max(*p.At, 0), len(q.items)), f)
 			} else {
@@ -43,6 +66,13 @@ func followupsFrom(history []proto.Event) followups {
 			}
 		case proto.FollowupResolved:
 			q.remove(p.ID)
+		case proto.TurnEnd:
+			if !normalStop(p.StopReason) {
+				q.wait()
+				held = true
+			}
+		case proto.UserMessage:
+			held = false
 		}
 	}
 	return q
@@ -63,7 +93,7 @@ func (q *followups) remove(id string) (queuedFollowup, bool) {
 // cannot fall after the running turn's turn.end, which the turn records under wmu too. While a turn ends, the follow-up
 // joins the queue behind those already in it, and that turn's afterTurn starts the first. It returns the follow-up's id,
 // or "" when only was set and no turn ran or was ending, which the caller then starts at once.
-func (s *session) queueFollowup(content []proto.ContentBlock, only bool) string {
+func (s *session) queueFollowup(content []proto.ContentBlock, only, waiting bool) string {
 	s.wmu.Lock()
 	defer s.wmu.Unlock()
 	s.mu.Lock()
@@ -72,36 +102,43 @@ func (s *session) queueFollowup(content []proto.ContentBlock, only bool) string 
 		return ""
 	}
 	s.queue.made++
-	f := queuedFollowup{id: fmt.Sprintf("f%d", s.queue.made), content: content}
+	f := queuedFollowup{id: fmt.Sprintf("f%d", s.queue.made), content: content, waiting: waiting}
 	s.queue.items = append(s.queue.items, f)
 	s.mu.Unlock()
-	s.appendAside(proto.EvFollowupQueued, proto.FollowupQueued{ID: f.id, Content: content})
+	s.appendAside(proto.EvFollowupQueued, proto.FollowupQueued{ID: f.id, Content: content, Waiting: waiting})
 	return f.id
 }
 
-// afterTurn runs as turn's goroutine ends, with its stop reason and left, the steering it ended before delivering,
-// which is queued as a follow-up. After a normal end (end_turn, done) the first follow-up starts as a turn of its own;
-// after any other end every follow-up waits for session/followup, since that ending asks the user something first
-// (Francis, 2026-11-30, the harness-ideas task's HA-4). It clears session.ending for turn last, under the same lock it
-// reads the queue under, so a prompt queued while the turn was ending is never left waiting after a normal end.
+// afterTurn runs as turn's goroutine ends, with its stop reason and left, the steering it ended before delivering.
+// That steering is queued waiting: the user wrote it for the turn that ended, so it goes back to them, never on as a
+// turn of its own. After a normal end (end_turn, done) the first follow-up that is not waiting starts as a turn of its
+// own; after any other end every follow-up queued so far waits for session/followup, then and after later turns, since
+// that ending asks the user something first (Francis, 2026-11-30, the harness-ideas task's HA-4). It clears
+// session.ending for turn last, under the same lock it reads the queue under, so a prompt queued while the turn was
+// ending is never left behind after a normal end.
 func (c *Core) afterTurn(s *session, stop string, turn uint64, left []string) {
 	for _, t := range left {
-		s.queueFollowup([]proto.ContentBlock{proto.Text(t)}, false)
+		s.queueFollowup([]proto.ContentBlock{proto.Text(t)}, false, true)
 	}
-	normal := stop == proto.StopEndTurn || stop == proto.StopDone
+	start := normalStop(stop)
+	if !start {
+		s.mu.Lock()
+		s.queue.wait()
+		s.mu.Unlock()
+	}
 	for {
 		s.mu.Lock()
-		if !normal || len(s.queue.items) == 0 || s.running {
+		id := s.queue.next()
+		if !start || id == "" || s.running {
 			if s.ending == turn {
 				s.ending = 0
 			}
 			s.mu.Unlock()
 			return
 		}
-		id := s.queue.items[0].id
 		s.mu.Unlock()
 		if _, perr := c.sendFollowup(s, id); perr == nil || perr.Code != proto.CodeNoFollowup {
-			normal = false // started, or refused (busy, halted, draining): it stays queued; clear ending and stop
+			start = false // started, or refused (busy, halted, draining): it stays queued; clear ending and stop
 		}
 	}
 }
@@ -128,11 +165,14 @@ func (c *Core) sendFollowup(s *session, id string) (int64, *proto.Error) {
 		at := min(i, len(s.queue.items))
 		s.queue.items = slices.Insert(s.queue.items, at, f)
 		s.mu.Unlock()
-		s.recordAside(proto.EvFollowupQueued, proto.FollowupQueued{ID: f.id, Content: f.content, At: &at})
+		s.recordAside(proto.EvFollowupQueued, proto.FollowupQueued{ID: f.id, Content: f.content, At: &at, Waiting: f.waiting})
 		return 0, perr
 	}
 	return res.(proto.SessionPromptResult).Seq, nil
 }
+
+// normalStop reports whether a turn that stopped so ended normally, letting the next follow-up start on its own.
+func normalStop(stop string) bool { return stop == proto.StopEndTurn || stop == proto.StopDone }
 
 // followup is session/followup: send a queued follow-up now, or drop it.
 func (c *Core) followup(p proto.SessionFollowupParams) (any, *proto.Error) {

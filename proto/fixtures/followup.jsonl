@@ -24,4 +24,4 @@
 {"dir":"d2c","msg":{"jsonrpc":"2.0","id":5,"result":{}}}
 {"dir":"d2c","msg":{"jsonrpc":"2.0","method":"session/event","params":{"session":"s_01JAFIXTURE0000000000000021","event":{"seq":16,"time":"2026-11-30T17:30:02.2Z","type":"followup.resolved","payload":{"id":"f2","action":"drop"}}}}}
 {"dir":"d2c","msg":{"jsonrpc":"2.0","method":"session/event","params":{"session":"s_01JAFIXTURE0000000000000021","event":{"seq":17,"time":"2026-11-30T17:30:03Z","type":"turn.end","cause":15,"payload":{"stop_reason":"cancelled"}}}}}
-{"dir":"d2c","msg":{"jsonrpc":"2.0","method":"session/event","params":{"session":"s_01JAFIXTURE0000000000000021","event":{"seq":18,"time":"2026-11-30T17:30:03.1Z","type":"followup.queued","payload":{"id":"f3","content":[{"type":"text","text":"Retry."}],"at":0}}}}}
+{"dir":"d2c","msg":{"jsonrpc":"2.0","method":"session/event","params":{"session":"s_01JAFIXTURE0000000000000021","event":{"seq":18,"time":"2026-11-30T17:30:03.1Z","type":"followup.queued","payload":{"id":"f3","content":[{"type":"text","text":"Retry."}],"at":0,"waiting":true}}}}}

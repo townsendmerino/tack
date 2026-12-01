@@ -152,6 +152,11 @@ type FollowupQueued struct {
 	// At, when set, puts the follow-up back at this index of the queue, not at its end: a start that was refused returns
 	// it to where it was, so a reopened session keeps the order the live one had.
 	At *int `json:"at,omitempty"`
+	// Waiting, when true, means it does not start on its own after a turn ends normally: only session/followup sends
+	// it. Steering a turn ended before delivering is queued waiting, as is a waiting follow-up put back after a refused
+	// start. Follow-ups queued before a turn ends any way but normally, or while it ends, wait too; the log shows that
+	// by the turn.end's stop reason, not by this field.
+	Waiting bool `json:"waiting,omitempty"`
 }
 
 // FollowupResolved takes a follow-up off the queue: Action "send" when it started as a turn (on its own after a turn

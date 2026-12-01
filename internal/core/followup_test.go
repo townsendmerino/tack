@@ -232,8 +232,8 @@ func TestAFollowupStartsOnce(t *testing.T) {
 }
 
 // TestASteerNeverReachesTheNextTurn: a steer the turn ends before delivering (it made no tool call) is taken from the
-// loop as the turn ends and queued as a follow-up, so it reaches the next turn only as that turn's own task, never as a
-// user.steer inside it.
+// loop as the turn ends and queued waiting, so no turn starts on its own; sent by the user, it reaches that turn only as
+// its own task, never as a user.steer inside it.
 func TestASteerNeverReachesTheNextTurn(t *testing.T) {
 	m := holdFirst(goinfertest.Says("first"), goinfertest.Says("second"))
 	f := newFixtureOn(t, m)
@@ -246,12 +246,16 @@ func TestASteerNeverReachesTheNextTurn(t *testing.T) {
 	}
 	close(m.release)
 	first := f.waitTurnEnd(t)
+	f.noTurnStarts(t, "left steering started a turn of its own")
+	if err := f.client.Call(proto.MethodSessionFollowup, proto.SessionFollowupParams{Session: sid, ID: "f1", Action: proto.FollowupSend}, nil); err != nil {
+		t.Fatal(err)
+	}
 	second := f.waitTurnEnd(t)
 	if slices.Contains(types(first), proto.EvUserSteer) || slices.Contains(types(second), proto.EvUserSteer) {
 		t.Fatalf("a user.steer was recorded: %v / %v", types(first), types(second))
 	}
 	if got := userTexts(second); len(got) != 1 || got[0] != "and the docs" {
-		t.Fatalf("the next turn's task: %q", got)
+		t.Fatalf("the sent steer's turn: %q", got)
 	}
 }
 
@@ -279,7 +283,7 @@ func TestAPromptQueuedWhileATurnEndsWaitsItsTurn(t *testing.T) {
 	s.mu.Lock()
 	s.ending = 7
 	s.mu.Unlock()
-	s.queueFollowup(text("earlier"), true)
+	s.queueFollowup(text("earlier"), true, false)
 	if r := f.promptQueued(t, sid, "later"); r.Followup != "f2" || r.Seq != 0 {
 		t.Fatalf("a queued prompt while the turn ends: %+v; want it queued behind f1", r)
 	}
@@ -306,7 +310,122 @@ func TestAPromptQueuedWhileATurnEndsWaitsItsTurn(t *testing.T) {
 	if r := f.promptQueued(t, sid, "now"); r.Seq == 0 || r.Followup != "" {
 		t.Fatalf("a queued prompt with no turn running or ending: %+v; want it started", r)
 	}
+	if got := userTexts(f.waitTurnEnd(t)); len(got) != 1 || got[0] != "now" {
+		t.Fatalf("the started prompt's turn: %q", got)
+	}
+	// That turn ended normally, and the follow-up the abnormal end told to wait still waits for session/followup.
+	f.noTurnStarts(t, "a follow-up an abnormal end left waiting started after a later normal end")
+	s.mu.Lock()
+	waiting := len(s.queue.items) == 1 && s.queue.items[0].waiting
+	s.mu.Unlock()
+	if !waiting {
+		t.Fatalf("after the later normal end the queue is %+v; want the follow-up still there, waiting", s.queue.items)
+	}
+}
+
+// TestAReopenedSessionKeepsWhatWaits: on reopen, a follow-up queued before a turn.end that is not normal, or after it
+// and before the next turn's user.message, is waiting, as the live session had it; one queued waiting (left steering)
+// is waiting; one queued after the next turn started, or around a normal end, is not.
+func TestAReopenedSessionKeepsWhatWaits(t *testing.T) {
+	ev := func(seq int64, typ proto.EventType, p any) proto.Event {
+		e, err := proto.NewEvent(seq, time.Now(), typ, 0, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e
+	}
+	q := followupsFrom([]proto.Event{
+		ev(1, proto.EvFollowupQueued, proto.FollowupQueued{ID: "f1", Content: text("before the cancel")}),
+		ev(2, proto.EvTurnEnd, proto.TurnEnd{StopReason: proto.StopCancelled}),
+		ev(3, proto.EvFollowupQueued, proto.FollowupQueued{ID: "f2", Content: text("while it ended")}),
+		ev(4, proto.EvUserMessage, proto.UserMessage{Content: text("a plain prompt")}),
+		ev(5, proto.EvFollowupQueued, proto.FollowupQueued{ID: "f3", Content: text("during the next turn")}),
+		ev(6, proto.EvTurnEnd, proto.TurnEnd{StopReason: proto.StopEndTurn}),
+		ev(7, proto.EvFollowupQueued, proto.FollowupQueued{ID: "f4", Content: text("left steering"), Waiting: true}),
+	})
+	want := map[string]bool{"f1": true, "f2": true, "f3": false, "f4": true}
+	if len(q.items) != len(want) {
+		t.Fatalf("%+v", q.items)
+	}
+	for _, it := range q.items {
+		if it.waiting != want[it.id] {
+			t.Errorf("%s waiting %v; want %v", it.id, it.waiting, want[it.id])
+		}
+	}
+	if q.next() != "f3" {
+		t.Errorf("next %q; want f3, the first not waiting", q.next())
+	}
+}
+
+// TestLeftSteeringWaits: steering a turn ended before delivering is queued waiting (followup.queued with waiting), so it
+// is never started as a turn of its own; the user sends or drops it.
+func TestLeftSteeringWaits(t *testing.T) {
+	f := newFixture(t, goinfertest.Says("one"))
+	sid := f.session(t)
+	f.client.Call(proto.MethodSessionSubscribe, proto.SessionSubscribeParams{Session: sid}, nil)
+	s := f.sessionOf(t, sid)
+	s.mu.Lock()
+	s.ending = 3
+	s.mu.Unlock()
+	f.core.afterTurn(s, proto.StopEndTurn, 3, []string{"also check the docs"})
+	var queued *proto.FollowupQueued
+	for _, ev := range f.drain(t) {
+		if v, err := ev.Decode(); err == nil {
+			if p, ok := v.(proto.FollowupQueued); ok {
+				queued = &p
+			}
+			if ev.Type == proto.EvUserMessage {
+				t.Fatalf("left steering started a turn: %v", ev)
+			}
+		}
+	}
+	if queued == nil || !queued.Waiting {
+		t.Fatalf("followup.queued for the left steering: %+v; want waiting", queued)
+	}
+	s.mu.Lock()
+	ending, next := s.ending, s.queue.next()
+	s.mu.Unlock()
+	if ending != 0 || next != "" {
+		t.Fatalf("ending %d, next %q; want 0 and nothing to start", ending, next)
+	}
+}
+
+// TestAStartThatFailsClearsEnding: when afterTurn's follow-up is refused at the turn's start (the log is held by another
+// process), the follow-up stays queued and session.ending is still cleared, so a later queued prompt starts at once
+// instead of joining a queue nothing will start; and once that turn ends normally the follow-up starts.
+func TestAStartThatFailsClearsEnding(t *testing.T) {
+	f := newFixture(t, goinfertest.Says("one"), goinfertest.Says("two"), goinfertest.Says("three"))
+	sid := f.session(t)
+	f.client.Call(proto.MethodSessionSubscribe, proto.SessionSubscribeParams{Session: sid}, nil)
+	s := f.sessionOf(t, sid)
+	f.prompt(t, sid, "first")
 	f.waitTurnEnd(t)
+
+	other, err := f.core.opt.Store.OpenLog(sid) // as tack rewind would, between turns
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	s.ending = 11
+	s.mu.Unlock()
+	s.queueFollowup(text("refused"), false, false)
+	f.core.afterTurn(s, proto.StopEndTurn, 11, nil)
+	other.Close()
+	s.mu.Lock()
+	ending, next := s.ending, s.queue.next()
+	s.mu.Unlock()
+	if ending != 0 || next != "f1" {
+		t.Fatalf("after a refused start: ending %d, next %q; want 0 and the follow-up still queued, not waiting", ending, next)
+	}
+	if r := f.promptQueued(t, sid, "now"); r.Seq == 0 || r.Followup != "" {
+		t.Fatalf("a queued prompt after the refused start: %+v; want it started", r)
+	}
+	if got := userTexts(f.waitTurnEnd(t)); len(got) != 1 || got[0] != "now" {
+		t.Fatalf("%q", got)
+	}
+	if got := userTexts(f.waitTurnEnd(t)); len(got) != 1 || got[0] != "refused" {
+		t.Fatalf("after a normal end the refused follow-up: %q", got)
+	}
 }
 
 // TestAnEmptySteerIsRefused: a steer with no text, or only spaces, is refused at the protocol.
@@ -436,8 +555,8 @@ func (f *fixture) noTurnStarts(t *testing.T, why string) {
 // TestASteerRacingATurnsStartIsSafe: a session/steer sent while a turn is starting either is refused (no turn running
 // yet) or lands in that turn's own queue: the queue exists before running is set, under the same lock, so a steer never
 // meets a nil queue (a crash on the first turn) or the previous turn's spent one. Many starts, each raced by steers;
-// run under -race. A steer that lands, undelivered by a turn that only answers, comes back as a follow-up turn, so each
-// round waits for the session to go idle.
+// run under -race. A steer that lands, undelivered by a turn that only answers, is queued waiting, so each round waits
+// for the session to go idle with nothing left to start.
 func TestASteerRacingATurnsStartIsSafe(t *testing.T) {
 	replies := make([]goinfertest.Reply, 0, 60)
 	for range 60 {
@@ -450,7 +569,7 @@ func TestASteerRacingATurnsStartIsSafe(t *testing.T) {
 		t.Helper()
 		for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(2 * time.Millisecond) {
 			s.mu.Lock()
-			done := !s.running && s.ending == 0 && len(s.queue.items) == 0
+			done := !s.running && s.ending == 0 && s.queue.next() == "" // left steering waits
 			s.mu.Unlock()
 			if done {
 				return
@@ -482,6 +601,20 @@ func TestASteerRacingATurnsStartIsSafe(t *testing.T) {
 		s.mu.Unlock()
 		if q == nil {
 			t.Fatalf("round %d: the session has no steering queue after a turn", i)
+		}
+	}
+}
+
+// drain returns the session's events until none has come for a while.
+func (f *fixture) drain(t *testing.T) []proto.Event {
+	t.Helper()
+	var out []proto.Event
+	for {
+		select {
+		case ev := <-f.events:
+			out = append(out, ev)
+		case <-time.After(300 * time.Millisecond):
+			return out
 		}
 	}
 }

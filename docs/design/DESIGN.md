@@ -489,13 +489,15 @@ Around the turn:
 
 - **Steering** (built; `session/steer`). A message sent mid-turn is queued and enters at the next request boundary,
   after that request's tool results in the same user message, never inside a tool call, recorded as `user.steer`
-  (`internal/loop/steer.go`). Steering the turn ends before delivering becomes a queued follow-up.
+  (`internal/loop/steer.go`). Steering the turn ends before delivering goes back to the user as a waiting follow-up
+  (`waiting: true`): it was written for the turn that ended, so it never starts as a turn of its own.
 - **Follow-ups** (built; `session/prompt` with `queue: true`). The next task, sent while a turn runs: queued as
-  `followup.queued` and started as a turn of its own once the running turn ends normally (`end_turn` or `done`). After
-  any other ending (cancelled, halted, a budget, `window_full`) it waits, shown as queued, until the user sends or drops
-  it (`session/followup`), since each of those endings asks the user something first (Francis, 2026-11-30). A plain
-  `session/prompt` while a turn runs is still refused as busy. A reopened session's queue is read from its log
-  (`internal/core/followup.go`).
+  `followup.queued` and started as a turn of its own once the running turn ends normally (`end_turn` or `done`), the
+  first that is not waiting. After any other ending (cancelled, halted, a budget, `window_full`) every follow-up queued
+  so far waits, shown as queued, until the user sends or drops it (`session/followup`), through later turns too, since
+  each of those endings asks the user something first (Francis, 2026-11-30). A plain `session/prompt` while a turn runs
+  is still refused as busy. A reopened session's queue is read from its log, waiting as it was: after a `turn.end` that
+  is not normal, what was queued before it and up to the next turn's `user.message` waits (`internal/core/followup.go`).
 - **Cancel.** Stops generation (goinfer's cancel) and kills running tools: their process group, and every process
   left inside the command's sandbox (§6.6, "Halt"); partial output is recorded, and each open call gets an error result
   (below).

@@ -1333,7 +1333,7 @@ func (c *Core) prompt(p proto.SessionPromptParams) (any, *proto.Error) {
 		text.WriteString(b.Text)
 	}
 	if p.Queue { // a follow-up, when a turn is running (followup.go)
-		if id := s.queueFollowup(p.Content, true); id != "" {
+		if id := s.queueFollowup(p.Content, true, false); id != "" {
 			return proto.SessionPromptResult{Followup: id}, nil
 		}
 	}
@@ -1387,7 +1387,7 @@ func (c *Core) prompt(p proto.SessionPromptParams) (any, *proto.Error) {
 		s.mu.Unlock()
 		c.mu.Unlock()
 		if p.Queue { // a turn started since the check above: queue it, never busy, or start it if that turn is gone already
-			if id := s.queueFollowup(p.Content, true); id != "" {
+			if id := s.queueFollowup(p.Content, true, false); id != "" {
 				return proto.SessionPromptResult{Followup: id}, nil
 			}
 			return c.prompt(p)

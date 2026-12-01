@@ -269,11 +269,13 @@ public struct FollowupQueued: Codable, Equatable, Sendable {
     public var id: String
     public var content: [ContentBlock]
     public var at: Int?
+    public var waiting: Bool?
 
     enum CodingKeys: String, CodingKey {
         case id = "id"
         case content = "content"
         case at = "at"
+        case waiting = "waiting"
     }
 }
 
