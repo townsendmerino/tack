@@ -14,6 +14,8 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -123,21 +125,33 @@ func noHold() (func() error, error) { return func() error { return nil }, nil }
 // frontWithPressure is front with the load guard's memory-pressure reading given; nil reads the machine's own.
 func frontWithPressure(t *testing.T, idle time.Duration, lock func() error, pressure func() (models.Pressure, error)) (*Front, *httptest.Server) {
 	t.Helper()
-	return newFront(t, idle, lock, noHold, pressure)
+	return newFront(t, idle, setup{check: lock, pressure: pressure})
 }
 
-// newFront is front with the lock's check and shared hold, and the pressure reading, all given.
-func newFront(t *testing.T, idle time.Duration, lock func() error, hold func() (func() error, error), pressure func() (models.Pressure, error)) (*Front, *httptest.Server) {
+// setup is what newFront is given: the lock's check and shared hold (nil: noHold), the pressure reading (nil: the
+// machine's own), and the clock (nil: time.Now).
+type setup struct {
+	check    func() error
+	hold     func() (func() error, error)
+	pressure func() (models.Pressure, error)
+	now      func() time.Time
+}
+
+// newFront is front with its setup given.
+func newFront(t *testing.T, idle time.Duration, s setup) (*Front, *httptest.Server) {
 	t.Helper()
+	if s.hold == nil {
+		s.hold = noHold
+	}
 	t.Setenv("TACK_FAKE_GOINFER", "1")
 	dir, err := os.MkdirTemp("/tmp", "tksrv")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(dir) })
-	f, err := New(Options{Key: key, CheckLock: lock, HoldLock: hold, Child: models.ChildConfig{Binary: os.Args[0], ModelPath: "/m/q.gguf", Model: "q",
+	f, err := New(Options{Key: key, CheckLock: s.check, HoldLock: s.hold, Child: models.ChildConfig{Binary: os.Args[0], ModelPath: "/m/q.gguf", Model: "q",
 		Ctx: 16384, Args: []string{"-backend", "cuda"}, Dir: dir, IdleUnload: idle, IdleExit: idle, Admission: true,
-		Pressure: pressure}})
+		Pressure: s.pressure, Now: s.now}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +190,7 @@ func waitState(t *testing.T, f *Front, want State) {
 // TestNothingStartsWhileTheTimingLockIsHeld: a start while a timed run holds goinfer's timing lock starts nothing,
 // and the front says busy, naming the holder, to the status route and to a model request alike (DESIGN §8.2).
 func TestNothingStartsWhileTheTimingLockIsHeld(t *testing.T) {
-	f, ts := front(t, time.Minute, func() error { return errors.New("the timing lock is held by pid 7 (night.py)") })
+	f, ts := front(t, time.Minute, func() error { return &LockHeldError{Err: errors.New("the timing lock is held by pid 7 (night.py)")} })
 	if code, body := get(t, ts, "POST", "/tack/start", key); code != 200 || !strings.Contains(body, `"busy"`) || !strings.Contains(body, "pid 7") {
 		t.Fatalf("start: %d %s; want busy naming the holder", code, body)
 	}
@@ -273,7 +287,8 @@ func TestALongRequestCountsAsUseUntilItEnds(t *testing.T) {
 }
 
 // lockFile is goinfer's timing lock at a file of its own, checked and held shared as tack serve checks and holds it
-// (cmd/tack/serve.go). Its timed takes it as a timed run in another process does, and fails the test when it cannot.
+// (cmd/tack/serve.go:serveLockError maps eval's *HeldError to a *LockHeldError, as heldAs does here). Its timed takes
+// it as a timed run in another process does, and fails the test when it cannot.
 type lockFile struct {
 	t    *testing.T
 	path string
@@ -285,14 +300,28 @@ func timingLock(t *testing.T) lockFile {
 	return lockFile{t, filepath.Join(t.TempDir(), "timing.lock")}
 }
 
-func (l lockFile) check() error { return eval.CheckTimingLock(l.path) }
+// heldAs is err as tack serve's front reads it.
+func heldAs(err error) error {
+	if _, held := errors.AsType[*eval.HeldError](err); held {
+		return &LockHeldError{Err: err}
+	}
+	return err
+}
+
+func (l lockFile) check() error { return heldAs(eval.CheckTimingLock(l.path)) }
 
 func (l lockFile) hold() (func() error, error) {
 	h, err := eval.AcquireSharedTimingLock(l.path, "tack serve: q")
 	if err != nil {
-		return nil, err
+		return nil, heldAs(err)
 	}
 	return h.Release, nil
+}
+
+// setup is a front on this lock, at normal pressure, on the clock given (nil: time.Now).
+func (l lockFile) setup(now func() time.Time) setup {
+	return setup{check: l.check, hold: l.hold, now: now,
+		pressure: func() (models.Pressure, error) { return models.PressureNormal, nil }}
 }
 
 // tryTimed takes the lock as a timed run, or returns why it cannot.
@@ -323,13 +352,22 @@ func (l lockFile) loaders() []string {
 	return files
 }
 
-// replace removes the lock file, as an owner or a script clearing it would, so a timed run makes a new one and takes
-// it beside tack serve's hold on the old one. The shared hold stops a timed run from taking the lock under a loaded
-// model; this is the way one still can, and what the yield (G6) is for.
-func (l lockFile) replace() {
-	if err := os.Remove(l.path); err != nil {
-		l.t.Fatal(err)
-	}
+// testClock is a clock a test moves by hand, for the idle rules of the front and its supervisor alike.
+type testClock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (c *testClock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.t
+}
+
+func (c *testClock) add(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.t = c.t.Add(d)
 }
 
 // TestALoadHoldsTheTimingLockShared: a start takes goinfer's timing lock shared before the load begins and keeps it
@@ -337,7 +375,7 @@ func (l lockFile) replace() {
 // load (#271). A check, as a day tool makes it, is not refused.
 func TestALoadHoldsTheTimingLockShared(t *testing.T) {
 	l := timingLock(t)
-	f, ts := newFront(t, time.Hour, l.check, l.hold, func() (models.Pressure, error) { return models.PressureNormal, nil })
+	f, ts := newFront(t, time.Hour, l.setup(nil))
 	get(t, ts, "POST", "/tack/start", key)
 	if n := len(l.loaders()); n != 1 {
 		t.Fatalf("loaders as the start returns: %d; want tack serve's", n)
@@ -352,24 +390,22 @@ func TestALoadHoldsTheTimingLockShared(t *testing.T) {
 	if err := l.check(); err != nil {
 		t.Fatalf("a day tool's check: %v; a loader does not hold it against one", err)
 	}
-	get(t, ts, "POST", "/tack/start", key) // a second start keeps the one hold
-	if n := len(l.loaders()); n != 1 {
-		t.Fatalf("loaders after a second start: %d; want one", n)
-	}
 }
 
 // TestTheIdleUnloadReleasesTheTimingLock: once the idle timeout unloads the model and the child exits, the hold ends,
-// and a timed run waiting for it takes the lock.
+// and a timed run waiting for it takes the lock. The idle time passes on the test's clock.
 func TestTheIdleUnloadReleasesTheTimingLock(t *testing.T) {
 	l := timingLock(t)
-	f, ts := newFront(t, 300*time.Millisecond, l.check, l.hold, func() (models.Pressure, error) { return models.PressureNormal, nil })
+	c := &testClock{t: time.Now()}
+	f, ts := newFront(t, time.Hour, l.setup(c.now))
 	get(t, ts, "POST", "/tack/start", key)
 	waitState(t, f, Ready)
+	c.add(59 * time.Minute)
 	f.Tick(context.Background())
-	if len(l.loaders()) != 1 {
-		t.Fatal("the hold ended with the model still loaded")
+	if child, _ := f.sup.Running(); !child || len(l.loaders()) != 1 {
+		t.Fatalf("before the idle timeout: child %v, loaders %d; want the model kept and held", child, len(l.loaders()))
 	}
-	time.Sleep(400 * time.Millisecond)
+	c.add(2 * time.Minute)
 	f.Tick(context.Background())
 	if child, _ := f.sup.Running(); child || f.Status().State != Idle {
 		t.Fatalf("after the idle timeout: child %v, state %+v; want unloaded", child, f.Status())
@@ -383,7 +419,7 @@ func TestTheIdleUnloadReleasesTheTimingLock(t *testing.T) {
 // TestStoppingReleasesTheTimingLock: tack serve's exit (Serve returning, which stops the front) ends the hold.
 func TestStoppingReleasesTheTimingLock(t *testing.T) {
 	l := timingLock(t)
-	f, ts := newFront(t, time.Hour, l.check, l.hold, func() (models.Pressure, error) { return models.PressureNormal, nil })
+	f, ts := newFront(t, time.Hour, l.setup(nil))
 	get(t, ts, "POST", "/tack/start", key)
 	waitState(t, f, Ready)
 	if err := f.Stop(); err != nil {
@@ -396,16 +432,23 @@ func TestStoppingReleasesTheTimingLock(t *testing.T) {
 }
 
 // TestAFailedLoadReleasesTheTimingLock: a load refused (here by memory pressure, after the child started) keeps the hold
-// while the child is still on the box, and the tick that stops the child ends it.
+// while the child is still on the box. A second start then keeps that one hold rather than taking another, and the
+// tick that stops the child ends it.
 func TestAFailedLoadReleasesTheTimingLock(t *testing.T) {
 	l := timingLock(t)
-	f, ts := newFront(t, time.Hour, l.check, l.hold, func() (models.Pressure, error) { return models.PressureWarning, nil })
+	s := l.setup(nil)
+	s.pressure = func() (models.Pressure, error) { return models.PressureWarning, nil }
+	f, ts := newFront(t, time.Hour, s)
 	get(t, ts, "POST", "/tack/start", key)
 	if st := waitSettled(t, f); st.State != Failed {
 		t.Fatalf("state %+v; want failed", st)
 	}
 	if child, _ := f.sup.Running(); !child || len(l.loaders()) != 1 {
 		t.Fatalf("after the failed load: child %v, loaders %d; want the child running and still held", child, len(l.loaders()))
+	}
+	get(t, ts, "POST", "/tack/start", key)
+	if st := waitSettled(t, f); st.State != Failed || len(l.loaders()) != 1 {
+		t.Fatalf("a second start with the child still running: state %+v, loaders %d; want failed again, one hold", st, len(l.loaders()))
 	}
 	f.Tick(context.Background())
 	if child, _ := f.sup.Running(); child {
@@ -417,19 +460,70 @@ func TestAFailedLoadReleasesTheTimingLock(t *testing.T) {
 	l.timed()()
 }
 
-// TestATimedRunStartedLaterStopsTheModel (G6): a timed run that has the timing lock while the model is loaded does not
-// run beside it. The next request is answered busy, the child is stopped, so the GPU is the run's, and the hold ends.
-// Once the lock is let go, a start holds it again and loads.
-func TestATimedRunStartedLaterStopsTheModel(t *testing.T) {
+// TestALockFaultFailsTheStartNotBusy: a lock that cannot be taken (its loaders' directory is a file, so the record
+// cannot be written) or is not named at all (an empty path) is not a timed run. The start fails, saying so, and a model
+// request is answered with that, not busy; once the fault is gone, the next start loads.
+func TestALockFaultFailsTheStartNotBusy(t *testing.T) {
 	l := timingLock(t)
-	f, ts := newFront(t, time.Hour, l.check, l.hold, func() (models.Pressure, error) { return models.PressureNormal, nil })
+	if err := os.WriteFile(l.path+".shared", nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f, ts := newFront(t, time.Hour, l.setup(nil))
+	st := f.Start()
+	if st.State != Failed || !strings.Contains(st.Message, "writing the loader's record") || strings.Contains(st.Message, "busy") {
+		t.Fatalf("a start that cannot write its record: %+v; want failed, naming the fault", st)
+	}
+	if code, body := get(t, ts, "GET", "/v1/models", key); code != http.StatusServiceUnavailable || strings.Contains(body, "busy") || !strings.Contains(body, "failed") {
+		t.Fatalf("a model request: %d %s; want 503 failed, not busy", code, body)
+	}
+	if n := len(l.loaders()); n != 0 {
+		t.Fatalf("loaders after the fault: %d; want none", n)
+	}
+	l.timed()() // and no hold was left behind
+	os.Remove(l.path + ".shared")
 	get(t, ts, "POST", "/tack/start", key)
 	waitState(t, f, Ready)
-	l.replace()
-	release := l.timed()
+
+	empty := lockFile{t, ""}
+	g, ts2 := newFront(t, time.Hour, empty.setup(nil))
+	for range 3 { // every try says what is wrong, and none says busy
+		if code, body := get(t, ts2, "GET", "/v1/models", key); code != http.StatusServiceUnavailable || strings.Contains(body, "busy") || !strings.Contains(body, "no lock file is named") {
+			t.Fatalf("a model request with no lock named: %d %s; want 503 naming the fault, not busy", code, body)
+		}
+	}
+	g.Tick(context.Background())
+	if st := g.Status(); st.State == Busy {
+		t.Fatalf("after a tick with no lock named: %+v; want not busy", st)
+	}
+}
+
+// timedRunCheck is the lock's check, but reporting a timed run while *on is true: a timed run that has the lock under a
+// loaded model, however it came by it. The shared hold keeps one from taking it through timing_lock.py; the yield (G6)
+// is the safety net for one that has it anyway.
+func timedRunCheck(l lockFile, on *atomic.Bool) func() error {
+	return func() error {
+		if on.Load() {
+			return &LockHeldError{Err: errors.New("the timing lock is held by pid 7 (a timed run)")}
+		}
+		return l.check()
+	}
+}
+
+// TestATimedRunStartedLaterStopsTheModel (G6): a timed run that has the timing lock while the model is loaded does not
+// run beside it. The next request is answered busy, the child is stopped, so the GPU is the run's, and the hold ends.
+// Once the run is gone, a start holds the lock again and loads.
+func TestATimedRunStartedLaterStopsTheModel(t *testing.T) {
+	l := timingLock(t)
+	var run atomic.Bool
+	s := l.setup(nil)
+	s.check = timedRunCheck(l, &run)
+	f, ts := newFront(t, time.Hour, s)
+	get(t, ts, "POST", "/tack/start", key)
+	waitState(t, f, Ready)
+	run.Store(true)
 	code, body := get(t, ts, "POST", "/v1/messages", key)
-	if code != http.StatusServiceUnavailable || !strings.Contains(body, "busy") {
-		t.Fatalf("a request while a timed run holds the lock: %d %s; want 503 busy", code, body)
+	if code != http.StatusServiceUnavailable || !strings.Contains(body, "busy") || !strings.Contains(body, "pid 7") {
+		t.Fatalf("a request while a timed run holds the lock: %d %s; want 503 busy, naming it", code, body)
 	}
 	if child, _ := f.sup.Running(); child || f.Status().State != Busy {
 		t.Fatalf("child %v, state %+v; want the child stopped and busy", child, f.Status())
@@ -437,7 +531,7 @@ func TestATimedRunStartedLaterStopsTheModel(t *testing.T) {
 	if n := len(l.loaders()); n != 0 {
 		t.Fatalf("loaders after the yield: %d; want the hold ended", n)
 	}
-	release()
+	run.Store(false)
 	get(t, ts, "POST", "/tack/start", key)
 	waitState(t, f, Ready)
 	if n := len(l.loaders()); n != 1 {
@@ -449,11 +543,13 @@ func TestATimedRunStartedLaterStopsTheModel(t *testing.T) {
 // stops the child, ends the hold and says busy.
 func TestTheIdleTickStopsTheModelForATimedRun(t *testing.T) {
 	l := timingLock(t)
-	f, ts := newFront(t, time.Hour, l.check, l.hold, func() (models.Pressure, error) { return models.PressureNormal, nil })
+	var run atomic.Bool
+	s := l.setup(nil)
+	s.check = timedRunCheck(l, &run)
+	f, ts := newFront(t, time.Hour, s)
 	get(t, ts, "POST", "/tack/start", key)
 	waitState(t, f, Ready)
-	l.replace()
-	defer l.timed()()
+	run.Store(true)
 	f.Tick(context.Background())
 	if child, _ := f.sup.Running(); child || f.Status().State != Busy {
 		t.Fatalf("after a tick under the timing lock: child %v, state %+v; want the child stopped and busy", child, f.Status())

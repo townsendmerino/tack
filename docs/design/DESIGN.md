@@ -1615,9 +1615,12 @@ that led to this doc, where re-prefilling "only the stale spans" was floated.)
     child is stopped, or tack serve's exit. The kernel drops the flock if tack serve dies, and goinfer-serve never has
     the descriptor, so a crash leaves no hold; the record it leaves is removed by the next reader
     (`internal/eval/timinglock.go:sharedHolders`).
-  - The yield stays for a timed run that gets the lock under a loaded model anyway, as one can if the lock file is
-    replaced under the hold. On every request and every tick tack serve checks the lock, and stops a loaded or loading
-    model while a timed run holds it (`internal/serve/serve.go:Front.yield`).
+  - The yield stays as a safety net. With the hold, a timed run cannot take the lock under a loaded model through
+    `timing_lock.py`, which never removes or replaces the lock file; it truncates it. On every request and every
+    tick tack serve still checks the lock, and stops a loaded or loading model while a timed run holds it
+    (`internal/serve/serve.go:Front.yield`).
+  - Only a timed run holding the lock makes tack serve busy. A lock it cannot read or take (no path, a record it
+    cannot write) fails the start with that error, and the next request tries again.
   - As a safety net, goinfer's night queue stops a tack-facing server that is still running when the queue starts
     (§13 G6).
 - tack does not manage the remote server's memory; goinfer's own guards on that box do (CUDA checks the KV against free

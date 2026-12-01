@@ -86,7 +86,7 @@ type holderRecord struct {
 // AcquireTimingLock takes the lock at path for a timed run, or inherits it from a parent holding it. It never waits:
 // another holder is a *HeldError naming it, or naming every loader when loaders hold it shared.
 func AcquireTimingLock(path, label string) (*TimingLock, error) {
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o644)
+	f, err := openLock(path)
 	if err != nil {
 		return nil, err
 	}
@@ -127,7 +127,7 @@ func AcquireSharedTimingLock(path, label string) (*TimingLock, error) {
 	if strings.HasPrefix(mine, sharedPrefix) && slices.ContainsFunc(sharedHolders(path), func(h holderRecord) bool { return h.Token == mine }) {
 		return &TimingLock{Inherited: true}, nil
 	}
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o644)
+	f, err := openLock(path)
 	if err != nil {
 		return nil, err
 	}
@@ -177,7 +177,7 @@ func newRecord(label, prefix, mode string) ([]byte, string) {
 // *HeldError when a timed run other than this process's own parent holds the lock, so the tool does not disturb it.
 // Loaders do not hold it against a check.
 func CheckTimingLock(path string) error {
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o644)
+	f, err := openLock(path)
 	if err != nil {
 		return err
 	}
@@ -233,4 +233,13 @@ func describe(h holderRecord) string {
 		return "an unknown run (no holder record)"
 	}
 	return fmt.Sprintf("pid %d on %s since %s (%s): %s", h.PID, h.Host, h.Start, h.Label, h.Cmd)
+}
+
+// openLock opens the lock file at path, making it if it is missing, as timing_lock.py does. An empty path is an error
+// of its own: it names no lock, and must not read as a run holding one.
+func openLock(path string) (*os.File, error) {
+	if path == "" {
+		return nil, errors.New("timing lock: no lock file is named (an empty path)")
+	}
+	return os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o644)
 }

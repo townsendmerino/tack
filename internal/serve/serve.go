@@ -19,6 +19,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -58,16 +59,25 @@ type Options struct {
 	Child models.ChildConfig
 	// Key is the bearer key every client presents.
 	Key string
-	// CheckLock reports goinfer's timing lock: an error naming the holder when a timed run holds it.
+	// CheckLock reports goinfer's timing lock: a *LockHeldError naming the holder when a timed run holds it, any other
+	// error when the lock cannot be read.
 	CheckLock func() error
 	// HoldLock takes goinfer's timing lock shared, as a loader, and returns its release. The front holds it from a start
-	// until no model is loading or loaded and the child has stopped. An error means a timed run holds the lock.
+	// until no model is loading or loaded and the child has stopped. Its errors are CheckLock's.
 	HoldLock func() (release func() error, err error)
 	// LoadTimeout bounds a start and load; 0 means 10 minutes.
 	LoadTimeout time.Duration
 	// Log is told of starts, refusals, loads and unloads; nil discards.
 	Log io.Writer
 }
+
+// LockHeldError is CheckLock's and HoldLock's error when a timed run holds goinfer's timing lock. Only it makes the
+// front busy. Any other error from them is a fault in reading or taking the lock: it fails the start, which the next
+// request tries again.
+type LockHeldError struct{ Err error }
+
+func (e *LockHeldError) Error() string { return e.Err.Error() }
+func (e *LockHeldError) Unwrap() error { return e.Err }
 
 // Front stands in front of the supervised child. Its methods are safe for concurrent use.
 type Front struct {
@@ -98,7 +108,11 @@ func New(o Options) (*Front, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Front{o: o, sup: sup, now: time.Now, st: Status{State: Idle}, active: time.Now()}, nil
+	now := o.Child.Now
+	if now == nil {
+		now = time.Now
+	}
+	return &Front{o: o, sup: sup, now: now, st: Status{State: Idle}, active: now()}, nil
 }
 
 // Status is how the model stands now.
@@ -118,16 +132,12 @@ func (f *Front) Start() Status {
 		return f.st
 	}
 	if err := f.o.CheckLock(); err != nil {
-		f.st = Status{State: Busy, Message: "busy: a timed run holds goinfer's timing lock (" + err.Error() + ")"}
-		fmt.Fprintln(f.o.Log, "tack serve: not starting:", f.st.Message)
-		return f.st
+		return f.refuseLocked(err)
 	}
 	if f.release == nil {
 		release, err := f.o.HoldLock()
 		if err != nil {
-			f.st = Status{State: Busy, Message: "busy: a timed run holds goinfer's timing lock (" + err.Error() + ")"}
-			fmt.Fprintln(f.o.Log, "tack serve: not starting:", f.st.Message)
-			return f.st
+			return f.refuseLocked(err)
 		}
 		f.release = release
 		fmt.Fprintln(f.o.Log, "tack serve: holding the timing lock shared")
@@ -138,6 +148,22 @@ func (f *Front) Start() Status {
 	f.stopping = cancel
 	go f.load(ctx, cancel)
 	return f.st
+}
+
+// refuseLocked is a start the timing lock stopped: busy when a timed run holds it, failed when the lock could not be
+// read or taken. f.mu is held.
+func (f *Front) refuseLocked(err error) Status {
+	if _, held := errors.AsType[*LockHeldError](err); held {
+		f.st = Status{State: Busy, Message: busyMessage(err)}
+	} else {
+		f.st = Status{State: Failed, Message: "goinfer's timing lock: " + err.Error(), Model: f.o.Child.Model}
+	}
+	fmt.Fprintln(f.o.Log, "tack serve: not starting:", f.st.Message)
+	return f.st
+}
+
+func busyMessage(err error) string {
+	return "busy: a timed run holds goinfer's timing lock (" + err.Error() + ")"
 }
 
 func (f *Front) load(ctx context.Context, cancel context.CancelFunc) {
@@ -319,10 +345,14 @@ loop:
 // yield checks goinfer's timing lock, as a start does (DESIGN §8.2, G6): while a timed run holds it, nothing of tack's
 // may run beside it on the box. So a loaded or loading model is stopped, child and all, and the front says busy. It
 // reports whether the lock is held. Every request and every tick calls it; a later start re-checks the lock, and
-// loads again once it is free.
+// loads again once it is free. A lock that cannot be read names no timed run: that is logged, and yields nothing.
 func (f *Front) yield() bool {
 	err := f.o.CheckLock()
 	if err == nil {
+		return false
+	}
+	if _, held := errors.AsType[*LockHeldError](err); !held {
+		fmt.Fprintln(f.o.Log, "tack serve: checking goinfer's timing lock:", err)
 		return false
 	}
 	f.mu.Lock()
@@ -330,7 +360,7 @@ func (f *Front) yield() bool {
 		f.stopping()
 	}
 	was := f.st.State
-	f.st, f.proxy = Status{State: Busy, Message: "busy: a timed run holds goinfer's timing lock (" + err.Error() + ")"}, nil
+	f.st, f.proxy = Status{State: Busy, Message: busyMessage(err)}, nil
 	f.mu.Unlock()
 	if child, _ := f.sup.Running(); child || was == Loading || was == Ready {
 		fmt.Fprintln(f.o.Log, "tack serve: stopping the model:", f.Status().Message)

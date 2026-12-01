@@ -139,3 +139,34 @@ func TestACrashedLoaderLeavesNoHold(t *testing.T) {
 		t.Fatalf("records after a reader: %v; want the dead loader's removed", left)
 	}
 }
+
+// TestALockFaultIsNotAHeldLock: an empty path, and a loaders' directory that is a file, are errors of their own, never a
+// *HeldError (which callers read as a timed run). A loader that cannot write its record holds nothing afterwards.
+func TestALockFaultIsNotAHeldLock(t *testing.T) {
+	t.Setenv(tokenEnv, "")
+	for name, err := range map[string]error{
+		"timed":  func() error { _, err := AcquireTimingLock("", "x"); return err }(),
+		"shared": func() error { _, err := AcquireSharedTimingLock("", "x"); return err }(),
+		"check":  CheckTimingLock(""),
+	} {
+		if _, held := errors.AsType[*HeldError](err); err == nil || held || !strings.Contains(err.Error(), "no lock file is named") {
+			t.Errorf("%s with an empty path: %v; want an error naming it, not a held lock", name, err)
+		}
+	}
+	path := filepath.Join(t.TempDir(), "lock")
+	if err := os.WriteFile(path+".shared", nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := AcquireSharedTimingLock(path, "x")
+	if _, held := errors.AsType[*HeldError](err); err == nil || held || !strings.Contains(err.Error(), "writing the loader's record") {
+		t.Fatalf("a loader whose record cannot be written: %v; want that error, not a held lock", err)
+	}
+	if os.Getenv(tokenEnv) != "" {
+		t.Fatal("the failed loader exported a token")
+	}
+	run, err := AcquireTimingLock(path, "a timed run")
+	if err != nil {
+		t.Fatalf("a timed run after the failed loader: %v; want the lock (no hold left)", err)
+	}
+	run.Release()
+}
