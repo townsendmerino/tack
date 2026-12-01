@@ -41,12 +41,13 @@ prompt, as `overWindow` does. That gives both the same maximum (13,048), at a co
 
 ## What it says
 
-- **The cliff comes early, and fit_window's reply reserve is why.** `fitRoom` gives a response's tool results whatever
+- **The note fires with a median of 1,720 tokens free.** `fitRoom` gives a response's tool results whatever
   the window holds after the prompt, the reply, and then the next reply's `max_tokens` plus 512, at 85% of the
   measured bytes-a-token rate. With `max_tokens` at 2,048 that holds back 2,560 tokens a request. The 35B's replies (forced
   tool calls, thinking off) use a median of 34. Results are cut, then replaced by the nearly-full note, with a median of
   1,720 tokens still free at the next request. That is the state the failing runs repeat in (C10's mechanism table), and the state
-  R3 fired in.
+  R3 fired in. Two parts of `fitRoom` hold back room, the reply reserve and the 85% rate factor. How the free window
+  divides between them is not measured here; the counterfactual below varies the reserve alone.
 - **The pre-send estimate is safe where it is used.** `overWindow` only decides whether to ask `count_tokens`, and the
   count decides. Its overcount costs a count. The handoff's room check took the same estimate as the room, which cost
   task 1 its findings: 288 tokens over, so 196 allowed where 484 were free.
@@ -63,3 +64,30 @@ prompt, as `overWindow` does. That gives both the same maximum (13,048), at a co
    ships, and it needs its own screen: a registration, then interleaved arms. That is the owner's decision.
 2. **Any new code that takes an estimate as room uses a count or the own-rate estimate,** not 2.0 bytes a token. Only the
    handoff, now stopped and unmerged, did.
+
+## A counterfactual for the reserve (fixed 2026-11-30, before the replay was run)
+
+**The question.** If `fit_window` reserved less than `max_tokens` plus 512 for the next reply, how much later would the
+nearly-full note fire, and how many requests would overrun the window? Asked for by the coordinator, so the owner can
+judge whether a screen is worth a night.
+
+**The arms.** The reply allowance A replaces `max_tokens` (2,048) in `fitRoom`. The 512-token margin, the 85% rate
+factor and `fitMinBytes` stay as they are. The values were fixed here, before the replay ran:
+- **A = 2,048:** today's rule. This arm is the validation: it must reproduce the logged notes.
+- **A = 1,024.**
+- **A = 512.**
+- **A = 304:** the p99 of the replies measured above.
+
+**The method: a static, one-step replay on the logged trajectories, with no model.**
+- For each logged response, compute `fitRoom` with A from the response's usage and the request's bytes, and re-run
+  `fit` over that response's results in order. Each result's original size is recovered from what was logged: its
+  length when whole, Y from a cut's "cut X of Y bytes", and N from the note's "(N bytes".
+- **Notes:** the notes per arm; the runs with any note; and, per run, the prompt at its first note against A = 2,048's.
+  The model is not re-run. A run's later requests are the logged ones, and a reply that would have differed is not
+  modelled.
+- **Overruns:** for each response that `fit_window` limited (a cut or a note), the replay lets the results take A's
+  larger room. It converts the extra bytes to tokens at that response's own measured rate: the prompt's growth to the
+  next request over the bytes shown. A request overruns when that next prompt, plus the next logged reply, passes
+  16,384.
+- **Reported, decided nothing:** the arms side by side. This is ordinary engineering, and it settles nothing alone. A
+  screen of a changed reserve would need its own registration.
