@@ -39,6 +39,42 @@ type Config struct {
 	Session Session `toml:"session"`
 	// Guard is [guard]: thresholds that only the owner sets, here and never in a repository's .tack/config.toml (DESIGN §6.6, "The tripwire").
 	Guard Guard `toml:"guard"`
+	// Verify is [[verify]]: each workspace's own verification commands, declared by the owner (Verify).
+	Verify []Verify `toml:"verify"`
+}
+
+// Verify is one [[verify]] entry: command lines that verify a change in one workspace (make check, ./scripts/test.sh).
+// A bash call running one counts as a verification for the rule that refuses done (loop.Config.VerifyCommands), beside
+// the built-in ones. Only the owner's config declares them, never a file inside a workspace, which a repository
+// controls. Counting a command changes no permission or sandbox decision: each call is approved as any other is.
+type Verify struct {
+	// Workspace is the workspace's root, absolute or under ~/; it is stored cleaned, with symlinks resolved when it exists.
+	Workspace string `toml:"workspace"`
+	// Commands are its verification command lines, one or more, each a single line; a refusal of done asks for the first.
+	Commands []string `toml:"commands"`
+}
+
+// VerifyCommands is the verification commands the owner declared for the workspace at root, nil for none. root matches
+// an entry when it is the same directory, symlinks resolved; a directory under it does not.
+func (c *Config) VerifyCommands(root string) []string {
+	root = realPath(root)
+	for _, v := range c.Verify {
+		if v.Workspace == root {
+			return v.Commands
+		}
+	}
+	return nil
+}
+
+// realPath is p made absolute and clean, with symlinks resolved when it exists.
+func realPath(p string) string {
+	if a, err := filepath.Abs(p); err == nil {
+		p = a
+	}
+	if r, err := filepath.EvalSymlinks(p); err == nil {
+		return r
+	}
+	return filepath.Clean(p)
 }
 
 // Session is [session] in the owner's own config.toml. A repository's .tack/config.toml has a [session] of its own with no
@@ -349,6 +385,9 @@ func ValidMode(m string) bool {
 }
 
 func (c *Config) validate() error {
+	if err := c.validateVerify(); err != nil {
+		return err
+	}
 	for i, p := range c.Sandbox.Read {
 		p = filepath.Clean(expand(p))
 		if r, err := filepath.EvalSymlinks(p); err == nil {
@@ -564,4 +603,30 @@ func ReadToken(path string) (string, error) {
 		return "", fmt.Errorf("%s is empty", path)
 	}
 	return tok, nil
+}
+
+// validateVerify checks [[verify]] and stores each workspace as VerifyCommands matches it.
+func (c *Config) validateVerify() error {
+	seen := map[string]bool{}
+	for i, v := range c.Verify {
+		w := expand(v.Workspace)
+		if !filepath.IsAbs(w) {
+			return fmt.Errorf("verify[%d] workspace = %q: want an absolute directory or one under ~/", i, v.Workspace)
+		}
+		w = realPath(w)
+		if seen[w] {
+			return fmt.Errorf("verify[%d] workspace = %q: named twice", i, v.Workspace)
+		}
+		seen[w] = true
+		if len(v.Commands) == 0 {
+			return fmt.Errorf("verify[%d] (%s): no commands", i, v.Workspace)
+		}
+		for _, cmd := range v.Commands {
+			if strings.TrimSpace(cmd) == "" || strings.ContainsAny(cmd, "\r\n") {
+				return fmt.Errorf("verify[%d] (%s): %q is not one command line", i, v.Workspace, cmd)
+			}
+		}
+		c.Verify[i].Workspace = w
+	}
+	return nil
 }

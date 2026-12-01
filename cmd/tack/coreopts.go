@@ -32,6 +32,7 @@ func coreOptions(cfg *config.Config, name, stateDir string, st *store.Store, hc 
 	opts := core.Options{Store: st, Version: version, Servers: servers, FitWindow: cfg.Run.FitWindow, StopRepeats: cfg.Run.StopRepeats, MaskObservations: cfg.Run.MaskObservations, Summarize: cfg.Run.Summarize, ResultNotes: cfg.Run.ResultNotes, EditMessages: cfg.Run.EditMessages, InstructionsHead: cfg.Run.InstructionsHead, RecentlyChanged: cfg.Run.RecentlyChanged, FindRelated: cfg.Run.FindRelated,
 		RefuseDuplicateEdits: cfg.Run.RefuseDuplicateEdits,
 		VerifyDone:           cfg.Run.VerifyDone,
+		VerifyCommands:       cfg.VerifyCommands,
 		BuildAfterEdit:       cfg.Run.BuildAfterEdit,
 		RestateTask:          cfg.Run.RestateTask,
 		EditLines:            cfg.Run.EditLines,

@@ -126,9 +126,14 @@ type Config struct {
 	// ResultNotes appends a line saying what to do to an empty glob or grep result and to an unchanged repeat (notes.go;
 	// calibration pre-registration §4.4).
 	ResultNotes bool
-	// VerifyDone refuses an edit task's done, up to VerifyRefusals times, until a go build, vet or test has run since the
-	// latest successful edit or write (verify.go; calibration pre-registration §4.2).
+	// VerifyDone refuses an edit task's done, up to VerifyRefusals times, until a verification has run since the latest
+	// successful edit or write: a go build, vet or test, another toolchain's build or test, or one of VerifyCommands
+	// (verify.go; calibration pre-registration §4.2).
 	VerifyDone bool
+	// VerifyCommands are the workspace's own verification command lines, from the owner's config ([[verify]];
+	// config.Verify): a bash call running one counts as a verification, and a refusal of done asks for the first. They are
+	// parsed by Perms, as the calls are, and decide nothing about whether a call may run.
+	VerifyCommands []string
 	// RestateTask makes the refusal of a done with no change quote the turn's task back (DoneNoChangeRestated) instead of
 	// DoneNoChange alone. It changes only that refusal's text: still once per turn, still ended by the second done.
 	RestateTask bool
@@ -166,6 +171,7 @@ type Session struct {
 	pruned   bool        // Config.Snapshots has pruned its old checkpoints for this session
 	draining atomic.Bool // Drain was called: the running turn stops between steps
 	cfg      Config
+	declared verifiers // Config.VerifyCommands, resolved once by New
 	conv     *server.Conversation
 	requests int // requests sent in the session so far
 	tokens   int // tokens the server computed in the session so far (Budget)
@@ -219,7 +225,23 @@ func New(cfg Config) *Session {
 	if cfg.EditTask {
 		conv.System, conv.ToolChoice = EditSystemPrompt, "any"
 	}
-	return &Session{cfg: cfg, conv: conv}
+	s := &Session{cfg: cfg, conv: conv}
+	if cfg.Perms != nil && len(cfg.VerifyCommands) > 0 {
+		s.declared = resolveVerifiers(cfg.Perms, cfg.VerifyCommands)
+		for _, l := range s.declared.unusable {
+			s.cfg.Notices = append(s.cfg.Notices, fmt.Sprintf("The verification command %q, declared for this workspace in the "+
+				"owner's config, names no program tack finds here, so it cannot count as a verification.", l))
+		}
+	}
+	return s
+}
+
+// turnVerifiers is what counts as a verification this turn: the declared commands as New resolved them, and the go.mod
+// check made now, once.
+func (s *Session) turnVerifiers() verifiers {
+	v := s.declared
+	v.others = s.cfg.Perms != nil && othersCount(s.cfg.Perms)
+	return v
 }
 
 // Conversation is the session's conversation so far, for tests and for checking it against a rebuild from the log.
@@ -367,7 +389,7 @@ func (s *Session) Run(ctx context.Context) (string, error) {
 	s.cliffNote, s.cliffDone, s.stuckDone = false, false, 0 // Config.CompactAtCliff's per-turn arming
 	s.sumFloor = 0                                          // a new turn may summarize again (summarizeDue)
 	s.shown = shownChain{}                                  // and its widening
-	var verify verifyState                                  // the turn's changes and verifications (Config.VerifyDone)
+	verify := verifyState{counted: s.turnVerifiers()}       // the turn's changes and verifications (Config.VerifyDone)
 	// The snapshot reset on every other way out, an error's too.
 	defer func() {
 		if !ended {
