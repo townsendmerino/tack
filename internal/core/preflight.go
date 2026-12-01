@@ -27,6 +27,8 @@ func preflightCheck(sh tools.Shell, root string, declared []string) func(context
 		p := proto.Preflight{Command: cmd}
 		res, err := sh.Run(shell.WithApproval(ctx, perms.ByMode), cmd, PreflightCap)
 		switch why := shell.EnvironmentFailure(res); {
+		case ctx.Err() != nil: // a cancel or a halt stopped it: neither the environment's nor the code's
+			return proto.Preflight{}
 		case err != nil:
 			p.Outcome, p.Reason = proto.PreflightEnvironment, err.Error()
 		case why != "":

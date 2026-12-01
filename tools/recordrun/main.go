@@ -74,16 +74,12 @@ func run(tack, serve, model, backend string, ctxN int, workspace, out string, at
 		return err
 	}
 	cfg := filepath.Join(dir, "config.toml")
-	body := fmt.Sprintf("state_dir = %q\n[servers.local]\nkind = \"goinfer-remote\"\nurl = %q\ntoken_file = %q\n",
-		filepath.Join(dir, "state"), url, tok)
-	if err := os.WriteFile(cfg, []byte(body), 0o600); err != nil {
+	record, replay := configs(dir, url, tok)
+	if err := os.WriteFile(cfg, []byte(record), 0o600); err != nil {
 		return err
 	}
-	// The replay's config is the test's: a remote server at an address that must never be reached.
 	replayCfg := filepath.Join(dir, "replay.toml")
-	body = fmt.Sprintf("state_dir = %q\n[servers.local]\nkind = \"goinfer-remote\"\nurl = \"http://cassette.invalid\"\n",
-		filepath.Join(dir, "replay-state"))
-	if err := os.WriteFile(replayCfg, []byte(body), 0o600); err != nil {
+	if err := os.WriteFile(replayCfg, []byte(replay), 0o600); err != nil {
 		return err
 	}
 	if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
@@ -162,4 +158,16 @@ type attempt struct {
 	Answer   string   `json:"answer"`
 	Passes   bool     `json:"passes_exit_test"`
 	Why      []string `json:"why,omitempty"` // each failed assertion, of the recording run or of its replay
+}
+
+// configs are the recording's config, for the server at url with its key in tok, and the replay's, the test's: a remote
+// server at an address that must never be reached. Both pin profile "none", as cmd/tack's writeConfig does, so the
+// recording and its replay build the same requests as the test that replays the cassette.
+func configs(dir, url, tok string) (record, replay string) {
+	const run = "[run]\nprofile = \"none\"\n"
+	record = fmt.Sprintf("state_dir = %q\n[servers.local]\nkind = \"goinfer-remote\"\nurl = %q\ntoken_file = %q\n",
+		filepath.Join(dir, "state"), url, tok) + run
+	replay = fmt.Sprintf("state_dir = %q\n[servers.local]\nkind = \"goinfer-remote\"\nurl = \"http://cassette.invalid\"\n",
+		filepath.Join(dir, "replay-state")) + run
+	return record, replay
 }

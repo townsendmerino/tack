@@ -129,9 +129,18 @@ func TestRunSaysTheModelIsLoading(t *testing.T) {
 	}))
 	defer ts.Close()
 	cfg := writeConfig(t, ts.URL)
-	f, _ := os.OpenFile(cfg, os.O_APPEND|os.O_WRONLY, 0)
-	f.WriteString("on_demand = true\n")
-	f.Close()
+	b, err := os.ReadFile(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// on_demand is a [servers.local] key, so it goes before writeConfig's closing [run] table.
+	withOnDemand := bytes.Replace(b, []byte("[run]\n"), []byte("on_demand = true\n[run]\n"), 1)
+	if bytes.Equal(withOnDemand, b) {
+		t.Fatalf("writeConfig's config has no [run] table to put on_demand before:\n%s", b)
+	}
+	if err := os.WriteFile(cfg, withOnDemand, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	ws := t.TempDir()
 	var out, errb bytes.Buffer
 	if code := dispatch([]string{"run", "--config", cfg, "--workspace", ws, "hi"}, &out, &errb); code != exitOK {

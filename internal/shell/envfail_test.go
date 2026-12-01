@@ -17,7 +17,9 @@ func TestEnvironmentFailure(t *testing.T) {
 		{"a wrapper script exits 127", Result{Exit: 127, Output: "./scripts/test.sh: line 3: pytest: command not found"}, false},
 		{"127 with no word of why", Result{Exit: 127}, false},
 		{"exec refused by the sandbox", Result{Exit: 126, Output: "bash: ./scripts/test.sh: Operation not permitted"}, true},
-		{"tack's shell refused an exec", Result{Exit: 127, Output: "fork/exec /opt/tools/bin/lint: operation not permitted"}, true},
+		{"go test could not start its test binary", Result{Exit: 1, Output: "fork/exec /var/folders/x/go-build1/b001/w.test: operation not permitted\nFAIL\texample.com/w\t0.00s"}, true},
+		{"a test's own exec, indented", Result{Exit: 1, Output: "    w_test.go:9: fork/exec /bin/x: operation not permitted\nFAIL"}, false},
+		{"126, the words indented in a test's output", Result{Exit: 126, Output: "    w_test.go:9: open /x: operation not permitted"}, false},
 		{"a script without its execute bit", Result{Exit: 126, Output: "bash: ./scripts/test.sh: Permission denied"}, false},
 		{"toolchain refused", Result{Exit: 1, Output: "go: creating work dir: mkdir /var/folders/x/go-build1: operation not permitted"}, true},
 		{"module download", Result{Exit: 1, Output: "go: downloading example.com/m v1.0.0\ngo: example.com/m@v1.0.0: Get \"https://proxy.golang.org/...\": dial tcp: lookup proxy.golang.org: no such host"}, true},
@@ -28,6 +30,7 @@ func TestEnvironmentFailure(t *testing.T) {
 		{"compile error", Result{Exit: 1, Output: "# example.com/w\n./x.go:3:30: undefined: c"}, false},
 		{"failing test", Result{Exit: 1, Output: "--- FAIL: TestAdd (0.00s)\nFAIL"}, false},
 		{"passed", Result{Exit: 0}, false},
+		{"passed, with a go: line about the cache", Result{Exit: 0, Output: "go: failed to trim cache: open /Users/o/Library/Caches/go-build/trim.txt: operation not permitted"}, false},
 	}
 	for _, c := range cases {
 		if got := EnvironmentFailure(c.r); (got != "") != c.env {

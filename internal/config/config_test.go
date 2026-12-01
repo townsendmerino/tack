@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -402,6 +404,76 @@ func TestPreflightSetting(t *testing.T) {
 	}
 }
 
+// TestProfiles: a config with no profile gets bundle-v1, the bundle's seven settings exactly; "none" turns none of them
+// on; a setting the file gives overrides its profile either way; an unknown profile fails at load.
+func TestProfiles(t *testing.T) {
+	const server = "main = \"m\"\n[servers.m]\nkind = \"goinfer-remote\"\nurl = \"http://x\"\nmodel = \"q\"\n"
+	bundle := []string{"edit_tolerances", "fit_window", "instructions_head", "refuse_duplicate_edits", "result_notes",
+		"stop_repeats", "verify_done"}
+	cases := []struct {
+		name, run, profile string
+		on                 []string
+	}{
+		{"unset", "", "bundle-v1", bundle},
+		{"named", "[run]\nprofile = \"bundle-v1\"\n", "bundle-v1", bundle},
+		{"none", "[run]\nprofile = \"none\"\n", "none", nil},
+		{"none plus one", "[run]\nprofile = \"none\"\nverify_done = true\n", "none", []string{"verify_done"}},
+		{"bundle less one", "[run]\nverify_done = false\n", "bundle-v1",
+			slices.DeleteFunc(slices.Clone(bundle), func(s string) bool { return s == "verify_done" })},
+		{"bundle plus a switch", "[run]\nmask_observations = true\n", "bundle-v1", append(slices.Clone(bundle), "mask_observations")},
+	}
+	for _, tc := range cases {
+		c, err := load(t, server+tc.run)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if c.Run.AppliedProfile() != tc.profile {
+			t.Errorf("%s: profile %q, want %q", tc.name, c.Run.AppliedProfile(), tc.profile)
+		}
+		if got, want := c.Run.On(), slices.Sorted(slices.Values(tc.on)); !slices.Equal(got, want) {
+			t.Errorf("%s: on %v, want %v", tc.name, got, want)
+		}
+		if !*c.Run.Snapshots {
+			t.Errorf("%s: snapshots off; it is its own setting, on by default", tc.name)
+		}
+	}
+	// Load leaves Profile as the file wrote it, and says which settings came from the profile rather than the file.
+	c, err := load(t, server+"[run]\nverify_done = true\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Run.Profile != "" || !c.Run.FromProfile("fit_window") || c.Run.FromProfile("verify_done") || c.Run.FromProfile("mask_observations") {
+		t.Errorf("unset: Profile %q, from the profile: fit_window %v, verify_done %v, mask_observations %v", c.Run.Profile,
+			c.Run.FromProfile("fit_window"), c.Run.FromProfile("verify_done"), c.Run.FromProfile("mask_observations"))
+	}
+	if c, err := load(t, server+"[run]\nprofile = \"none\"\n"); err != nil || c.Run.FromProfile("fit_window") {
+		t.Errorf("none: %v, %v", c, err)
+	}
+	if _, err := load(t, server+"[run]\nprofile = \"bundle-v2\"\n"); err == nil || !strings.Contains(err.Error(), "not a profile") {
+		t.Errorf("unknown profile: %v", err)
+	}
+}
+
+// TestEveryProfileNamesRunSettings: every setting a profile names is a boolean [run] key applyProfile can set.
+func TestEveryProfileNamesRunSettings(t *testing.T) {
+	var r Run
+	fields := r.profileFields()
+	for name, keys := range Profiles {
+		for _, k := range keys {
+			p, ok := fields[k]
+			if !ok {
+				t.Errorf("profile %s names %q, which profileFields lacks", name, k)
+				continue
+			}
+			*p = true
+			if !slices.Contains(r.On(), k) {
+				t.Errorf("profile %s: %q's field is not the [run] key of that name", name, k)
+			}
+			*p = false
+		}
+	}
+}
+
 // TestVerifyCommands: [[verify]] declares a workspace's own verification commands in the owner's config; a session's
 // workspace gets them when it is that directory, through a symlink too, and no other gets any. A relative workspace, a
 // blank or multi-line command, an entry with none and a workspace named twice are refused.
@@ -447,5 +519,36 @@ func TestVerifyCommands(t *testing.T) {
 		if _, err := load(t, base+body); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+}
+
+// TestRunFailuresNameTheProfile: no [run] rule fails because of the default profile: each switch alone loads under it,
+// as under none. A [run] failure under a profile names the profile and what it turned on.
+func TestRunFailuresNameTheProfile(t *testing.T) {
+	const server = "main = \"m\"\n[servers.m]\nkind = \"goinfer-remote\"\nurl = \"http://x\"\nmodel = \"q\"\n"
+	var r Run
+	v := reflect.ValueOf(&r).Elem()
+	for i := range v.NumField() {
+		f := v.Type().Field(i)
+		if f.Type.Kind() != reflect.Bool || !f.IsExported() {
+			continue
+		}
+		key := f.Tag.Get("toml")
+		extra := ""
+		if key == "summary_retrieve" {
+			extra = "summarize = true\n" // its own rule, profile or none
+		}
+		for _, profile := range []string{"", "profile = \"none\"\n"} {
+			if _, err := load(t, server+"[run]\n"+profile+key+" = true\n"+extra); err != nil {
+				t.Errorf("%s alone, %q: %v", key, profile, err)
+			}
+		}
+	}
+	_, err := load(t, server+"[run]\nsummary_retrieve = true\n")
+	if err == nil || !strings.Contains(err.Error(), "needs summarize") || !strings.Contains(err.Error(), "profile bundle-v1 turned on") {
+		t.Errorf("under the default profile: %v", err)
+	}
+	if _, err := load(t, server+"[run]\nprofile = \"none\"\nsummary_retrieve = true\n"); err == nil || strings.Contains(err.Error(), "profile") {
+		t.Errorf("under none: %v", err)
 	}
 }
