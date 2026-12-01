@@ -1036,8 +1036,8 @@ tool-use smoke set compares this merged set against the split one before it is f
       check that fails this way is named as the environment's, with the advice to build with `GOWORK=off`
       (`internal/shell.EnvironmentFailure`).
     - The owner gets a note at the session's first turn when the workspace root's own lookup is cut off, naming the
-      directory and the `[sandbox] read` entry that would let builds use it (`cmd/tack/gowork.go:goWorkEnv`). The sandbox is never widened for a `go.work`: it is a file in or above the
-      workspace, and content grants nothing.
+      directory and the `[sandbox] read` entry that would let builds use it (`cmd/tack/gowork.go:goWorkEnv`).
+    - The sandbox is never widened for a `go.work`: it is a file in or above the workspace, and content grants nothing.
     - **Why:** an E1 run's `bash` could read the E1 mirrors (fix commits and oracle tests), the task file and other
       runs' records, which no measured run may see (coordinator's audit, 2026-10-31).
     - **The escape tests:** reading or listing another repository outside the workspace, and, through `RunPilot`,
