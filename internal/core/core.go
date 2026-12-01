@@ -1232,11 +1232,25 @@ func (s *session) emitTurn(ev proto.Event) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.running {
-		_ = s.log.Idle() // between turns another process may write the log (tack rewind)
-		s.running, s.cancel = false, nil
-		s.ending = s.turn
+		stop := ""
+		if v, err := ev.Decode(); err == nil {
+			stop = v.(proto.TurnEnd).StopReason
+		}
+		s.endTurn(normalStop(stop))
 	}
 	s.fanOut(ev)
+}
+
+// endTurn frees the session as its running turn ends, under s.mu, with wmu held: the log lets go, ending names the
+// turn until its afterTurn has run, and an end that is not normal marks every follow-up queued so far waiting. Under
+// wmu, that is exactly those the log holds before the turn's end, as followupsFrom reads them back.
+func (s *session) endTurn(normal bool) {
+	_ = s.log.Idle() // between turns another process may write the log (tack rewind)
+	s.running, s.cancel = false, nil
+	s.ending = s.turn
+	if !normal {
+		s.queue.wait()
+	}
 }
 
 // emit fans an event out to the session's subscribers.
@@ -1500,9 +1514,7 @@ func (c *Core) prompt(p proto.SessionPromptParams) (any, *proto.Error) {
 		s.wmu.Lock()
 		s.mu.Lock()
 		if s.running && s.turn == turn {
-			_ = s.log.Idle()
-			s.running, s.cancel = false, nil
-			s.ending = turn
+			s.endTurn(false) // no turn.end: a reopen reads the turn as not ending normally, and so does this
 		}
 		s.mu.Unlock()
 		s.wmu.Unlock()

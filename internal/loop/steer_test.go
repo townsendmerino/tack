@@ -81,6 +81,10 @@ func TestASteeredSessionAlwaysReopens(t *testing.T) {
 	if i < 0 {
 		t.Fatal("no user.steer recorded")
 	}
+	// Its cause is the turn's user.message (proto.UserSteer), not the tool result it follows.
+	if u := slices.IndexFunc(evs, func(ev proto.Event) bool { return ev.Type == proto.EvUserMessage }); u < 0 || evs[i].Cause != evs[u].Seq {
+		t.Fatalf("user.steer's cause %d; want the turn's user.message (%v)", evs[i].Cause, u)
+	}
 	mk := func(typ proto.EventType, p any) proto.Event {
 		e, err := proto.NewEvent(evs[i].Seq, time.Now(), typ, 0, p)
 		if err != nil {

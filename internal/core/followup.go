@@ -40,13 +40,12 @@ func (q *followups) next() string {
 }
 
 // followupsFrom is the queue a session's log describes: every followup.queued not yet resolved, in order, each waiting
-// as the live session had it. A turn.end that is not normal makes every follow-up waiting that was queued before it, or
-// after it and before the next turn's user.message: afterTurn marks those, since nothing is queued between its end and
-// the next turn's start.
+// as the live session had it (session.endTurn): a turn.end that is not normal makes every follow-up queued before it
+// waiting, and so does a last turn the log holds no turn.end for (the daemon stopped mid-turn).
 func followupsFrom(history []proto.Event) followups {
 	var q followups
 	issued := map[string]bool{} // a refused send queues an id again; it counts once
-	held := false               // since an abnormal turn.end, with no turn started since
+	open := false               // a user.message with no turn.end after it yet
 	for _, ev := range history {
 		v, err := ev.Decode()
 		if err != nil {
@@ -58,7 +57,7 @@ func followupsFrom(history []proto.Event) followups {
 				issued[p.ID] = true
 				q.made++
 			}
-			f := queuedFollowup{id: p.ID, content: p.Content, waiting: p.Waiting || held}
+			f := queuedFollowup{id: p.ID, content: p.Content, waiting: p.Waiting}
 			if p.At != nil {
 				q.items = slices.Insert(q.items, min(max(*p.At, 0), len(q.items)), f)
 			} else {
@@ -67,13 +66,16 @@ func followupsFrom(history []proto.Event) followups {
 		case proto.FollowupResolved:
 			q.remove(p.ID)
 		case proto.TurnEnd:
+			open = false
 			if !normalStop(p.StopReason) {
 				q.wait()
-				held = true
 			}
 		case proto.UserMessage:
-			held = false
+			open = true
 		}
+	}
+	if open {
+		q.wait()
 	}
 	return q
 }
@@ -112,8 +114,10 @@ func (s *session) queueFollowup(content []proto.ContentBlock, only, waiting bool
 // afterTurn runs as turn's goroutine ends, with its stop reason and left, the steering it ended before delivering.
 // That steering is queued waiting: the user wrote it for the turn that ended, so it goes back to them, never on as a
 // turn of its own. After a normal end (end_turn, done) the first follow-up that is not waiting starts as a turn of its
-// own; after any other end every follow-up queued so far waits for session/followup, then and after later turns, since
-// that ending asks the user something first (Francis, 2026-11-30, the harness-ideas task's HA-4). It clears
+// own; after any other end the follow-ups queued before it wait for session/followup, then and after later turns, since
+// that ending asks the user something first (Francis, 2026-11-30, the harness-ideas task's HA-4). The turn marks them
+// as it ends (session.endTurn), not here: a turn started in between may have queued more, which are not its to mark.
+// It clears
 // session.ending for turn last, under the same lock it reads the queue under, so a prompt queued while the turn was
 // ending is never left behind after a normal end.
 func (c *Core) afterTurn(s *session, stop string, turn uint64, left []string) {
@@ -121,11 +125,6 @@ func (c *Core) afterTurn(s *session, stop string, turn uint64, left []string) {
 		s.queueFollowup([]proto.ContentBlock{proto.Text(t)}, false, true)
 	}
 	start := normalStop(stop)
-	if !start {
-		s.mu.Lock()
-		s.queue.wait()
-		s.mu.Unlock()
-	}
 	for {
 		s.mu.Lock()
 		id := s.queue.next()

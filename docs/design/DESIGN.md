@@ -496,8 +496,9 @@ Around the turn:
   first that is not waiting. After any other ending (cancelled, halted, a budget, `window_full`) every follow-up queued
   so far waits, shown as queued, until the user sends or drops it (`session/followup`), through later turns too, since
   each of those endings asks the user something first (Francis, 2026-11-30). A plain `session/prompt` while a turn runs
-  is still refused as busy. A reopened session's queue is read from its log, waiting as it was: after a `turn.end` that
-  is not normal, what was queued before it and up to the next turn's `user.message` waits (`internal/core/followup.go`).
+  is still refused as busy. A reopened session's queue is read from its log, waiting as it was: what was queued before
+  a `turn.end` that is not normal waits, and so does what was queued in a last turn the log holds no `turn.end` for
+  (`internal/core/followup.go`).
 - **Cancel.** Stops generation (goinfer's cancel) and kills running tools: their process group, and every process
   left inside the command's sandbox (§6.6, "Halt"); partial output is recorded, and each open call gets an error result
   (below).
