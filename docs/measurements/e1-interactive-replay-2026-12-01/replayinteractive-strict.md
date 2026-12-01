@@ -6,7 +6,7 @@ prompt map: tokens = 178.2 + 0.2500 * bytes, fitted on 1 requests whose history 
 ### Validity: arm A at 16384 against the log
 
 - stop reasons: log [end_turn window_full end_turn], replay [end_turn end_turn end_turn] (same: false; turns left out as within 0% of the window: [])
-- prompt fit residuals, in-sample (the map is fitted to these recorded prompts, so they are not an accuracy), 18 paired requests: median 668 tokens, largest 3327
+- prompt fit residuals against the recorded prompts, 18 paired requests, of which only the 1 the map was fitted on are in-sample and the rest are out-of-sample: median 668 tokens, largest 3327
 - tool-result byte sizes against the recorded ones: 26 paired, 5 differ, 0 recorded with no replay counterpart
   - turn 1 result 3: log 8129 bytes, replay 2792
   - turn 2 result 1: log 103 bytes, replay 2555
@@ -78,7 +78,7 @@ prompt map: tokens = 161.7 + 0.2673 * bytes, fitted on 5 requests whose history 
 ### Validity: arm A at 32768 against the log
 
 - stop reasons: log [end_turn window_full], replay [end_turn end_turn] (same: false; turns left out as within 0% of the window: [])
-- prompt fit residuals, in-sample (the map is fitted to these recorded prompts, so they are not an accuracy), 49 paired requests: median 1110 tokens, largest 3468
+- prompt fit residuals against the recorded prompts, 49 paired requests, of which only the 5 the map was fitted on are in-sample and the rest are out-of-sample: median 1110 tokens, largest 3468
 - tool-result byte sizes against the recorded ones: 48 paired, 7 differ, 0 recorded with no replay counterpart
   - turn 1 result 5: log 11273 bytes, replay 11189
   - turn 2 result 4: log 1826 bytes, replay 50
