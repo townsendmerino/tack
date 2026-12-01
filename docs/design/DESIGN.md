@@ -1659,8 +1659,15 @@ and small, because tack's session model was drawn close to ACP's.
 - `tack sessions list|show|attach|fork|export`, `tack ctx <session>` (the context ledger), `tack usage [--since]`.
 - `tack models list|load|unload`, `tack servers add|list`.
 - `tack halt`, `tack resume`, `tack daemon start|stop|status|install|uninstall|logs`.
-- `tack doctor` — model servers and their fit, ken's model and index, the sandbox, instruction files and their token
-  sizes against the window. ken's `doctor` and goinfer's `serve check` are the models.
+- `tack doctor` — one line each, ok, FAIL or n/a: the config, the halt file, the daemon, each configured server
+  (answering and serving its model; an on-demand server counts as "not started yet" only when nothing listens;
+  never started, and a child's model loaded only under `-load`, which prints goinfer's own fit line, runs the child
+  from a directory of its own and refuses while a daemon is up), ken's index for the workspace, the sandbox, and the
+  workspace's build check run in the sandbox within `-cap`. The build check is `go build -o /dev/null ./...`, so it
+  writes nothing into the workspace. A failed build check says whether the environment caused it
+  (`internal/shell/envfail.go:EnvironmentFailure`: only a missing program or the Go toolchain's own unindented `go:`
+  line), it ran to the cap, or the code caused it. Built (`cmd/tack/doctor.go`); instruction files and their token
+  sizes against the window are not reported yet. ken's `doctor` and goinfer's `serve check` are the models.
 - `tack acp`, `tack eval …` (§15), `tack eval models` (E0).
 
 **TUI** (Bubble Tea): the transcript; a multi-line composer where `@` completes files and symbols from ken and `/` runs
