@@ -18,9 +18,12 @@ check are the product's code, not a copy.
 - **Arms:** A is `bundle-v1` (what the sessions ran). B is `interactive-v1`: A plus `lean_results`, `mask_observations`
   and `summarize`.
 - **Windows:** 16,384 and 32,768, each session, each arm: 8 replays.
-- **Prompt size:** a request's prompt is estimated as its wire bytes over one bytes-per-token rate for the session,
-  fixed from arm A at the recorded window (total request bytes over total recorded prompt tokens). The scripted server
-  reports that estimate as usage and answers `count_tokens` with it.
+- **Prompt size:** a request's prompt is estimated as an intercept plus a slope times its wire bytes, a least-squares
+  line through arm A's requests at the recorded window against the log's recorded prompts (two passes). **Amended
+  2026-12-01, before any run on the real logs:** the first draft said one bytes-per-token rate; the replay's request lacks
+  the instruction head the logged requests carried (about 800 tokens), so a rate through the origin would put every
+  request low by that much, and the intercept takes it. The scripted server reports that estimate as usage and answers
+  `count_tokens` with it.
 - **The summarizer** is answered with a summary of 3,270 bytes carrying the seven headings: the median body of C12's 295
   summaries (`e1-calibration-c12-2026-11-30.md`'s runs). Its content is not a real summary.
 - **No cache model:** time and re-prefill cost are not replayed, only prompt size.
