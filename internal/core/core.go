@@ -197,6 +197,9 @@ type EditKit struct {
 	Engine *perms.Engine
 	// Close releases what the kit holds (the sandbox's temporary directory); Core.Close calls it. nil holds nothing.
 	Close func() error
+	// Notice is what the kit changed about the commands' environment that the owner should know (GOWORK=off for a
+	// go.work the sandbox cannot read), shown once at the session's first turn; "" for nothing.
+	Notice string
 }
 
 // instructionFiles are the instruction files WholeInstructions looks for at the workspace root, in opencode 1.19.0's
@@ -1023,6 +1026,7 @@ func (c *Core) build(id proto.SessionID, log *store.Log, ws *tools.Workspace, cr
 	cfg.Approve = approver{bind} // questions wait for permission/respond while a privileged client watches
 	// Every mode but plan gets the edit tools, the shell and the permission engine; the engine decides per mode what asks
 	// (perms.Engine.Decide). Plan is read-only, with neither.
+	kitNotice := "" // EditKit.Notice, shown with the first turn's other notices
 	if created.Mode != proto.ModePlan {
 		if c.opt.Edit == nil {
 			unreg()
@@ -1033,6 +1037,7 @@ func (c *Core) build(id proto.SessionID, log *store.Log, ws *tools.Workspace, cr
 			unreg()
 			return nil, fmt.Errorf("%s mode: %w", created.Mode, err)
 		}
+		kitNotice = kit.Notice
 		to = tools.Options{Searcher: searcher, Symbols: symbols, Write: true, Shell: kit.Shell, Done: c.opt.EditTask,
 			EditMessages: c.opt.EditMessages, RefuseDuplicateEdits: c.opt.RefuseDuplicateEdits, LineEdits: c.opt.EditLines,
 			CurrentSymbol: c.currentSymbol(ws.Root(), symbols), EditTolerances: c.opt.EditTolerances, LeanResults: c.opt.LeanResults,
@@ -1061,9 +1066,11 @@ func (c *Core) build(id proto.SessionID, log *store.Log, ws *tools.Workspace, cr
 		to.Subagent = c.subagent(id, ws, created)
 		cfg.Tools = tools.New(to)
 	}
-	var notices []string // the scan's warnings about what loads into the first prompt (window.ScanNotice), "" for a clean file
+	// notices are for the owner at a new session's first turn: the repository's, the edit kit's, and the scan's warnings
+	// about what loads into the first prompt (window.ScanNotice); "" for none.
+	var notices []string
 	if history == nil {
-		notices = append(notices, repoNotice)
+		notices = append(notices, repoNotice, kitNotice)
 		if repoEv != nil { // a reopened session's log has it already
 			if _, err := log.Append(proto.EvRepoTrusted, 0, *repoEv); err != nil {
 				unreg()

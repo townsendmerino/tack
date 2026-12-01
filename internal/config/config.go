@@ -314,8 +314,8 @@ type Run struct {
 	WidenRepeats bool `toml:"widen_repeats"`
 	// CodeMode gives sessions run_script: one Starlark script calling the read-only tools (read, glob, grep, search,
 	// symbol and the like) as functions, of which only what it prints returns (tools.Options.CodeMode;
-	// task-harness-article-ideas-2026-11.md §1). Each call inside counts toward the turn's tool-call budget. Default off,
-	// and not an E1 arm setting until a screen registers it.
+	// task-harness-article-ideas-2026-11.md §1). Each call inside counts toward the turn's tool-call budget. Default off;
+	// an E1 arm setting for C17 (calibration pre-registration §23).
 	CodeMode bool `toml:"code_mode"`
 	// InjectContext puts the code ken finds for a session's first prompt, up to 1,600 tokens, into its first message
 	// (core.Options.InjectContext; calibration §13.1). Without [ken], tack opens ken's index in bm25 mode for it, at the
@@ -356,11 +356,16 @@ const DefaultProfile = "bundle-v1"
 // Profiles are the named profiles, each the [run] settings it turns on; a setting it does not list stays as the file
 // sets it. bundle-v1 is the bundle as calibration §12.25 adopted it, on the evidence of
 // docs/measurements/e1-calibration-c6-powered-2026-10-31.md; a profile, once measured, is never edited: a changed
-// combination is a new name. none is the do-nothing arm, which the E1 runners pin (pilot.TackConfig).
+// combination is a new name. none is the do-nothing arm, which the E1 runners pin (pilot.TackConfig). interactive-v1 is
+// bundle-v1 plus lean_results, mask_observations and summarize, for the owner's TUI and daemon sessions
+// (docs/design/proposal-interactive-profile-2026-12.md, decided 2026-12-01): each of the three was screened on one-turn
+// tasks only, so it is chosen by name, never a default, and in no eval arm.
 var Profiles = map[string][]string{
 	"none": nil,
 	"bundle-v1": {"fit_window", "stop_repeats", "result_notes", "instructions_head", "refuse_duplicate_edits", "verify_done",
 		"edit_tolerances"},
+	"interactive-v1": {"fit_window", "stop_repeats", "result_notes", "instructions_head", "refuse_duplicate_edits", "verify_done",
+		"edit_tolerances", "lean_results", "mask_observations", "summarize"},
 }
 
 // profileFields are the settings a profile may name, by their [run] key.
@@ -369,6 +374,7 @@ func (r *Run) profileFields() map[string]*bool {
 		"fit_window": &r.FitWindow, "stop_repeats": &r.StopRepeats, "result_notes": &r.ResultNotes,
 		"instructions_head": &r.InstructionsHead, "refuse_duplicate_edits": &r.RefuseDuplicateEdits,
 		"verify_done": &r.VerifyDone, "edit_tolerances": &r.EditTolerances,
+		"lean_results": &r.LeanResults, "mask_observations": &r.MaskObservations, "summarize": &r.Summarize,
 	}
 }
 

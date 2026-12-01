@@ -248,6 +248,10 @@ func TestArmsResolveAsRegistered(t *testing.T) {
 		t.Error("fit_reply_1024 is not an arm setting")
 	}
 	arms["C16 B"] = append(slices.Clone(bundle), "fit_reply_1024")
+	if !RunSettings["code_mode"] {
+		t.Error("code_mode is not an arm setting")
+	}
+	arms["C17 B"] = append(slices.Clone(bundle), "code_mode")
 	for name, settings := range arms {
 		out := t.TempDir()
 		p := filepath.Join(out, "config.toml")
@@ -278,5 +282,16 @@ func TestArmsResolveAsRegistered(t *testing.T) {
 			t.Errorf("arm %q resolves to %v, best_of %d, fit_reply_tokens %d; registered %v, best_of %d, fit_reply_tokens %d",
 				name, got, c.Run.BestOf, c.Run.FitReplyTokens, want, bestOf, fitReply)
 		}
+	}
+}
+
+// TestInteractiveProfileIsNoArm: interactive-v1 is a profile for the owner's own sessions, not an arm setting; and an arm
+// config, which pins its profile, resolves the same whatever profiles exist (TestArmsResolveAsRegistered).
+func TestInteractiveProfileIsNoArm(t *testing.T) {
+	if RunSettings["interactive-v1"] || RunSettings["profile"] {
+		t.Fatal("a profile is an arm setting")
+	}
+	if !strings.Contains(TackConfig(Server{BaseURL: "http://127.0.0.1:1", Model: "qwen"}, t.TempDir()), `profile = "none"`) {
+		t.Error("an arm config does not pin the do-nothing profile")
 	}
 }

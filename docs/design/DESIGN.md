@@ -524,6 +524,11 @@ Around the turn:
   set. A measured profile is never edited; a changed combination gets a new name. The E1 runners pin `none` and name
   each arm's settings, so a re-run of a registered arm builds the request it did (design review §5.6; Francis,
   2026-11-30).
+  - **`interactive-v1`** is `bundle-v1` plus `lean_results`, `mask_observations` and `summarize`, for the owner's
+    TUI and daemon sessions, where each turn starts from the turns before it (`docs/design/proposal-interactive-profile-2026-12.md`;
+    Francis, 2026-12-01). It is chosen by name (`[run] profile = "interactive-v1"`), is never a default and is in no
+    eval arm: the three were screened on one-turn tasks only, and no interactive measurement exists. Explicit settings
+    still override it. The window is the server's, not the profile's.
   - **Instructions.** With no `--instructions`, a `tack run` under `instructions_head`, from the profile or the file,
     loads the instruction file's budgeted head, as the measured runs did (they passed `--instructions whole` with it on;
     `internal/eval/pilot/tack.go:RunTack` always passes it, so the arms' requests are unchanged:
@@ -1027,7 +1032,11 @@ tool-use smoke set compares this merged set against the split one before it is f
     - Denied: everything else, the owner's other repositories included. Any path's metadata can still be read,
       since paths are resolved through their parents.
     - **A consequence:** a `go.work` that uses a checkout outside the workspace does not build in the sandbox
-      unless that checkout is in `[sandbox] read`.
+      unless that checkout is in `[sandbox] read`. So when the `go.work` Go would use (the workspace's, or the
+      nearest above it) names a directory outside both, tack's commands run with `GOWORK=off`: the workspace's
+      `go.mod` and its pinned versions, as CI builds it. The owner gets a note at the session's first turn naming
+      the directory and the `[sandbox] read` entry that would let builds use it (`cmd/tack/gowork.go:goWorkEnv`). The
+      sandbox is never widened for a `go.work`: it is a file in or above the workspace, and content grants nothing.
     - **Why:** an E1 run's `bash` could read the E1 mirrors (fix commits and oracle tests), the task file and other
       runs' records, which no measured run may see (coordinator's audit, 2026-10-31).
     - **The escape tests:** reading or listing another repository outside the workspace, and, through `RunPilot`,
