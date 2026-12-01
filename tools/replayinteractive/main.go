@@ -518,13 +518,14 @@ func checkValidity(rs *recSession, r *result, window, edge int) validity {
 		if i < len(r.ends) {
 			v.stopsRepl = append(v.stopsRepl, r.ends[i])
 		}
-		// A turn whose recorded prompt came within edge percent of the window cannot be called either way by an estimate of
-		// the prompt: it is left out of the comparison, and named.
+		// A turn that ended normally with a recorded prompt within edge percent of the window cannot be called either way by
+		// an estimate of the prompt: it is left out of the comparison, and named. A turn that ended window_full is always
+		// compared: the replay must end it so too.
 		peak := 0
 		for _, q := range t.reqs {
 			peak = max(peak, q.prompt)
 		}
-		if edge > 0 && peak*100 >= (100-edge)*window {
+		if edge > 0 && t.stop == proto.StopEndTurn && peak*100 >= (100-edge)*window {
 			v.edgeTurns = append(v.edgeTurns, i+1)
 			continue
 		}

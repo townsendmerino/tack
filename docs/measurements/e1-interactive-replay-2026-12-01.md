@@ -51,7 +51,7 @@ the log, `end_turn`), and the replay's estimate put it over, `window_full`. Unde
 the first session.** That is the rule, and it stands as written.
 
 **An amendment made after that read, not registered in advance, so it is labelled wherever it is used:** `-knife-edge 3`
-leaves out of the comparison of endings a turn whose recorded prompt came within 3% of the window, because an estimate of
+leaves out of the comparison of endings a turn that ended `end_turn` with a recorded prompt within 3% of the window (a turn that ended `window_full` is always compared), because an estimate of
 the prompt cannot call such a turn either way (the replay's median prompt error is a few hundred tokens, 2% of 16,384). The
 first session's arm B rows are shown under it and marked so; the second session's are as registered.
 - **The summarizer** is answered with a summary of 3,270 bytes carrying the seven headings: the median body of C12's 295

@@ -284,6 +284,11 @@ func TestKnifeEdgeTurnIsLeftOutOfTheEndings(t *testing.T) {
 	if !v.sameStops || len(v.edgeTurns) != 1 || v.edgeTurns[0] != 2 {
 		t.Fatalf("edge 3: same %v, left out %v", v.sameStops, v.edgeTurns)
 	}
+	// A turn the log ended window_full is compared even at the edge: the replay must end it so too.
+	rs2 := &recSession{turns: []recTurn{{stop: "window_full", reqs: []recReq{{prompt: 16380}}}}}
+	if v := checkValidity(rs2, &result{ends: []string{"end_turn"}}, 16384, 3); v.sameStops || len(v.edgeTurns) != 0 {
+		t.Fatalf("a window_full turn was left out or its different ending missed: %+v", v)
+	}
 	r.ends[0] = "window_full" // a turn well inside the window that differs is still caught
 	if v := checkValidity(rs, r, 16384, 3); v.sameStops {
 		t.Fatal("edge 3: a different ending away from the edge went unnoticed")
