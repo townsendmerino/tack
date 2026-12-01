@@ -8,16 +8,17 @@ import (
 )
 
 // goWorkEnv is the session's view of go.work, for the owner's note at its first turn: the decision goWorkEnvAt makes
-// for a command at the workspace root, where commands start. env is "GOWORK=off" when that command gets it, with note
+// for a command at the workspace root, where commands start, inheriting gowork (tack's $GOWORK as commands get it). env is "GOWORK=off" when that command gets it, with note
 // saying why and how to let builds use the go.work; both are "" when Go's own choice stands there. Callers take note
 // whatever env is: the contract is that a non-empty note is shown, and today it is set exactly when env is.
-func goWorkEnv(root string, read []string) (env, note string) {
-	return goWorkEnvAt(root, root, read, "")
+func goWorkEnv(root string, read []string, gowork string) (env, note string) {
+	return goWorkEnvAt(root, root, read, gowork)
 }
 
 // goWorkEnvAt decides the GOWORK a sandboxed command gets when it starts in dir, in the workspace at root, by Go's own
-// rule: Go uses $GOWORK when it is set (gowork, the value the command inherits; "off" uses none), and otherwise the first
-// go.work it finds walking up from the command's directory. It reads that file and loads every module its use lines
+// rule: Go uses $GOWORK when it is set (gowork, the value the command will see; "off" uses none, and a relative path is
+// an error Go reports itself, so it is left alone), and otherwise the first go.work it finds walking up from the
+// command's directory. It reads that file and loads every module its use lines
 // name and every local directory its replace lines point at; a go.work outside the workspace, or naming a directory the
 // sandbox cannot read, would make the build fail on a refused read.
 //
@@ -26,8 +27,9 @@ func goWorkEnv(root string, read []string) (env, note string) {
 // readable, inside root or under one of read (the owner's own [sandbox] read), it returns "" and Go's choice stands.
 // Otherwise it returns "GOWORK=off" for this command alone, so its builds use the module's go.mod and its pinned
 // versions, as CI builds them, and a note naming the path left out and the [sandbox] read entry that would let builds
-// use it. It decides from the directory the command starts in: a command that changes directory partway (cd sub && go
-// build) keeps that decision. root, read and dir are compared as real paths.
+// use it. It decides from the directory the command starts in and the GOWORK it starts with: a command that changes
+// either partway (cd sub && go build, export GOWORK=...) is not seen, a known limit (DESIGN §6.6); the shell is not
+// parsed for it. root, read and dir are compared as real paths.
 func goWorkEnvAt(dir, root string, read []string, gowork string) (env, note string) {
 	root = realPath(root)
 	readable := func(p string) bool {
@@ -43,13 +45,10 @@ func goWorkEnvAt(dir, root string, read []string, gowork string) (env, note stri
 	}
 	var path string
 	switch {
-	case gowork == "off":
+	case gowork == "off", gowork != "" && !filepath.IsAbs(gowork):
 		return "", ""
 	case gowork != "":
 		path = gowork
-		if !filepath.IsAbs(path) {
-			path = filepath.Join(dir, path)
-		}
 	default:
 		p, ok := findGoWork(realPath(dir))
 		if !ok {

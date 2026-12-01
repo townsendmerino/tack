@@ -1025,13 +1025,18 @@ tool-use smoke set compares this merged set against the split one before it is f
       since paths are resolved through their parents.
     - **A consequence:** a `go.work` that uses a checkout outside the workspace does not build in the sandbox unless
       that checkout is in `[sandbox] read`. So tack decides `GOWORK` for each command by Go's own rule, from the
-      directory the command starts in: the inherited `$GOWORK` if set, else the first `go.work` walking up from that
-      directory. When that file, or a directory it names, is outside both, that one command runs with `GOWORK=off`:
-      the module's `go.mod` and its pinned versions, as CI builds it; other commands are unchanged. A command that
-      `cd`s partway keeps the decision made where it started (`cmd/tack/gowork.go:goWorkEnvAt`, through
-      `internal/shell.Session.EnvFor`). The owner gets a note at the session's first turn when the workspace root's own
-      lookup is cut off, naming the directory and the `[sandbox] read` entry that would let builds use it
-      (`cmd/tack/gowork.go:goWorkEnv`). The sandbox is never widened for a `go.work`: it is a file in or above the
+      directory the command starts in and the `GOWORK` it would start with (an earlier command's export, else the one
+      tack's commands inherit): an absolute `$GOWORK` names the file, `off` uses none, a relative one is left for Go to
+      refuse, and otherwise the first `go.work` walking up from that directory. When that file, or a directory it names,
+      is outside both, that one command runs with `GOWORK=off`: the module's `go.mod` and its pinned versions, as CI
+      builds it. Other commands, and the saved exports, are unchanged (`cmd/tack/gowork.go:goWorkEnvAt`, through
+      `internal/shell.Session.EnvFor`).
+    - **A known limit:** a command that changes directory or `GOWORK` partway (`cd examples && go build` from the
+      root) is decided where it started, and so can still hit a refused read. The shell is not parsed for it. A build
+      check that fails this way is named as the environment's, with the advice to build with `GOWORK=off`
+      (`internal/shell.EnvironmentFailure`).
+    - The owner gets a note at the session's first turn when the workspace root's own lookup is cut off, naming the
+      directory and the `[sandbox] read` entry that would let builds use it (`cmd/tack/gowork.go:goWorkEnv`). The sandbox is never widened for a `go.work`: it is a file in or above the
       workspace, and content grants nothing.
     - **Why:** an E1 run's `bash` could read the E1 mirrors (fix commits and oracle tests), the task file and other
       runs' records, which no measured run may see (coordinator's audit, 2026-10-31).

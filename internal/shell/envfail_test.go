@@ -1,6 +1,9 @@
 package shell
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // TestEnvironmentFailure: the environment is blamed only on evidence the code cannot produce: tack's shell finding no
 // program, the sandbox refusing an exec (126, operation not permitted), or the Go toolchain's own unindented "go: "
@@ -21,6 +24,7 @@ func TestEnvironmentFailure(t *testing.T) {
 		{"a test's own exec, indented", Result{Exit: 1, Output: "    w_test.go:9: fork/exec /bin/x: operation not permitted\nFAIL"}, false},
 		{"126, the words indented in a test's output", Result{Exit: 126, Output: "    w_test.go:9: open /x: operation not permitted"}, false},
 		{"a script without its execute bit", Result{Exit: 126, Output: "bash: ./scripts/test.sh: Permission denied"}, false},
+		{"a go.work the sandbox cannot read", Result{Exit: 1, Output: "go: open /Users/o/tmcode/go.work: operation not permitted"}, true},
 		{"toolchain refused", Result{Exit: 1, Output: "go: creating work dir: mkdir /var/folders/x/go-build1: operation not permitted"}, true},
 		{"module download", Result{Exit: 1, Output: "go: downloading example.com/m v1.0.0\ngo: example.com/m@v1.0.0: Get \"https://proxy.golang.org/...\": dial tcp: lookup proxy.golang.org: no such host"}, true},
 		{"a test's own denial", Result{Exit: 1, Output: "--- FAIL: TestWrite (0.00s)\n    w_test.go:9: open /etc/x: operation not permitted\nFAIL\nFAIL\tm\t0.01s"}, false},
@@ -36,5 +40,11 @@ func TestEnvironmentFailure(t *testing.T) {
 		if got := EnvironmentFailure(c.r); (got != "") != c.env {
 			t.Errorf("%s: %q, want environment=%v", c.name, got, c.env)
 		}
+	}
+	if got := EnvironmentFailure(Result{Exit: 1, Output: "go: open /Users/o/tmcode/go.work: operation not permitted"}); !strings.Contains(got, "GOWORK=off") {
+		t.Errorf("a refused go.work: %q; want it to say GOWORK=off", got)
+	}
+	if got := EnvironmentFailure(Result{Exit: 1, Output: "go: creating work dir: mkdir /x: operation not permitted"}); strings.Contains(got, "GOWORK") {
+		t.Errorf("a refusal not about go.work: %q; want no GOWORK hint", got)
 	}
 }

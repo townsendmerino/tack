@@ -46,6 +46,7 @@ type State struct {
 type request struct {
 	Command     string         `json:"command"`
 	State       State          `json:"state"`
+	EnvAfter    []string       `json:"env_after,omitempty"` // NAME=value for this command, over State.Env; never saved in it
 	Root        string         `json:"root"`
 	Approved    []string       `json:"approved"`    // programs approval saw, absolute and resolved
 	RunFlags    []string       `json:"run_flags"`   // "<program> <flag>" for run-program flags approval saw literally
@@ -113,10 +114,11 @@ type Session struct {
 	Sweep func(sandbox.Target) (sandbox.Report, error)
 	Group sandbox.Target
 	Env   []string
-	// EnvFor, when set, adds environment for one command, given the directory it starts in (the session's current
-	// directory): cmd/tack's GOWORK decision, which depends on that directory as Go's own go.work lookup does. nil adds
-	// none.
-	EnvFor func(dir string) []string
+	// EnvFor, when set, sets environment for one command, given the directory it starts in (the session's current
+	// directory) and getenv, the value of a name as the command would see it without EnvFor: an earlier command's
+	// export, else the command environment. Its NAME=value pairs win over both, for that command alone; they are not
+	// carried to the next. It is cmd/tack's GOWORK decision, which depends on both as Go's own go.work lookup does.
+	EnvFor func(dir string, getenv func(name string) string) []string
 
 	mu    sync.Mutex
 	state State
@@ -162,6 +164,23 @@ func (s *Session) run(ctx context.Context, command string, timeout time.Duration
 			}
 		}
 	}
+	// The child, and so every command, starts with the short environment (perms.CommandEnv), not tack's; s.Env is tack's own
+	// additions for the sandbox.
+	env := append(perms.CommandEnv(os.Environ(), s.Engine.EnvExtra), s.Env...)
+	if s.EnvFor != nil {
+		req.EnvAfter = s.EnvFor(s.state.Dir, func(name string) string {
+			if v, ok := s.state.Env[name]; ok {
+				return v
+			}
+			v := ""
+			for _, kv := range env { // the last wins, as in the child
+				if n, val, ok := strings.Cut(kv, "="); ok && n == name {
+					v = val
+				}
+			}
+			return v
+		})
+	}
 	req.Scope = s.Engine.ApprovalFor(command)
 	for _, r := range s.Engine.Rules {
 		req.Rules = append(req.Rules, r.String())
@@ -183,12 +202,7 @@ func (s *Session) run(ctx context.Context, command string, timeout time.Duration
 	cmd.Stdout, cmd.Stderr = out, out
 	cmd.ExtraFiles = []*os.File{wr}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	// The child, and so every command, starts with the short environment (perms.CommandEnv), not tack's; s.Env is tack's own
-	// additions for the sandbox.
-	cmd.Env = append(perms.CommandEnv(os.Environ(), s.Engine.EnvExtra), s.Env...)
-	if s.EnvFor != nil {
-		cmd.Env = append(cmd.Env, s.EnvFor(s.state.Dir)...)
-	}
+	cmd.Env = env
 	target := sandbox.Target{Mark: sandbox.NewMark("c"), Since: time.Now()} // before the child exists
 	if s.Wrap != nil {
 		cmd = s.Wrap(cmd, s.Group.Mark, target.Mark)
@@ -304,6 +318,7 @@ func run(req request, out io.Writer) reply {
 	for k, v := range req.State.Env {
 		env = append(env, k+"="+v)
 	}
+	env = append(env, req.EnvAfter...)
 	r, err := interp.New(
 		interp.Dir(req.State.Dir),
 		interp.Env(expand.ListEnviron(env...)),
@@ -348,6 +363,16 @@ func run(req request, out io.Writer) reply {
 			delete(rep.State.Env, k)
 		case v.Exported && v.Kind == expand.String:
 			rep.State.Env[k] = v.Str
+		}
+	}
+	for _, kv := range req.EnvAfter { // this command's alone: what it did not change itself goes back to what was saved
+		k, val, _ := strings.Cut(kv, "=")
+		if v := r.Vars[k]; v.IsSet() && v.Kind == expand.String && v.Str == val {
+			if old, ok := req.State.Env[k]; ok {
+				rep.State.Env[k] = old
+			} else {
+				delete(rep.State.Env, k)
+			}
 		}
 	}
 	return rep
