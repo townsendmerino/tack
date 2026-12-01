@@ -467,14 +467,16 @@ func TestAStartThatFailsClearsEnding(t *testing.T) {
 	f.prompt(t, sid, "first")
 	f.waitTurnEnd(t)
 
+	s.mu.Lock()
+	s.ending = 11
+	s.mu.Unlock()
+	if _, err := s.queueFollowup(text("refused"), false, false); err != nil {
+		t.Fatal(err)
+	}
 	other, err := f.core.opt.Store.OpenLog(sid) // as tack rewind would, between turns
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.mu.Lock()
-	s.ending = 11
-	s.mu.Unlock()
-	s.queueFollowup(text("refused"), false, false)
 	f.core.afterTurn(s, proto.StopEndTurn, 11, nil)
 	other.Close()
 	s.mu.Lock()
@@ -695,5 +697,96 @@ func (f *fixture) drain(t *testing.T) []proto.Event {
 		case <-time.After(300 * time.Millisecond):
 			return out
 		}
+	}
+}
+
+// TestARefusedSendNothingWillRetryWaits: a session/followup send refused at the turn's start (the log held by another
+// opener) with no turn running or ending goes back waiting, since no afterTurn would start it; nothing starts on its own.
+func TestARefusedSendNothingWillRetryWaits(t *testing.T) {
+	f := newFixture(t, goinfertest.Says("one"), goinfertest.Says("two"))
+	sid := f.session(t)
+	f.client.Call(proto.MethodSessionSubscribe, proto.SessionSubscribeParams{Session: sid}, nil)
+	s := f.sessionOf(t, sid)
+	f.prompt(t, sid, "first")
+	f.waitTurnEnd(t)
+	s.queueFollowup(text("stranded?"), false, false)
+	other, err := f.core.opt.Store.OpenLog(sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = f.client.Call(proto.MethodSessionFollowup, proto.SessionFollowupParams{Session: sid, ID: "f1", Action: proto.FollowupSend}, nil)
+	other.Close()
+	if codeOf(err) != proto.CodeBusy {
+		t.Fatalf("a send while the log is held: %v; want busy", err)
+	}
+	s.mu.Lock()
+	waiting := len(s.queue.items) == 1 && s.queue.items[0].waiting
+	s.mu.Unlock()
+	if !waiting {
+		t.Fatalf("the refused follow-up: %+v; want it back, waiting", s.queue.items)
+	}
+	f.noTurnStarts(t, "a refused follow-up started on its own")
+}
+
+// TestAQueuedPromptIsRefusedAsAPromptWouldBe: a queued prompt with no text, or while the daemon is halted or draining, is
+// refused before it joins the queue, even while a turn runs; and one whose followup.queued cannot be written (the log
+// held by another opener) is refused as busy and leaves nothing queued.
+func TestAQueuedPromptIsRefusedAsAPromptWouldBe(t *testing.T) {
+	m := holdFirst(goinfertest.Says("first"))
+	f := newFixtureOn(t, m)
+	sid := f.session(t)
+	f.client.Call(proto.MethodSessionSubscribe, proto.SessionSubscribeParams{Session: sid}, nil)
+	s := f.sessionOf(t, sid)
+	var once sync.Once
+	release := func() { once.Do(func() { close(m.release) }) }
+	t.Cleanup(release) // a failing check below must not leave the model's request held
+	f.prompt(t, sid, "first task")
+	<-m.started
+	queue := func(s string) error {
+		return f.client.Call(proto.MethodSessionPrompt, proto.SessionPromptParams{Session: sid, Content: text(s), Queue: true}, nil)
+	}
+	if err := queue("  \n"); codeOf(err) != proto.CodeInvalidParams {
+		t.Errorf("a blank follow-up: %v; want invalid params", err)
+	}
+	f.core.mu.Lock()
+	f.core.draining = true
+	f.core.mu.Unlock()
+	if err := queue("while draining"); codeOf(err) != proto.CodeShuttingDown {
+		t.Errorf("while draining: %v; want shutting down", err)
+	}
+	f.core.mu.Lock()
+	f.core.draining, f.core.halted = false, &proto.DaemonHalted{Trigger: "test"}
+	f.core.mu.Unlock()
+	if err := queue("while halted"); codeOf(err) != proto.CodeHalted {
+		t.Errorf("while halted: %v; want halted", err)
+	}
+	f.core.mu.Lock()
+	f.core.halted = nil
+	f.core.mu.Unlock()
+	s.mu.Lock()
+	queued := len(s.queue.items)
+	s.mu.Unlock()
+	if queued != 0 {
+		t.Fatalf("%d refused follow-ups were queued", queued)
+	}
+	release()
+	f.waitTurnEnd(t)
+
+	// The log held by another opener while a turn ends: the follow-up cannot be recorded, so it is refused, not queued.
+	other, err := f.core.opt.Store.OpenLog(sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	s.ending = 99
+	s.mu.Unlock()
+	err = queue("unrecorded")
+	other.Close()
+	s.mu.Lock()
+	s.ending = 0
+	queued = len(s.queue.items)
+	s.mu.Unlock()
+	if codeOf(err) != proto.CodeBusy || queued != 0 {
+		t.Fatalf("a follow-up the log cannot take: %v, %d queued; want busy and none", err, queued)
 	}
 }

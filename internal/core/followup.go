@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/townsendmerino/tack/internal/proto"
 )
@@ -95,13 +96,13 @@ func (q *followups) remove(id string) (queuedFollowup, bool) {
 // cannot fall after the running turn's turn.end, which the turn records under wmu too. While a turn ends, the follow-up
 // joins the queue behind those already in it, and that turn's afterTurn starts the first. It returns the follow-up's id,
 // or "" when only was set and no turn ran or was ending, which the caller then starts at once.
-func (s *session) queueFollowup(content []proto.ContentBlock, only, waiting bool) string {
+func (s *session) queueFollowup(content []proto.ContentBlock, only, waiting bool) (string, error) {
 	s.wmu.Lock()
 	defer s.wmu.Unlock()
 	s.mu.Lock()
 	if only && !s.running && s.ending == 0 {
 		s.mu.Unlock()
-		return ""
+		return "", nil
 	}
 	// Queued while a turn that ended abnormally is ending: it waits, as what was queued before that end does, and the
 	// event says so, since the log shows it after the turn.end.
@@ -110,8 +111,13 @@ func (s *session) queueFollowup(content []proto.ContentBlock, only, waiting bool
 	f := queuedFollowup{id: fmt.Sprintf("f%d", s.queue.made), content: content, waiting: waiting}
 	s.queue.items = append(s.queue.items, f)
 	s.mu.Unlock()
-	s.appendAside(proto.EvFollowupQueued, proto.FollowupQueued{ID: f.id, Content: content, Waiting: waiting})
-	return f.id
+	if err := s.appendAside(proto.EvFollowupQueued, proto.FollowupQueued{ID: f.id, Content: content, Waiting: waiting}); err != nil {
+		s.mu.Lock()
+		s.queue.remove(f.id) // never queued, as the log says; unless a sender has it already, which starts it
+		s.mu.Unlock()
+		return "", err
+	}
+	return f.id, nil
 }
 
 // afterTurn runs as turn's goroutine ends, with its stop reason and left, the steering it ended before delivering.
@@ -125,7 +131,13 @@ func (s *session) queueFollowup(content []proto.ContentBlock, only, waiting bool
 // ending is never left behind after a normal end.
 func (c *Core) afterTurn(s *session, stop string, turn uint64, left []string) {
 	for _, t := range left {
-		s.queueFollowup([]proto.ContentBlock{proto.Text(t)}, false, true)
+		if _, err := s.queueFollowup([]proto.ContentBlock{proto.Text(t)}, false, true); err != nil {
+			// Not queued: say so with its text, so the user can send it again.
+			if ev, eerr := proto.NewEvent(0, time.Now(), proto.EvError, 0, proto.ErrorEvent{Class: "followup",
+				Message: "steering the turn ended before delivering could not be queued (" + err.Error() + "): " + t}); eerr == nil {
+				s.emit(ev)
+			}
+		}
 	}
 	start := normalStop(stop)
 	for {
@@ -149,8 +161,9 @@ func (c *Core) afterTurn(s *session, stop string, turn uint64, left []string) {
 // senders (afterTurn and a user's session/followup) never both start it, and records followup.resolved send before the
 // turn's user.message: a daemon that stops between the two leaves the follow-up resolved, so a reopened session never
 // runs it twice. A start that is refused puts it back where it was and records followup.queued again, with the same id
-// and its place (At), so the log still shows it waiting, in the same order; with waitIfRefused (afterTurn's own start,
-// which nothing would retry) it goes back waiting, for the user to send.
+// and its place (At), so the log still shows it waiting, in the same order. It goes back waiting, for the user to
+// send, when nothing would retry it: waitIfRefused (afterTurn's own start), or no turn running or ending, whose
+// afterTurn would see it (that turn's afterTurn may have run while it was out of the queue).
 func (c *Core) sendFollowup(s *session, id string, waitIfRefused bool) (int64, *proto.Error) {
 	s.mu.Lock()
 	i := slices.IndexFunc(s.queue.items, func(f queuedFollowup) bool { return f.id == id })
@@ -164,8 +177,8 @@ func (c *Core) sendFollowup(s *session, id string, waitIfRefused bool) (int64, *
 	s.recordAside(proto.EvFollowupResolved, proto.FollowupResolved{ID: id, Action: proto.FollowupSend})
 	res, perr := c.prompt(proto.SessionPromptParams{Session: s.id, Content: f.content})
 	if perr != nil {
-		f.waiting = f.waiting || waitIfRefused
 		s.mu.Lock()
+		f.waiting = f.waiting || waitIfRefused || (!s.running && s.ending == 0)
 		at := min(i, len(s.queue.items))
 		s.queue.items = slices.Insert(s.queue.items, at, f)
 		s.mu.Unlock()
