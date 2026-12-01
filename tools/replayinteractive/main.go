@@ -37,6 +37,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/townsendmerino/tack/internal/config"
 	"github.com/townsendmerino/tack/internal/loop"
 	"github.com/townsendmerino/tack/internal/models"
 	"github.com/townsendmerino/tack/internal/proto"
@@ -174,9 +175,12 @@ type scripted struct {
 	window  int
 	fit     fitPrompt
 	sumBody string
-	turn    []recReq
-	idx     int
-	bytes   []int // the wire bytes of each conversation request of the current turn
+	// cutAsRecorded keeps a recorded max_tokens reply as it was; see replayOpt.
+	cutAsRecorded bool
+	fast          int // summarizer requests answered
+	turn          []recReq
+	idx           int
+	bytes         []int // the wire bytes of each conversation request of the current turn
 }
 
 func (s *scripted) setTurn(t []recReq) {
@@ -204,6 +208,7 @@ func (s *scripted) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		in := s.fit.tokens(len(body))
 		if strings.HasSuffix(req.Model, "-fast") {
+			s.fast++
 			fmt.Fprint(w, goinfertest.SSEWithReuse("end_turn", in, 0, summaryBodyBytes/4,
 				proto.ModelBlock{Type: "text", Text: s.sumBody}))
 			return
@@ -213,9 +218,10 @@ func (s *scripted) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			rr := s.turn[s.idx]
 			s.idx++
 			stop := rr.stop
-			// A reply the log's server cut short at the window ended max_tokens, and the loop reads such a stop below
-			// max_tokens as window_full. Replayed where the window has room, the same words are a finished reply.
-			if stop == "max_tokens" && in+rr.output < s.window {
+			// A reply the log's server cut short at the window ended max_tokens with fewer output tokens than max_tokens, and
+			// the loop reads such a stop as window_full. Replayed where the window has room, the same words are a finished
+			// reply. A reply that used all of max_tokens was cut by that cap, not the window, and stays max_tokens.
+			if stop == "max_tokens" && !s.cutAsRecorded && rr.output < maxOutputTokens && in+rr.output < s.window {
 				stop = "end_turn"
 			}
 			fmt.Fprint(w, goinfertest.SSEWithReuse(stop, in, 0, rr.output, rr.reply...))
@@ -285,13 +291,66 @@ const headTokensPerByte = 0.30
 // arm is a set of context settings.
 type arm struct {
 	name                  string
+	fit, stop, notes      bool // fit_window, stop_repeats, result_notes
 	lean, mask, summarize bool
 }
 
+// notApplicable are the profile settings the replay has no counterpart for, with why. A profile setting in neither this
+// table nor armOf's switch is an error, so a profile that gains a setting cannot pass unnoticed (TestArmsAreTheProfiles).
+var notApplicable = map[string]string{
+	"instructions_head":      "the instruction head is a prompt prefix; the first message's padding stands for it",
+	"refuse_duplicate_edits": "the sessions were read-only: no edit is made",
+	"verify_done":            "the sessions were read-only: no change is made for done to verify",
+	"edit_tolerances":        "the sessions were read-only: no edit is made",
+}
+
+// armOf is the arm a named profile gives: the window-relevant settings of config.Profiles[profile].
+func armOf(label, profile string) (arm, error) {
+	on, ok := config.Profiles[profile]
+	if !ok {
+		return arm{}, fmt.Errorf("%q is not a profile", profile)
+	}
+	return armFromSettings(label, profile, on)
+}
+
+// armFromSettings is armOf over an explicit list of a profile's settings.
+func armFromSettings(label, profile string, on []string) (arm, error) {
+	a := arm{name: label + " (" + profile + ")"}
+	for _, k := range on {
+		switch k {
+		case "fit_window":
+			a.fit = true
+		case "stop_repeats":
+			a.stop = true
+		case "result_notes":
+			a.notes = true
+		case "lean_results":
+			a.lean = true
+		case "mask_observations":
+			a.mask = true
+		case "summarize":
+			a.summarize = true
+		default:
+			if _, ok := notApplicable[k]; !ok {
+				return arm{}, fmt.Errorf("profile %s names %q, which the replay neither applies nor lists as not applicable", profile, k)
+			}
+		}
+	}
+	return a, nil
+}
+
 var (
-	armA = arm{name: "A (bundle-v1)"}
-	armB = arm{name: "B (interactive-v1)", lean: true, mask: true, summarize: true}
+	armA = mustArm("A", "bundle-v1")
+	armB = mustArm("B", "interactive-v1")
 )
+
+func mustArm(label, profile string) arm {
+	a, err := armOf(label, profile)
+	if err != nil {
+		panic(err)
+	}
+	return a
+}
 
 // reqRow is one conversation request of a replay.
 type reqRow struct {
@@ -317,11 +376,23 @@ type result struct {
 	endAt    []int    // each turn's last request number
 	comps    []compaction
 	notShown int
+	fast     int     // summarizer requests the scripted server answered
 	finished [][]int // per turn, the byte size of each tool result the loop produced, in order
 }
 
+// replayOpt is what a replay takes beyond the session, arm and window.
+type replayOpt struct {
+	fit fitPrompt
+	// pad is bytes of filler appended to the first user message, standing for the instruction head.
+	pad int
+	// cutAsRecorded gives a recorded max_tokens reply as recorded. The default gives one the log's server cut at the window
+	// as a finished reply where the replay's window has room (scripted.ServeHTTP).
+	cutAsRecorded bool
+}
+
 // replay runs one session under one arm and window.
-func replay(ctx context.Context, rs *recSession, root string, a arm, window int, fit fitPrompt, pad int) (*result, error) {
+func replay(ctx context.Context, rs *recSession, root string, a arm, window int, o replayOpt) (*result, error) {
+	fit, pad := o.fit, o.pad
 	ws, err := tools.NewWorkspace(root)
 	if err != nil {
 		return nil, err
@@ -339,7 +410,7 @@ func replay(ctx context.Context, rs *recSession, root string, a arm, window int,
 	if err != nil {
 		return nil, err
 	}
-	sv := &scripted{window: window, fit: fit, sumBody: summaryBody(summaryBodyBytes)}
+	sv := &scripted{window: window, fit: fit, sumBody: summaryBody(summaryBodyBytes), cutAsRecorded: o.cutAsRecorded}
 	ts := httptest.NewServer(sv)
 	defer ts.Close()
 	res := &result{arm: a, window: window}
@@ -348,9 +419,11 @@ func replay(ctx context.Context, rs *recSession, root string, a arm, window int,
 	sess := loop.New(loop.Config{
 		Source: models.NewRemote("replay", ts.URL, "", "replay", nil), Tools: tools.New(opts), ReadLines: opts.WholeReadLines(),
 		WS: ws, Log: log, Blobs: st.Blobs,
-		Budget: loop.Budget{MaxRequests: 40, MaxToolCalls: 100, MaxWall: 30 * time.Minute, MaxTokens: maxOutputTokens,
-			TurnTokens: 1 << 30, MaxErrors: 8, SessionTokens: 1 << 30, SessionToolCalls: 1000},
-		FitWindow: true, StopRepeats: true, ResultNotes: true,
+		// The count and token budgets are lifted, so a replay's longer turns are not ended by them: the logged sessions' own
+		// stops were the window's. MaxWall and MaxErrors keep the product's defaults.
+		Budget: loop.Budget{MaxRequests: 1 << 20, MaxToolCalls: 1 << 20, MaxWall: 30 * time.Minute, MaxTokens: maxOutputTokens,
+			TurnTokens: 1 << 30, MaxErrors: 8, SessionTokens: 1 << 30, SessionToolCalls: 1 << 20},
+		FitWindow: a.fit, StopRepeats: a.stop, ResultNotes: a.notes,
 		MaskObservations: a.mask, Summarize: a.summarize,
 		Emit: func(ev proto.Event) {
 			v, err := ev.Decode()
@@ -401,6 +474,9 @@ func replay(ctx context.Context, rs *recSession, root string, a arm, window int,
 			res.endAt = append(res.endAt, 0)
 		}
 	}
+	sv.mu.Lock()
+	res.fast = sv.fast
+	sv.mu.Unlock()
 	return res, nil
 }
 
@@ -410,20 +486,39 @@ func replay(ctx context.Context, rs *recSession, root string, a arm, window int,
 // teach the fit the difference instead.
 func historyMatches(rs *recSession, r *result) []bool {
 	ok := make([]bool, len(r.rows))
-	prior := true // every result of the turns before this one matches
+	// priorOK[t]: every result of turns 0..t-1 has its recorded size.
+	priorOK := make([]bool, len(rs.turns)+1)
+	priorOK[0] = true
+	for t := range rs.turns {
+		var got []int
+		if t < len(r.finished) {
+			got = r.finished[t]
+		}
+		same := priorOK[t]
+		n := 0
+		for _, q := range rs.turns[t].reqs {
+			for _, rec := range q.results {
+				if n >= len(got) || got[n] != rec {
+					same = false
+				}
+				n++
+			}
+		}
+		priorOK[t+1] = same
+	}
 	idx := map[int]int{}
 	for i, row := range r.rows {
 		t := row.turn - 1
 		k := idx[row.turn]
 		idx[row.turn]++
-		if t >= len(rs.turns) || k >= len(rs.turns[t].reqs) {
+		if t < 0 || t >= len(rs.turns) || k >= len(rs.turns[t].reqs) {
 			continue
 		}
 		var got []int
 		if t < len(r.finished) {
 			got = r.finished[t]
 		}
-		same := prior
+		same := priorOK[t]
 		n := 0
 		for _, q := range rs.turns[t].reqs[:k] {
 			for _, rec := range q.results {
@@ -440,9 +535,9 @@ func historyMatches(rs *recSession, r *result) []bool {
 
 // fitFor replays arm A at the recorded window and fits the prompt map to the log's recorded prompts, from the requests
 // whose history matches the log (historyMatches), then replays again with that map, until it stops moving (at most four
-// passes), starting from a map through the log's first prompt: the loop's behavior depends on the map through the usage it reads, and that decides which results are cut. It
-// returns the map and how many requests it was fitted on.
-func fitFor(ctx context.Context, rs *recSession, root string, window int) (fitPrompt, int, int, error) {
+// passes), starting from a map through the log's first prompt. The loop's behavior depends on the map through the usage
+// it reads, which decides which results are cut. It returns the map, how many requests it was fitted on, and the padding.
+func fitFor(ctx context.Context, rs *recSession, root string, window int, asRecorded bool) (fitPrompt, int, int, error) {
 	// The instruction head the logged requests carried is not in the log, and fit_window reads bytes per token from the
 	// request and its prompt, so the head's size decides which results get cut. Take the padding, in steps of padStep
 	// bytes, at which arm A reproduces the most of the log's tool-result sizes (the smallest such padding on a tie); the
@@ -450,7 +545,7 @@ func fitFor(ctx context.Context, rs *recSession, root string, window int) (fitPr
 	f := fitPrompt{Slope: headTokensPerByte}
 	pad := 0
 	var b0 int
-	if first, err := replay(ctx, rs, root, armA, window, f, 0); err != nil {
+	if first, err := replay(ctx, rs, root, armA, window, replayOpt{fit: f, cutAsRecorded: asRecorded}); err != nil {
 		return f, 0, 0, err
 	} else if len(first.rows) > 0 {
 		b0 = first.rows[0].bytes
@@ -459,7 +554,7 @@ func fitFor(ctx context.Context, rs *recSession, root string, window int) (fitPr
 		best := -1
 		for cand := 0; cand <= padMax; cand += padStep {
 			g := fitPrompt{Slope: headTokensPerByte, Intercept: float64(rs.turns[0].reqs[0].prompt) - headTokensPerByte*float64(b0+cand)}
-			r, err := replay(ctx, rs, root, armA, window, g, cand)
+			r, err := replay(ctx, rs, root, armA, window, replayOpt{fit: g, pad: cand, cutAsRecorded: asRecorded})
 			if err != nil {
 				return f, 0, 0, err
 			}
@@ -470,7 +565,7 @@ func fitFor(ctx context.Context, rs *recSession, root string, window int) (fitPr
 	}
 	used := 0
 	for range 4 {
-		r, err := replay(ctx, rs, root, armA, window, f, pad)
+		r, err := replay(ctx, rs, root, armA, window, replayOpt{fit: f, pad: pad, cutAsRecorded: asRecorded})
 		if err != nil {
 			return f, used, pad, err
 		}
@@ -614,6 +709,7 @@ func run(args []string, w io.Writer) int {
 	windows := fs.String("windows", "16384,32768", "the windows to replay at, comma-separated")
 	recorded := fs.String("recorded", "", "each session's recorded window, comma-separated, in argument order")
 	edge := fs.Int("knife-edge", 0, "leave out of the comparison of turn endings a turn whose recorded prompt came within this percent of the window (0: compare every turn, as registered)")
+	asRecorded := fs.Bool("cut-replies-as-recorded", false, "give a recorded max_tokens reply as recorded, as the first version of this tool did (it reads such a reply as window_full wherever the window is)")
 	root := fs.String("root", "", "the workspace to run the tools on (default: each session's own)")
 	if err := fs.Parse(args); err != nil || fs.NArg() == 0 {
 		fmt.Fprintln(w, gate.Verdict(gate.Inconclusive, "replayinteractive: usage: [-windows A,B] -recorded A,B [-root DIR] SESSION..."))
@@ -642,6 +738,7 @@ func run(args []string, w io.Writer) int {
 	}
 	ctx := context.Background()
 	valid := true
+	var amended []string // turns left out of the comparison of endings by -knife-edge, per session
 	for i, path := range fs.Args() {
 		rs, err := readSession(path)
 		if err != nil {
@@ -649,19 +746,19 @@ func run(args []string, w io.Writer) int {
 			return 1
 		}
 		ws := cmpOr(*root, rs.root)
-		fit, nfit, pad, err := fitFor(ctx, rs, ws, recs[i])
+		fit, nfit, pad, err := fitFor(ctx, rs, ws, recs[i], *asRecorded)
 		if err != nil {
 			fmt.Fprintln(w, gate.Verdict(gate.Fail, "replayinteractive: "+err.Error()))
 			return 1
 		}
 		fmt.Fprintf(w, "\n## Session %s (%d turns, recorded window %d)\n\nprompt map: tokens = %.1f + %.4f * bytes, fitted on %d requests whose history matches the log; the first message is padded by %d bytes for the instruction head\n", rs.id, len(rs.turns), recs[i], fit.Intercept, fit.Slope, nfit, pad)
-		base, err := replay(ctx, rs, ws, armA, recs[i], fit, pad)
+		base, err := replay(ctx, rs, ws, armA, recs[i], replayOpt{fit: fit, pad: pad, cutAsRecorded: *asRecorded})
 		if err != nil {
 			fmt.Fprintln(w, gate.Verdict(gate.Fail, "replayinteractive: "+err.Error()))
 			return 1
 		}
 		v := checkValidity(rs, base, recs[i], *edge)
-		fmt.Fprintf(w, "\n### Validity: arm A at %d against the log\n\n- stop reasons: log %v, replay %v (same: %v; turns left out as within %d%% of the window: %v)\n- estimated prompt against the recorded one, %d paired requests: median error %d tokens, largest %d\n- tool-result byte sizes against the recorded ones: %d paired, %d differ, %d recorded with no replay counterpart\n",
+		fmt.Fprintf(w, "\n### Validity: arm A at %d against the log\n\n- stop reasons: log %v, replay %v (same: %v; turns left out as within %d%% of the window: %v)\n- prompt fit residuals, in-sample (the map is fitted to these recorded prompts, so they are not an accuracy), %d paired requests: median %d tokens, largest %d\n- tool-result byte sizes against the recorded ones: %d paired, %d differ, %d recorded with no replay counterpart\n",
 			recs[i], v.stopsLog, v.stopsRepl, v.sameStops, *edge, v.edgeTurns, v.paired, v.medErr, v.maxErr, v.resultsPaired, v.resultsDiffer, v.resultsMissing)
 		for _, d := range v.differing {
 			fmt.Fprintf(w, "  - %s\n", d)
@@ -670,9 +767,16 @@ func run(args []string, w io.Writer) int {
 			valid = false
 			fmt.Fprintln(w, "- **arm A does not reproduce the log's turn endings: no arm B row is read for this session.**")
 		}
+		if len(v.edgeTurns) > 0 {
+			amended = append(amended, fmt.Sprintf("%s turns %v", rs.id, v.edgeTurns))
+		}
+		arms := []arm{armA, armB}
+		if !v.sameStops {
+			arms = arms[:1] // no arm B row is read for a session whose arm A does not reproduce the log
+		}
 		for _, win := range wins {
-			for _, a := range []arm{armA, armB} {
-				r, err := replay(ctx, rs, ws, a, win, fit, pad)
+			for _, a := range arms {
+				r, err := replay(ctx, rs, ws, a, win, replayOpt{fit: fit, pad: pad, cutAsRecorded: *asRecorded})
 				if err != nil {
 					fmt.Fprintln(w, gate.Verdict(gate.Fail, "replayinteractive: "+err.Error()))
 					return 1
@@ -681,12 +785,25 @@ func run(args []string, w io.Writer) int {
 			}
 		}
 	}
-	if !valid {
-		fmt.Fprintln(w, gate.Verdict(gate.Inconclusive, "replayinteractive: arm A did not reproduce a log's turn endings"))
+	line := finalVerdict(valid, amended, *edge)
+	fmt.Fprintln(w, line)
+	if !valid || len(amended) > 0 {
 		return 1
 	}
-	fmt.Fprintln(w, gate.Verdict(gate.OK, "replayinteractive: replays done; arm A reproduces each log's turn endings"))
 	return 0
+}
+
+// finalVerdict is the command's last line. A pass is only the registered check passed: arm A reproduces every session's
+// turn endings with no turn left out. Passing only with turns left out by -knife-edge is an amendment, and is INCONCLUSIVE
+// so that it cannot be read as a pass.
+func finalVerdict(valid bool, amended []string, edge int) string {
+	switch {
+	case !valid:
+		return gate.Verdict(gate.Inconclusive, "replayinteractive: arm A did not reproduce a log's turn endings")
+	case len(amended) > 0:
+		return gate.Verdict(gate.Inconclusive, fmt.Sprintf("replayinteractive: arm A reproduces the log's turn endings only under -knife-edge %d, which left out %s: an amendment, not the registered check", edge, strings.Join(amended, "; ")))
+	}
+	return gate.Verdict(gate.OK, "replayinteractive: replays done; arm A reproduces each log's turn endings")
 }
 
 func cmpOr(a, b string) string {

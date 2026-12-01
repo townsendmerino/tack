@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/townsendmerino/tack/internal/config"
 	"github.com/townsendmerino/tack/internal/proto"
 )
 
@@ -73,6 +74,12 @@ func workspace(t *testing.T, n, lines int) (string, []string) {
 	return root, names
 }
 
+// withBundle is a with the bundle's window settings on, as the product's arms have them.
+func withBundle(a arm) arm {
+	a.fit, a.stop, a.notes = true, true, true
+	return a
+}
+
 func peak(r *result) int {
 	m := 0
 	for _, row := range r.rows {
@@ -124,13 +131,13 @@ func TestLeanResultsLowerThePrompt(t *testing.T) {
 	}
 	fit := fitPrompt{Slope: 0.25}
 	run := func(a arm) *result {
-		r, err := replay(context.Background(), rs, root, a, 1<<20, fit, 0)
+		r, err := replay(context.Background(), rs, root, a, 1<<20, replayOpt{fit: fit})
 		if err != nil {
 			t.Fatal(err)
 		}
 		return r
 	}
-	a1, a2, lean := run(armA), run(armA), run(arm{lean: true})
+	a1, a2, lean := run(armA), run(armA), run(withBundle(arm{lean: true}))
 	if peak(a1) != peak(a2) {
 		t.Fatalf("arm A twice: peaks %d and %d", peak(a1), peak(a2))
 	}
@@ -151,7 +158,7 @@ func TestSummaryFiresWhenMaskingCannotHelp(t *testing.T) {
 	}
 	fit := fitPrompt{Slope: 0.25}
 	const window = 16384
-	b, err := replay(context.Background(), rs, root, arm{summarize: true}, window, fit, 0)
+	b, err := replay(context.Background(), rs, root, withBundle(arm{summarize: true}), window, replayOpt{fit: fit})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,12 +169,16 @@ func TestSummaryFiresWhenMaskingCannotHelp(t *testing.T) {
 	if !contains(kinds, "summary") {
 		t.Fatalf("no summary compaction in %v (peak %d of %d); ends %v; rows %+v", kinds, peak(b), window, b.ends, b.rows)
 	}
-	a, err := replay(context.Background(), rs, root, armA, window, fit, 0)
+	a, err := replay(context.Background(), rs, root, armA, window, replayOpt{fit: fit})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(a.comps) != 0 {
 		t.Fatalf("arm A compacted: %v", a.comps)
+	}
+	// The summaries went to the summarizer's model (the -fast alias), and arm A made no such request.
+	if b.fast == 0 || a.fast != 0 {
+		t.Fatalf("summarizer requests: arm with summarize %d, arm A %d; want some, and none", b.fast, a.fast)
 	}
 }
 
@@ -187,7 +198,7 @@ func TestValidityNoticesADifferentEnding(t *testing.T) {
 	prompts := []int{400, 1000, 1600, 2200, 2500}
 	dir := logOf(t, root, names, prompts, "window_full")
 	rs, _ := readSession(dir)
-	r, err := replay(context.Background(), rs, root, armA, 100000, fitPrompt{Slope: 0.25}, 0)
+	r, err := replay(context.Background(), rs, root, armA, 100000, replayOpt{fit: fitPrompt{Slope: 0.25}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,6 +209,12 @@ func TestValidityNoticesADifferentEnding(t *testing.T) {
 	code := run([]string{"-windows", "100000", "-recorded", "100000", dir}, &out)
 	if code == 0 || !strings.Contains(out.String(), "VERDICT: INCONCLUSIVE") || !strings.Contains(out.String(), "no arm B row is read") {
 		t.Fatalf("exit %d, output:\n%s", code, out.String())
+	}
+	if strings.Contains(out.String(), "### B (") {
+		t.Fatalf("an arm B table was printed for a session whose arm A does not reproduce the log:\n%s", out.String())
+	}
+	if !strings.Contains(out.String(), "### A (") {
+		t.Fatalf("arm A's tables are missing:\n%s", out.String())
 	}
 }
 
@@ -236,7 +253,7 @@ func TestFitRecoversTheMapFromMatchingRows(t *testing.T) {
 		t.Fatal(err)
 	}
 	truth := fitPrompt{Intercept: 300, Slope: 0.3}
-	first, err := replay(context.Background(), rs, root, armA, 1<<20, truth, 0)
+	first, err := replay(context.Background(), rs, root, armA, 1<<20, replayOpt{fit: truth})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -249,7 +266,7 @@ func TestFitRecoversTheMapFromMatchingRows(t *testing.T) {
 			rs.turns[0].reqs[k].results[j] = first.finished[0][k+j]
 		}
 	}
-	got, n, pad, err := fitFor(context.Background(), rs, root, 1<<20)
+	got, n, pad, err := fitFor(context.Background(), rs, root, 1<<20, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -259,7 +276,7 @@ func TestFitRecoversTheMapFromMatchingRows(t *testing.T) {
 		t.Fatalf("fit %+v, padding %d, on %d rows; want about {300 0.3}, no padding, on %d", got, pad, n, len(first.rows))
 	}
 	rs.turns[0].reqs[2].results[0]++ // the log's third result differs from the replay's
-	r, err := replay(context.Background(), rs, root, armA, 1<<20, truth, 0)
+	r, err := replay(context.Background(), rs, root, armA, 1<<20, replayOpt{fit: truth})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -301,9 +318,9 @@ func TestKnifeEdgeTurnIsLeftOutOfTheEndings(t *testing.T) {
 // TestAReplyCutAtTheWindowIsNotCutWhereThereIsRoom: the log's last reply ended max_tokens because the window ran out. The
 // scripted server gives it as end_turn where the prompt and the reply fit the window, and as max_tokens where they do not.
 func TestAReplyCutAtTheWindowIsNotCutWhereThereIsRoom(t *testing.T) {
-	stopFor := func(window int) string {
+	stopFor := func(window, output int) string {
 		sv := &scripted{window: window, fit: fitPrompt{Slope: 0.25}}
-		sv.setTurn([]recReq{{stop: "max_tokens", output: 286, reply: []proto.ModelBlock{{Type: "text", Text: "the answer"}}}})
+		sv.setTurn([]recReq{{stop: "max_tokens", output: output, reply: []proto.ModelBlock{{Type: "text", Text: "the answer"}}}})
 		ts := httptest.NewServer(sv)
 		defer ts.Close()
 		body := `{"model":"replay","messages":[{"role":"user","content":"` + strings.Repeat("x", 3000) + `"}]}` // about 750 tokens
@@ -321,10 +338,72 @@ func TestAReplyCutAtTheWindowIsNotCutWhereThereIsRoom(t *testing.T) {
 		t.Fatalf("no stop reason in %s", b)
 		return ""
 	}
-	if got := stopFor(100000); got != "end_turn" {
+	if got := stopFor(100000, 286); got != "end_turn" {
 		t.Errorf("with room the reply stopped %q, want end_turn", got)
 	}
-	if got := stopFor(900); got != "max_tokens" { // 750 + 286 does not fit in 900
+	if got := stopFor(900, 286); got != "max_tokens" { // 750 + 286 does not fit in 900
 		t.Errorf("with the window gone the reply stopped %q, want max_tokens", got)
+	}
+	// A reply that used all of max_tokens was cut by that cap, not by the window, and stays max_tokens where there is room.
+	if got := stopFor(100000, maxOutputTokens); got != "max_tokens" {
+		t.Errorf("a reply that used the whole output cap stopped %q with room, want max_tokens", got)
+	}
+}
+
+// TestArmsAreTheProfiles: the arms are read from config.Profiles, so they cannot drift from what the profiles name, and a
+// profile setting the replay neither applies nor lists as not applicable is an error.
+func TestArmsAreTheProfiles(t *testing.T) {
+	a, err := armOf("A", "bundle-v1")
+	if err != nil || !(a.fit && a.stop && a.notes) || a.lean || a.mask || a.summarize {
+		t.Fatalf("bundle-v1: %+v, %v", a, err)
+	}
+	b, err := armOf("B", "interactive-v1")
+	if err != nil || !(b.fit && b.stop && b.notes && b.lean && b.mask && b.summarize) {
+		t.Fatalf("interactive-v1: %+v, %v", b, err)
+	}
+	if _, err := armOf("X", "no-such-profile"); err == nil {
+		t.Fatal("an unknown profile gave an arm")
+	}
+	if _, err := armFromSettings("X", "p", []string{"fit_window", "a_new_setting"}); err == nil {
+		t.Fatal("a profile setting the replay does not know was accepted")
+	}
+	for name, on := range config.Profiles {
+		if _, err := armFromSettings("X", name, on); err != nil {
+			t.Errorf("profile %s: %v", name, err)
+		}
+	}
+}
+
+// TestHistoryMatchesCarriesADifferenceIntoLaterTurns: one result that differs from the log in turn 1 takes out every row of
+// turn 2 (their history is no longer the log's), and the rows of turn 1 before it stay.
+func TestHistoryMatchesCarriesADifferenceIntoLaterTurns(t *testing.T) {
+	rs := &recSession{turns: []recTurn{
+		{reqs: []recReq{{results: []int{100}}, {results: []int{200}}}},
+		{reqs: []recReq{{results: []int{300}}, {results: []int{400}}}},
+	}}
+	rows := []reqRow{{turn: 1, n: 1}, {turn: 1, n: 2}, {turn: 2, n: 3}, {turn: 2, n: 4}}
+	same := &result{rows: rows, finished: [][]int{{100, 200}, {300, 400}}}
+	if got := historyMatches(rs, same); !(got[0] && got[1] && got[2] && got[3]) {
+		t.Fatalf("every result matches, rows %v", got)
+	}
+	diff := &result{rows: rows, finished: [][]int{{100, 150}, {300, 400}}} // turn 1's second result differs
+	got := historyMatches(rs, diff)
+	if !got[0] || !got[1] || got[2] || got[3] {
+		t.Fatalf("turn 1's second result differs: want rows [true true false false], got %v", got)
+	}
+}
+
+// TestKnifeEdgeVerdictIsNeverAPass: passing only with turns left out is INCONCLUSIVE and names the amendment; a plain
+// pass says PASS; a failed check says it did not reproduce.
+func TestKnifeEdgeVerdictIsNeverAPass(t *testing.T) {
+	if v := finalVerdict(true, nil, 0); !strings.Contains(v, "VERDICT: PASS") {
+		t.Errorf("registered pass: %s", v)
+	}
+	v := finalVerdict(true, []string{"s_x turns [3]"}, 3)
+	if !strings.Contains(v, "INCONCLUSIVE") || !strings.Contains(v, "-knife-edge 3") || !strings.Contains(v, "not the registered check") {
+		t.Errorf("amended pass: %s", v)
+	}
+	if v := finalVerdict(false, nil, 0); !strings.Contains(v, "INCONCLUSIVE") || !strings.Contains(v, "did not reproduce") {
+		t.Errorf("failed check: %s", v)
 	}
 }

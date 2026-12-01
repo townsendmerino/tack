@@ -27,10 +27,10 @@ check are the product's code, not a copy.
   **Amended again 2026-12-01, after a first run of the validity check and before any arm B row was read:** the line is
   fitted only on requests whose history matches the log (every earlier tool result has its recorded byte size, in this
   turn and the turns before it), because a row after a result that differs would teach the line the difference. The first
-  run fitted every row; its validity lines were: the first session's turn endings reproduced, with a median prompt error
+  run fitted every row; its validity lines were: the first session's turn endings reproduced, with a median prompt fit residual
   of 1,360 tokens (largest 5,199) and 7 of 26 tool results differing; the second session's turn endings not reproduced,
   because the replay's token budget (the product's per-turn default, which the log's prefix reuse had kept under) ended
-  its turns as `budget`. The budgets are now lifted (a replay has no reuse to credit), and the line is fitted as above.
+  its turns as `budget`. The token budgets were lifted then (a replay has no reuse to credit); after review the request and tool-call budgets are lifted too, so the replay's longer turns are not ended by them (`MaxWall` and `MaxErrors` keep the product's defaults). The line is fitted as above.
   **And a third time, again before any arm B row was read:** the second run fitted the first session on one request, because
   an intercept guess of 800 tokens put its first request above the log's 845 and the replay then cut results the log had
   whole. The fit now starts from a line through the log's first prompt before it is refined as above.
@@ -52,7 +52,7 @@ the first session.** That is the rule, and it stands as written.
 
 **An amendment made after that read, not registered in advance, so it is labelled wherever it is used:** `-knife-edge 3`
 leaves out of the comparison of endings a turn that ended `end_turn` with a recorded prompt within 3% of the window (a turn that ended `window_full` is always compared), because an estimate of
-the prompt cannot call such a turn either way (the replay's median prompt error is a few hundred tokens, 2% of 16,384). The
+the prompt cannot call such a turn either way (the replay's median prompt fit residual is a few hundred tokens, 2% of 16,384). The
 first session's arm B rows are shown under it and marked so; the second session's are as registered.
 - **The summarizer** is answered with a summary of 3,270 bytes carrying the seven headings: the median body of C12's 295
   summaries (`e1-calibration-c12-2026-11-30.md`'s runs). Its content is not a real summary.
@@ -69,7 +69,7 @@ For each of the 8 replays, per turn:
 
 **Validity check, reported first:** arm A at the recorded window (16,384 for the first session, 32,768 for the second)
 against the log: the same stop reason for each turn; the estimated prompt at each request against the recorded one
-(largest and median error); the tool-result sizes against the recorded ones (how many differ). If A does not reproduce
+(largest and median residual; in-sample, since the line is fitted to those prompts, so they are residuals and not an accuracy); the tool-result sizes against the recorded ones (how many differ). If A does not reproduce
 the log's turn endings, no B row is read, and the record says so.
 
 **Not reported as a finding:** any pass rate, any claim that B's answers would have been as good or better, and any time
@@ -89,12 +89,12 @@ it. Its rows below are shown under the labelled `-knife-edge 3` amendment and ar
 |---|---|---|
 | turn endings | log: end_turn, window_full, end_turn. Replay: end_turn, window_full, **window_full** (turn 3 only, at the edge) | log: end_turn, window_full. Replay: the same |
 | the window_full turn ends at | log request 17; replay request 10 | log request 49; replay request 47 |
-| estimated prompt against the log | 10 paired requests: median error 338 tokens, largest 762 | 47 paired: median 158, largest 643 |
+| prompt fit residual against the log (in-sample: the map is fitted to these prompts) | 10 paired requests: median 338 tokens, largest 762 | 47 paired: median 158, largest 643 |
 | tool-result sizes against the log | 20 paired, 1 differs (an 8,129-byte read the replay cut to 2,570); 6 of the log's results have no replay counterpart because the replay's turn 2 ended sooner | 46 paired, 3 differ (11,273 bytes against 11,189; a 1,826-byte result the replay replaced with a 50-byte note; a 103-byte note the replay wrote as 50) |
 | the prompt map | fitted on 3 requests; 250 bytes of padding | fitted on 9 requests; no padding |
 
 So arm A reproduces the log's kinds of ending, not their timing: **the first session's replay reaches the window seven
-requests earlier than the log did**, and every figure below carries the errors above (a few hundred tokens, 2 to 3% of the
+requests earlier than the log did**, and every figure below carries the fit residuals above, which are in-sample and so flatter the estimate (a few hundred tokens, 2 to 3% of the
 window).
 
 ### Arm B against arm A, same recorded calls, same window

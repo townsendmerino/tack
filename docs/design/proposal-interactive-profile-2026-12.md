@@ -133,7 +133,7 @@ Not measured, and what the decision turns on:
    logged sessions, at 16,384 and at 32,768, the profile's settings (`interactive-v1`) kept every request under 90% of
    the window and ended no turn `window_full`, where the bundle alone ended the first session's turn 2 at 16,384 and the
    second session's turn 2 at 32,768 `window_full`, and could not start the second session's turn 2 at 16,384. The
-   replay's prompt estimate is off by a few hundred tokens, the first session fails the registered validity check on a
+   replay's prompt map fits the recorded prompts to a few hundred tokens in-sample, the first session fails the registered validity check on a
    one-word turn at the window's edge (its rows are shown under a labelled amendment), and nothing is said about quality or
    time: the calls are the recorded model's and the summary is filler. So the mechanism fires and makes room; whether the
    answers stay good is item 3.
