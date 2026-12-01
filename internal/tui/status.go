@@ -135,8 +135,8 @@ func (s *Status) Apply(ev proto.Event) {
 		if s.Phase == PhaseSummarizing {
 			s.phase("")
 		}
-	case proto.ErrorEvent: // an error the loop will not retry ends what was in flight
-		if !e.Retrying {
+	case proto.ErrorEvent: // an error the loop will not retry ends what was in flight, but for a store error, which it goes on past
+		if !e.Retrying && e.Class != proto.ErrorClassStore {
 			s.stop()
 		}
 	case proto.TurnEnd, proto.DaemonHalted, proto.SessionHeld, proto.BudgetExceeded:
