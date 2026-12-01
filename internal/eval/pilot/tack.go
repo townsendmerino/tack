@@ -88,6 +88,7 @@ var RunSettings = map[string]bool{
 	"summary_retrieve":       true, // §18, C12's re-retrieval after a summary (needs summarize)
 	"fit_reply_1024":         true, // §22, C16's fit_window reply allowance of 1,024, written as fit_reply_tokens = 1024 (runValues)
 	"code_mode":              true, // §23, C17's code mode (run_script)
+	"code_mode_hint":         true, // §24, C18's system-prompt line naming run_script (with code_mode)
 }
 
 // runLines is the config lines that switch settings on, under the [run] table TackConfig ends with.
