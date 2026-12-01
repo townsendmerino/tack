@@ -143,7 +143,7 @@ var tackLayers = map[string]allow{
 		Imports: []string{"internal/proto"},
 	},
 	"internal/tools": {
-		Imports: []string{"internal/perms", "internal/server", "internal/shell"},
+		Imports: []string{"internal/perms", "internal/proto", "internal/server", "internal/shell"},
 	},
 	"internal/trust": {},
 	"internal/tui": {
