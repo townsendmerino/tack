@@ -130,6 +130,10 @@ type Config struct {
 	// successful edit or write: a go build, vet or test, another toolchain's build or test, or one of VerifyCommands
 	// (verify.go; calibration pre-registration §4.2).
 	VerifyDone bool
+	// Preflight, when set, runs once before the session's first turn sends anything: the workspace's build check in the
+	// sandbox (preflight.go). Its result is a preflight event in the log and never enters the conversation; an outcome of
+	// proto.PreflightEnvironment ends the turn StopEnvironment. nil runs none.
+	Preflight func(context.Context) proto.Preflight
 	// VerifyCommands are the workspace's own verification command lines, from the owner's config ([[verify]];
 	// config.Verify): a bash call running one counts as a verification, and a refusal of done asks for the first. They are
 	// parsed by Perms, as the calls are, and decide nothing about whether a call may run.
@@ -319,7 +323,7 @@ func (s *Session) Run(ctx context.Context) (string, error) {
 	cause := s.userSeq
 	first := s.turns == 0
 	s.turns++
-	start := s.cfg.Now()
+	start := s.cfg.Now() // before preflight: every way out, an early one too, measures from the turn's start
 	// turn.end is the turn's last act: once it is emitted the session may start the next turn (core's emitTurn), so
 	// nothing of this one may write shared state after it. ended keeps the deferred snapshot reset off that path.
 	ended := false
@@ -369,6 +373,15 @@ func (s *Session) Run(ctx context.Context) (string, error) {
 	}
 	if ctx.Err() != nil { // halted or cancelled before the turn began
 		return stopped()
+	}
+	env, err := s.preflight(ctx, first, cause)
+	switch {
+	case err != nil:
+		return fail("internal", err)
+	case ctx.Err() != nil: // halted or cancelled while the check ran: a cancel, whatever the check made of it
+		return stopped()
+	case env:
+		return end(proto.StopEnvironment)
 	}
 	bud := s.cfg.Budget
 	if err := bud.check(); err != nil {

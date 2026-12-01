@@ -35,8 +35,8 @@ import (
 
 // Exit codes for tack run: 0 the model finished; 1 an error or a cancel; 2 bad usage; 3 a budget tripped; 4 the answer
 // hit max_tokens; 5 tack is halted (tack halt); 7 the context window filled (6 is eval pilot's gated "not run"); 8 the
-// --preflight command failed, before any model request; 9 one call repeated unchanged until [run] stop_repeats ended the
-// turn.
+// --preflight command failed, or [run] preflight's build check failed for the environment, before any model request;
+// 9 one call repeated unchanged until [run] stop_repeats ended the turn.
 const (
 	exitOK         = 0
 	exitError      = 1
@@ -368,6 +368,13 @@ func ask(ctx context.Context, cl *core.Client, ws, question string, mode proto.M
 			fmt.Fprintf(stderr, "  %s, %d lines\n", e.Outcome, strings.Count(e.Result, "\n"))
 		case proto.Checkpoint:
 			warnNoRewind(stderr, noRewind, e.Unavailable)
+		case proto.Preflight:
+			switch e.Outcome {
+			case proto.PreflightEnvironment:
+				fmt.Fprintf(stderr, "tack: preflight %q failed, and not because of the code: %s; the turn ends before the model starts: %s\n", e.Command, e.Reason, oneLine(e.Output))
+			case proto.PreflightFailed:
+				fmt.Fprintf(stderr, "tack: preflight %q: the workspace does not build; the model starts with it as it is\n", e.Command)
+			}
 		case proto.ModelStatus:
 			if e.State == "loading" && e.Message != "" {
 				fmt.Fprintf(stderr, "tack: %s\n", e.Message)
@@ -462,6 +469,8 @@ func ask(ctx context.Context, cl *core.Client, ws, question string, mode proto.M
 		return exitWindowFull
 	case proto.StopRepeatLoop:
 		return exitRepeatLoop
+	case proto.StopEnvironment:
+		return exitPreflight
 	case proto.StopHalted:
 		return exitHalted
 	}

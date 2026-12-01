@@ -33,3 +33,20 @@ func TestDoctorBuildsInTheSandbox(t *testing.T) {
 		}
 	}
 }
+
+// TestDoctorMissingToolchainInTheSandbox: with no go on the PATH the sandbox's shell gets, the build check's failure is
+// the environment's, as tack's own shell reports a program it cannot find (shell.EnvironmentFailure), in a real
+// Seatbelt run, not a stand-in.
+func TestDoctorMissingToolchainInTheSandbox(t *testing.T) {
+	cfg := writeConfig(t, "http://127.0.0.1:1")
+	ws, _ := filepath.EvalSymlinks(t.TempDir())
+	if err := os.WriteFile(filepath.Join(ws, "go.mod"), []byte("module example.com/w\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", "/usr/bin:/bin") // go lives elsewhere on every machine this runs on
+	var stdout, stderr bytes.Buffer
+	dispatch([]string{"doctor", "-config", cfg, "-workspace", ws}, &stdout, &stderr)
+	if out := stdout.String(); !strings.Contains(out, "FAIL  build check: go build -o /dev/null ./...: the environment: a program it needs is not installed") {
+		t.Fatalf("want the environment named in\n%s\nstderr: %s", out, stderr.String())
+	}
+}
