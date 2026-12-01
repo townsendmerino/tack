@@ -99,6 +99,12 @@ func fakeGoinfer(args []string) {
 	admin.HandleFunc("POST /admin/models/load", func(w http.ResponseWriter, r *http.Request) {
 		var req struct{ Name string }
 		json.NewDecoder(r.Body).Decode(&req)
+		if d, err := time.ParseDuration(os.Getenv("TACK_FAKE_GOINFER_LOAD_SLEEP")); err == nil {
+			if m := os.Getenv("TACK_FAKE_GOINFER_LOAD_MARK"); m != "" {
+				os.WriteFile(m, nil, 0o644) // the load is under way
+			}
+			time.Sleep(d) // a large model's load
+		}
 		loaded = req.Name
 		fmt.Fprintf(os.Stderr, "  decode path: cuda-resident (int4)\n  fit: %d-token cap needs 0.9 GB KV\n", *ctxN)
 		fmt.Fprint(w, `{"status":"loaded"}`)
@@ -840,5 +846,60 @@ func TestARealTimedRunKeepsTackServeOff(t *testing.T) {
 	}
 	if stop3, refused := startTimedRun(t, l.path); stop3 == nil {
 		t.Fatalf("a timed run once tack serve stopped: refused %q; want it to hold the lock", refused)
+	}
+}
+
+// TestTheFrontAnswersDuringALoad: the supervisor holds its lock for the whole of a load (models.Supervisor.Ensure),
+// which for a large model is minutes. The front never calls the supervisor while holding its own lock, so during a
+// load the status route, a start, a model request and the idle tick all answer at once, and so does the status route
+// while a stop waits for the load to end.
+func TestTheFrontAnswersDuringALoad(t *testing.T) {
+	t.Setenv("TACK_FAKE_GOINFER_LOAD_SLEEP", "3s")
+	mark := filepath.Join(t.TempDir(), "loading")
+	t.Setenv("TACK_FAKE_GOINFER_LOAD_MARK", mark)
+	l := timingLock(t)
+	f, ts := newFront(t, time.Hour, l.setup(nil))
+	get(t, ts, "POST", "/tack/start", key)
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) { // not f.sup.Running: it waits out the load
+		if _, err := os.Stat(mark); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the load did not begin")
+		}
+	}
+	prompt := func(what string, call func() string) {
+		t.Helper()
+		done := make(chan string, 1)
+		go func() { done <- call() }()
+		select {
+		case got := <-done:
+			if !strings.Contains(got, "loading") {
+				t.Fatalf("%s during the load: %q; want loading", what, got)
+			}
+		case <-time.After(500 * time.Millisecond):
+			t.Fatalf("%s did not answer during the load", what)
+		}
+	}
+	prompt("the status route", func() string { _, body := get(t, ts, "GET", "/tack/status", key); return body })
+	prompt("a start", func() string { _, body := get(t, ts, "POST", "/tack/start", key); return body })
+	prompt("a model request", func() string { _, body := get(t, ts, "GET", "/v1/models", key); return body })
+	prompt("the idle tick", func() string { f.Tick(context.Background()); return string(f.Status().State) })
+	stopped := make(chan struct{})
+	go func() { f.Stop(); close(stopped) }()
+	time.Sleep(50 * time.Millisecond) // the stop is waiting on the supervisor
+	done := make(chan int, 1)
+	go func() { code, _ := get(t, ts, "GET", "/tack/status", key); done <- code }()
+	select {
+	case code := <-done:
+		if code != http.StatusOK {
+			t.Fatalf("the status route during a stop: %d", code)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("the status route did not answer while a stop waited for the load")
+	}
+	<-stopped
+	if n := len(l.loaders()); n != 0 {
+		t.Fatalf("loaders after the stop: %d; want none", n)
 	}
 }

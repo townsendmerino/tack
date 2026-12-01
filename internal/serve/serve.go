@@ -176,6 +176,11 @@ func busyMessage(err error) string {
 func (f *Front) load(ctx context.Context, cancel context.CancelFunc) {
 	defer cancel()
 	_, err := f.sup.Ensure(ctx)
+	// The supervisor is read before f.mu is taken: its lock can be held for minutes (a load, an unload), and f.mu is
+	// what every status request and every handler waits on.
+	child, _ := f.sup.Running()
+	plan, _ := f.sup.Plan()
+	base, key := f.sup.Endpoint()
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.stopping = nil
@@ -185,11 +190,9 @@ func (f *Front) load(ctx context.Context, cancel context.CancelFunc) {
 	if err != nil {
 		f.st = Status{State: Failed, Message: err.Error(), Model: f.o.Child.Model}
 		fmt.Fprintln(f.o.Log, "tack serve: the load failed:", err)
-		f.settleHoldLocked()
+		f.settleHoldLocked(child)
 		return
 	}
-	plan, _ := f.sup.Plan()
-	base, key := f.sup.Endpoint()
 	target, _ := url.Parse(base)
 	f.proxy = &httputil.ReverseProxy{FlushInterval: -1, Rewrite: func(r *httputil.ProxyRequest) {
 		r.SetURL(target)
@@ -222,7 +225,7 @@ func (f *Front) Tick(ctx context.Context) (exit bool) {
 		f.st, f.proxy = Status{State: Idle, Message: "unloaded after " + f.o.Child.IdleUnload.String() + " idle"}, nil
 		fmt.Fprintln(f.o.Log, "tack serve:", f.st.Message)
 	}
-	f.settleHoldLocked()
+	f.settleHoldLocked(child)
 	return f.st.State != Loading && f.st.State != Ready && !child && f.now().Sub(f.active) >= f.o.Child.IdleUnload
 }
 
@@ -235,8 +238,9 @@ func (f *Front) Stop() error {
 	f.st, f.proxy = Status{State: Idle}, nil
 	f.mu.Unlock()
 	err := f.sup.Stop()
+	child, _ := f.sup.Running()
 	f.mu.Lock()
-	f.settleHoldLocked()
+	f.settleHoldLocked(child)
 	f.mu.Unlock()
 	return err
 }
@@ -286,7 +290,7 @@ func (f *Front) serveAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		f.mu.Lock() // the child went away (it crashed): start again
 		f.st, f.proxy = Status{State: Idle}, nil
-		f.settleHoldLocked()
+		f.settleHoldLocked(false)
 		f.mu.Unlock()
 	}
 	st := f.Start()
@@ -380,20 +384,20 @@ func (f *Front) yield() bool {
 			fmt.Fprintln(f.o.Log, "tack serve: stopping the child:", err)
 		}
 	}
+	child, _ := f.sup.Running()
 	f.mu.Lock()
-	f.settleHoldLocked()
+	f.settleHoldLocked(child)
 	f.mu.Unlock()
 	return true
 }
 
 // settleHoldLocked ends the shared hold of the timing lock once no model is loading or loaded and the child has
 // stopped, so a timed run waiting for it starts on a box tack has left. A start in between keeps the hold for its own
-// load. f.mu is held.
-func (f *Front) settleHoldLocked() {
-	if f.release == nil || f.st.State == Loading || f.st.State == Ready {
-		return
-	}
-	if child, _ := f.sup.Running(); child {
+// load. child is whether the child was running, read by the caller before it took f.mu: the supervisor is never
+// called under f.mu. A stale true keeps the hold until a later call; a stale false is safe, since a start in between
+// has made the state Loading. f.mu is held.
+func (f *Front) settleHoldLocked(child bool) {
+	if f.release == nil || f.st.State == Loading || f.st.State == Ready || child {
 		return
 	}
 	if err := f.release(); err != nil {

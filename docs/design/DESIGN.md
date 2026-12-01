@@ -1618,7 +1618,10 @@ that led to this doc, where re-prefilling "only the stale spans" was floated.)
   - **So a timed run waits for as long as tack serve's model is loaded, with no bound** (the owner's decision, #271).
     The hold ends only when the model stops: after `[serve] idle_unload` without a request (15 minutes by default), or
     when tack serve exits. A session that keeps sending requests keeps the model loaded, and a timed run behind it
-    waits throughout. What the waiting run does, as read at goinfer d4e288def:
+    waits throughout. **Nothing in tack bounds that wait.** Every request to `/v1/` counts as use, including a
+    client's keep-alive traffic (a periodic `/v1/models` to keep a connection or the model warm), so such a client
+    keeps the hold for as long as it runs; `/tack/status` does not count. What the waiting run does, as read at goinfer
+    d4e288def:
     - `timing_lock.py run` refuses at once with exit 75; with `--wait S` it waits up to S seconds, then refuses with
       75.
     - `night.py serve`, the always-on runner, asks for the lock without waiting on every pass (every 30 s,
