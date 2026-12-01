@@ -1037,10 +1037,11 @@ func (c *Core) build(id proto.SessionID, log *store.Log, ws *tools.Workspace, cr
 		to.Subagent = c.subagent(id, ws, created)
 		cfg.Tools = tools.New(to)
 	}
-	var notices []string // for the owner at the first turn: the edit kit's, and the scan's warnings about what loads into the first prompt (window.ScanNotice); "" for none
-	notices = append(notices, kitNotice)
+	// notices are for the owner at a new session's first turn: the repository's, the edit kit's, and the scan's warnings
+	// about what loads into the first prompt (window.ScanNotice); "" for none.
+	var notices []string
 	if history == nil {
-		notices = append(notices, repoNotice)
+		notices = append(notices, repoNotice, kitNotice)
 		if repoEv != nil { // a reopened session's log has it already
 			if _, err := log.Append(proto.EvRepoTrusted, 0, *repoEv); err != nil {
 				unreg()
