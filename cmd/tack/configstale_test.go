@@ -125,3 +125,10 @@ func TestTackRunSetsNoProfileReport(t *testing.T) {
 		t.Errorf("coreOptions reported profile %q", got)
 	}
 }
+
+// TestNotRunningLineWithNoProfile: with no profile to name, the not-running line names none.
+func TestNotRunningLineWithNoProfile(t *testing.T) {
+	if line := notRunningLine(""); strings.Contains(line, "profile") || !strings.Contains(line, "not running") {
+		t.Errorf("%q", line)
+	}
+}

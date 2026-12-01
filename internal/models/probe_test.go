@@ -185,3 +185,15 @@ func TestProbeLoad(t *testing.T) {
 		t.Errorf("the load touched the daemon's directory: %v", err)
 	}
 }
+
+// TestLoadedLine: a loaded child's line is goinfer's fit line and decode path, then the window from its plan, or
+// "window unknown" when the plan reports none.
+func TestLoadedLine(t *testing.T) {
+	p := Plan{FitLine: "fit: 32768-token cap needs 1.8 GB KV", DecodePath: "cpu (int4)", ContextWindow: 32768}
+	if got, want := loadedLine(p), "fit: 32768-token cap needs 1.8 GB KV; decode path cpu (int4); window 32768 tokens"; got != want {
+		t.Errorf("%q, want %q", got, want)
+	}
+	if got := loadedLine(Plan{}); got != "loaded; goinfer printed no fit line; window unknown: goinfer did not report one" {
+		t.Errorf("no plan: %q", got)
+	}
+}

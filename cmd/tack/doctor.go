@@ -277,7 +277,12 @@ func daemonUp(stateDir string) string {
 	return ""
 }
 
-// notRunningLine is the doctor's daemon line with no daemon: the profile one started now would apply, from this config.
+// notRunningLine is the doctor's daemon line with no daemon: the profile one started now would apply, from this config,
+// when there is one to name.
 func notRunningLine(profile string) string {
-	return "not running; a client starts it when it needs one, with profile " + profile
+	line := "not running; a client starts it when it needs one"
+	if profile != "" {
+		line += ", with profile " + profile
+	}
+	return line
 }

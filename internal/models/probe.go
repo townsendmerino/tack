@@ -124,6 +124,12 @@ func probeChild(ctx context.Context, s config.Server, dir string, load bool, hc 
 		return "", err
 	}
 	p, _ := sup.Plan()
+	return loadedLine(p), nil
+}
+
+// loadedLine is a loaded child's probe line from its plan: goinfer's fit line, its decode path, and the window it
+// reports, or "window unknown" when it reports none.
+func loadedLine(p Plan) string {
 	line := strings.TrimSpace(p.FitLine)
 	if line == "" {
 		line = "loaded; goinfer printed no fit line"
@@ -132,9 +138,9 @@ func probeChild(ctx context.Context, s config.Server, dir string, load bool, hc 
 		line += "; decode path " + p.DecodePath
 	}
 	if p.ContextWindow > 0 {
-		line += fmt.Sprintf("; window %d tokens", p.ContextWindow)
+		return line + fmt.Sprintf("; window %d tokens", p.ContextWindow)
 	}
-	return line, nil
+	return line + "; window unknown: goinfer did not report one"
 }
 
 // windowUnknown is a probe line's window when the server is not loaded: the window is what it reports once it is.
