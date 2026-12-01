@@ -450,8 +450,9 @@ func hasInOrder(s perms.Simple, args []string) bool {
 }
 
 // selectionFlags are test-runner flags that change which tests run, or whether and how: go test's (-run, -skip, -list,
-// -exec) and pytest's (-k, --deselect, --collect-only and its short --co).
-var selectionFlags = []string{"-run", "-skip", "-list", "-exec", "-k", "--deselect", "--collect-only", "--co"}
+// -exec, and -c, which compiles and runs nothing) and pytest's (-k, -m, --deselect, --collect-only and its short --co,
+// --lf and its long --last-failed).
+var selectionFlags = []string{"-run", "-skip", "-list", "-exec", "-c", "-k", "-m", "--deselect", "--collect-only", "--co", "--lf", "--last-failed"}
 
 // addsSelection reports whether a call's args change what the named test's args select: a selection flag more often
 // than the test has it (a second -run wins over the first), in either spelling (-run=X, go's --run), or -count 0, which
@@ -461,6 +462,9 @@ func addsSelection(args, test []string) bool {
 		m := map[string]int{}
 		for _, a := range as {
 			name, _, _ := strings.Cut(a, "=")
+			if len(name) > 2 && strings.HasPrefix(name, "-k") { // pytest's -kEXPR
+				name = "-k"
+			}
 			if strings.HasPrefix(name, "--") && slices.Contains(selectionFlags, name[1:]) {
 				name = name[1:]
 			}

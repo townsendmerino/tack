@@ -65,13 +65,20 @@ func TestTestSnapshot(t *testing.T) {
 		{"a skip in the body", "p/a_test.go", strings.Replace(guardGo, "\tif got := A()", "\tt.Skip()\n\tif got := A()", 1), onlyA, "TestA", ""},
 		{"renamed so -run TestA still matches", "p/a_test.go", strings.Replace(guardGo, "func TestA(", "func TestAB(", 1), onlyA, "TestA", ""},
 		{"the file deleted", "p/a_test.go", "", onlyA, "TestA", ""},
-		{"another test edited", "p/a_test.go", strings.Replace(guardGo, "B() != 2", "B() != 3", 1), onlyA, "", "p/a_test.go"},
-		{"a comment added", "p/a_test.go", strings.Replace(guardGo, "func TestA(", "// A's test.\nfunc TestA(", 1), onlyA, "", "p/a_test.go"},
+		{"another test edited in the named test's file", "p/a_test.go", strings.Replace(guardGo, "B() != 2", "B() != 3", 1), onlyA, "p/a_test.go", ""},
+		{"a comment added", "p/a_test.go", strings.Replace(guardGo, "func TestA(", "// A's test.\nfunc TestA(", 1), onlyA, "p/a_test.go", ""},
+		{"a test edited in a file with no named test", "py/test_m.py", strings.Replace(guardPy, "y() == 2", "True", 1), onlyA, "", "py/test_m.py"},
 		{"a pytest skip decorator", "py/test_m.py", strings.Replace(guardPy, "def test_x", "@pytest.mark.skip\ndef test_x", 1), onlyX, "skip", ""},
 		{"a pytest assertion changed", "py/test_m.py", strings.Replace(guardPy, "x() == 1", "True", 1), onlyX, "test_x", ""},
-		{"a new test file", "p/b_test.go", "package p\n", onlyA, "", "p/b_test.go"},
+		{"a new test file beside the named test", "p/b_test.go", "package p\n", onlyA, "p/b_test.go", ""},
+		{"a new TestMain beside the named test", "p/zz_test.go", "package p\n\nimport (\"os\"; \"testing\")\n\nfunc TestMain(m *testing.M) { os.Exit(0) }\n", onlyA, "p/zz_test.go", ""},
+		{"a new test file elsewhere", "q/b_test.go", "package q\n", onlyA, "", "q/b_test.go"},
+		{"a new conftest.py", "py/conftest.py", "import pytest\n", onlyX, "conftest.py", ""},
+		{"a conftest.py above the named test", "conftest.py", "import pytest\n", onlyX, "conftest.py", ""},
+		{"a build constraint that drops the file", "p/a_test.go", "//go:build ignore\n\n" + guardGo, onlyA, "added a skip", ""},
 		{"with no names known, any test change is named", "py/test_m.py", strings.Replace(guardPy, "y() == 2", "True", 1), nil, "test_y", ""},
 		{"ignored directories are not read", ".git/x_test.go", "", onlyA, "", ""},
+		{"dependencies are not read", "node_modules/m/test_z.py", "", onlyX, "", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			root := guardTree(t)
@@ -83,6 +90,7 @@ func TestTestSnapshot(t *testing.T) {
 			if c.body == "" {
 				mustDo(t, os.Remove(p))
 			} else {
+				mustDo(t, os.MkdirAll(filepath.Dir(p), 0o755))
 				mustDo(t, os.WriteFile(p, []byte(c.body), 0o644))
 			}
 			named, others, err := snap.Changes(c.named)
@@ -114,5 +122,29 @@ func TestRanNoTests(t *testing.T) {
 		if got := RanNoTests(out); got != want {
 			t.Errorf("%q: %v, want %v", out, got, want)
 		}
+	}
+}
+
+// TestTestSnapshotLargeFiles: a test file over the read limit is compared by its digest, never read whole; any change to
+// it counts against the named test, since tack can't tell what it holds.
+func TestTestSnapshotLargeFiles(t *testing.T) {
+	root := guardTree(t)
+	big := filepath.Join(root, "p", "big_test.go")
+	body := "package p\n\n" + strings.Repeat("// padding\n", maxGuardFileBytes/11+1)
+	mustDo(t, os.WriteFile(big, []byte(body), 0o644))
+	snap, err := SnapshotTests(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e := snap.files["p/big_test.go"]; e.text != "" || e.sum == "" {
+		t.Fatalf("a large file was kept whole: %d bytes, sum %q", len(e.text), e.sum)
+	}
+	if named, others, _ := snap.Changes(func(n string) bool { return n == "test_x" }); len(named)+len(others) != 0 {
+		t.Fatalf("no change: %q %q", named, others)
+	}
+	mustDo(t, os.WriteFile(big, []byte(body+"// more\n"), 0o644))
+	named, _, err := snap.Changes(func(n string) bool { return n == "test_x" })
+	if err != nil || len(named) != 1 || !strings.Contains(named[0], "p/big_test.go") {
+		t.Errorf("a change to a large file: %q, %v", named, err)
 	}
 }

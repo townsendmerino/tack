@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -130,6 +131,9 @@ func (f fixRun) run(ctx context.Context, stdout, stderr io.Writer) int {
 	case ranNoTests(res.Output):
 		fmt.Fprintf(stderr, "tack fix: %s ran no tests: check the test's name or pattern\n", f.test)
 		return exitUsage
+	case res.Exit == 0 && onlySkips(res.Output):
+		fmt.Fprintf(stderr, "tack fix: %s only skips: un-skip it first, since a verdict never accepts a change to the named test\n", f.test)
+		return exitUsage
 	case passed(res):
 		fmt.Fprintf(stderr, "tack fix: %s already passes; there is nothing to fix\n", f.test)
 		return exitOK
@@ -188,8 +192,9 @@ type testGuard struct {
 func (g testGuard) check() (named, others []string, err error) { return g.snap.Changes(g.isNamed) }
 
 // namedTests says which test names the named test runs, as far as tack can tell from its arguments: go test's -run
-// pattern (its top level, before any /), pytest's node ids (file.py::name). Anything else (no -run, pytest -k, another
-// runner) names every test, so any change to one counts against the verdict.
+// pattern (its top level, before any /), pytest's node ids naming a test function (file.py::test_x,
+// file.py::TestC::test_y). Anything else (no -run, pytest -k, a file or a class node id, another runner) names every
+// test, so any change to one counts against the verdict.
 func namedTests(test perms.Simple) func(string) bool {
 	args := test.Args
 	switch name := filepath.Base(test.Name); {
@@ -217,11 +222,19 @@ func namedTests(test perms.Simple) func(string) bool {
 		}
 		var names []string
 		for _, a := range args {
-			if _, id, ok := strings.Cut(a, "::"); ok {
-				parts := strings.Split(id, "::")
-				leaf, _, _ := strings.Cut(parts[len(parts)-1], "[")
-				names = append(names, leaf)
+			if strings.HasPrefix(a, "-") || a == "pytest" {
+				continue
 			}
+			_, id, ok := strings.Cut(a, "::")
+			if !ok {
+				return nil // a file or directory, or a flag's value: every test in it runs
+			}
+			parts := strings.Split(id, "::")
+			leaf, _, _ := strings.Cut(parts[len(parts)-1], "[")
+			if !strings.HasPrefix(leaf, "test") {
+				return nil // a class: its methods run, and tack does not read which they are
+			}
+			names = append(names, leaf)
 		}
 		if len(names) == 0 {
 			return nil
@@ -274,13 +287,18 @@ func passed(res shell.Result) bool {
 	if res.Exit != 0 || ranNoTests(res.Output) {
 		return false
 	}
+	return !onlySkips(res.Output)
+}
+
+// onlySkips reports whether a test run's output says it only skipped: pytest's summary with skips and no passes, or go
+// test -v's SKIP lines with no PASS.
+func onlySkips(output string) bool {
 	counts := map[string]bool{}
-	for _, m := range pytestCounts.FindAllStringSubmatch(res.Output, -1) {
+	for _, m := range pytestCounts.FindAllStringSubmatch(output, -1) {
 		counts[m[1]] = true
 	}
-	onlySkips := counts["skipped"] && !counts["passed"] ||
-		strings.Contains(res.Output, "--- SKIP: ") && !strings.Contains(res.Output, "--- PASS: ")
-	return !onlySkips
+	return counts["skipped"] && !counts["passed"] ||
+		strings.Contains(output, "--- SKIP: ") && !strings.Contains(output, "--- PASS: ")
 }
 
 func failure(res shell.Result) string {
@@ -293,19 +311,25 @@ func failure(res shell.Result) string {
 	return "it only skipped"
 }
 
-// testVerifier is best_of's verifier for tack fix: only changes to files that are not tests count, so an attempt that
-// changed only tests is not kept, and the named test must pass unchanged (testGuard).
+// testVerifier is best_of's verifier for tack fix: only changes to files that are not tests (nor a conftest.py) count,
+// so an attempt that changed only those is not kept, and the named test must pass unchanged (testGuard).
 func testVerifier(edit func(string, sandbox.Target) (core.EditKit, error), test string, g testGuard) verifier {
 	return verifier{counted: func(cs []change) []change {
-		return slices.DeleteFunc(slices.Clone(cs), func(c change) bool { return loop.IsTestFile(c.path) })
+		return slices.DeleteFunc(slices.Clone(cs), func(c change) bool {
+			return loop.IsTestFile(c.path) || path.Base(c.path) == "conftest.py"
+		})
 	}, none: "no file but tests changed",
 		check: func(ctx context.Context, ws string, _ []change) (bool, string) {
 			res, _, why := runTest(ctx, edit, ws, test)
 			if why != "" {
 				return false, why
 			}
-			if named, _, err := g.check(); err != nil || len(named) > 0 {
-				return false, fmt.Sprintf("the attempt touched the named test (%s %v)", strings.Join(named, "; "), err)
+			named, _, err := g.check()
+			switch {
+			case err != nil:
+				return false, "reading the test files: " + err.Error()
+			case len(named) > 0:
+				return false, "the attempt touched the named test (" + strings.Join(named, "; ") + ")"
 			}
 			if passed(res) {
 				return true, test

@@ -124,3 +124,19 @@ func TestRunsTestRefusesSelectionFlags(t *testing.T) {
 		}
 	}
 }
+
+// TestRunsTestRefusesMoreFlags: go test -c compiles and runs nothing; pytest's -kEXPR (attached), -m and --lf select.
+func TestRunsTestRefusesMoreFlags(t *testing.T) {
+	bin := fakeTools(t, "pytest")
+	eng := &perms.Engine{Root: t.TempDir(), Sandboxed: true, Path: bin + string(os.PathListSeparator) + os.Getenv("PATH")}
+	for test, cmd := range map[string]string{
+		"go test -run TestX ./p":         "go test -c -run TestX ./p",
+		"pytest tests/test_a.py::test_x": "pytest -knothing tests/test_a.py::test_x",
+		"pytest tests/test_a.py":         "pytest -m slow tests/test_a.py",
+		"pytest tests/test_b.py":         "pytest --lf tests/test_b.py",
+	} {
+		if RunsTest(eng, test, cmd) {
+			t.Errorf("%q counted as running %q", cmd, test)
+		}
+	}
+}
