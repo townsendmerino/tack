@@ -118,14 +118,19 @@ factor and `fitMinBytes` stay as they are. The values were fixed here, before th
   In 29 limited responses the next request has no measured prompt: refused as too long, or the run ended there. They are
   the same 29 in every arm and are not counted as either.
 
-| A (reply allowance) | notes | runs with a note | prompt at a run's first note, p10 / p50 / p90 | overruns of 2,753 limited responses, corrected | first reading (wrong) |
+| A (reply allowance) | notes | runs with a note | prompt at a run's first note, p10 / p50 / p90 | overruns of 2,753 limited responses: lower bound, upper bound | first reading (wrong) |
 |---|---|---|---|---|---|
-| 2,048 (today) | 2,708 | 251 | 13,560 / 13,878 / 14,231 | 0 (0%, by construction) | 23 (0.84%) |
-| 1,024 | 1,576 | 222 | 14,463 / 14,523 / 15,190 | **3 (0.11%)** | 31 (1.13%) |
-| 512 | 873 | 162 | 14,973 / 15,045 / 15,641 | **6 (0.22%)** | 288 (10.5%) |
-| 304 | 675 | 133 | 15,192 / 15,259 / 15,834 | **43 (1.56%)** | 468 (17.0%) |
+| 2,048 (today) | 2,708 | 251 | 13,560 / 13,878 / 14,231 | 0, 0 (by construction) | 23 (0.84%) |
+| 1,024 | 1,576 | 222 | 14,463 / 14,523 / 15,190 | **3 (0.11%), 310 (11.3%)** | 31 (1.13%) |
+| 512 | 873 | 162 | 14,973 / 15,045 / 15,641 | **6 (0.22%), 1,072 (38.9%)** | 288 (10.5%) |
+| 304 | 675 | 133 | 15,192 / 15,259 / 15,834 | **43 (1.56%), 1,323 (48.1%)** | 468 (17.0%) |
 
-The corrected output is `replayestimate-reserve-v3.txt`.
+**The bounds** (20:15, from #244's review of 42646dd). The corrected check costs each extra byte at the response's
+measured tokens a byte, capped at 1/2.0. The pairing guard admits rates up to one token a byte, so that figure is a
+**lower bound**, not an upper one as 19:53's reading said. The upper bound lifts the cap to one token a byte, and costs
+at one token a byte where the rate is not measured (after a compaction, or a note-only response, which is most limited
+responses). That makes it loose. The true one-step count lies between the two, and this replay cannot place it closer.
+The outputs are `replayestimate-reserve-v3.txt` (the lower bound) and `-v4.txt` (both).
 
 **The shift, paired run by run** (corrected 19:25). The first reading compared two medians over different sets of runs:
 251 runs have a note at 2,048, and 222 at 1,024. Read per run instead. Over the runs with a note in both arms, the
@@ -141,22 +146,23 @@ The output with these lines is `replayestimate-reserve-v2.txt`, beside the first
 
 **What it says, within what a static replay can say:**
 - **A = 1,024 moves a run's first note a median of 671 tokens later, run by run** (p10 299, p90 1,151). In 29 more runs
-  there is no note at all. It gives 42% fewer notes. **Corrected:** it overruns 3 of 2,753 limited responses (0.11%),
-  against today's 0. The first reading's "8 over a floor of 23, about 0.3 points" was the replay's error.
-- **Lower allowances do not overrun fast; the first reading said they did.** Corrected, A = 512 overruns 0.22% and A = 304
-  1.56%. The first reading's 10.5% and 17% came from its inflated rate. These are still upper bounds on one step: each
-  extra byte is costed at the most tokens a byte tack assumes, where that rate was not measured.
+  there is no note at all. It gives 42% fewer notes. Its overruns lie between 3 and 310 of 2,753 limited responses
+  (0.11% to 11.3%), against today's 0. The first reading's "8 over a floor of 23, about 0.3 points" was the replay's
+  error.
+- **Lower allowances: the replay cannot say how much they overrun.** At A = 512 the bounds are 0.22% to 38.9%, and at
+  304 they are 1.56% to 48.1%. The first reading's 10.5% and 17% lie inside them and came from its inflated rate.
 - **The shift is smaller than the allowance given back** (a median of 671 tokens for 1,024). Why is not measured here.
 - **What this cannot say:** whether more passes follow. The model is not re-run, so a run's later requests are the logged
   ones, and a run that would have edited sooner is not modelled. That is a screen's question. C16 screens A = 1,024 as
-  registered. On the corrected figures A = 512 is within reach of C16's safety rule too: a later arm, the owner's call.
+  registered. A = 512 is not shown unsafe by this replay, and not shown safe either. C16's safety counts, the server's own
+  refusals, are what can say how an allowance overruns: a later arm is the owner's call.
 
 **For C16 (§22 of the pre-registration).** Its predictions were written from this record's first reading, the 650-token
 shift between two medians. They stand as committed: C16's verdict is on passes, and its prediction of a first note
 300 to 1,000 tokens later holds the paired median of 671.
 
 The overrun figures were corrected at 19:53 (above), after §22 was committed. §22's opening paragraph quotes the first
-reading: "about 0.3 points more overruns" and "lower allowances overrun 10% to 17% of limited responses". The corrected
-figures are 0.11% at 1,024, 0.22% at 512 and 1.56% at 304. §22 stays as committed. Its safety prediction (B's
+reading: "about 0.3 points more overruns" and "lower allowances overrun 10% to 17% of limited responses". The
+corrected bounds are 0.11% to 11.3% at 1,024, 0.22% to 38.9% at 512, and 1.56% to 48.1% at 304. §22 stays as committed. Its safety prediction (B's
 prompt-too-long refusals over A's by 0 to 3) and its stop rule were set on the server's refusals, not on this replay,
 and stand as they are.

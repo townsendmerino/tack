@@ -96,7 +96,9 @@ type reserveArm struct {
 	limitedAll, limitedAgree, loggedOver int
 	// overrunsOld is the first reading's count; unmeasured, the limited responses whose next request has no measured prompt.
 	overrunsOld, unmeasured int
-	shownErr                dist
+	// overrunsUpper is the corrected check at the most tokens a byte the pairing guard admits: its upper bound.
+	overrunsUpper int
+	shownErr      dist
 }
 
 // replayReserve re-scores one run's responses for each arm. It needs every request's prompt.
@@ -170,9 +172,18 @@ func replayReserve(arms []*reserveArm, window int, s []sent, c conv) {
 			if grown > 0 && loggedShown >= fitMinBytes {
 				perByte = min(float64(grown)/float64(loggedShown), perByte)
 			}
-			next := c.prompt[i+1] + int(math.Ceil(float64(max(0, o.shown-base.shown))*perByte))
-			if next+c.output[i+1] > window {
+			extra := float64(max(0, o.shown-base.shown))
+			if next := c.prompt[i+1] + int(math.Ceil(extra*perByte)); next+c.output[i+1] > window {
 				arm.overruns++
+			}
+			// The upper bound: the measured rate uncapped up to one token a byte (the pairing guard's floor), and one token a byte
+			// where the rate is not measured.
+			upper := 1.0
+			if grown > 0 && loggedShown >= fitMinBytes {
+				upper = min(float64(grown)/float64(loggedShown), upper)
+			}
+			if next := c.prompt[i+1] + int(math.Ceil(extra*upper)); next+c.output[i+1] > window {
+				arm.overrunsUpper++
 			}
 		}
 		if first > 0 {
@@ -190,8 +201,8 @@ func reportReserve(w io.Writer, arms []*reserveArm) {
 		for i, p := range a.firstNote {
 			d[i] = float64(p)
 		}
-		fmt.Fprintf(w, "  A=%d: notes %d; runs with a note %d; overruns %d of %d limited responses (%.2f%%); first reading %d (%.2f%%); next request unmeasured %d\n",
-			a.a, a.notes, a.runsWithNote, a.overruns, a.limited, 100*share(a.overruns, a.limited), a.overrunsOld, 100*share(a.overrunsOld, a.limited), a.unmeasured)
+		fmt.Fprintf(w, "  A=%d: notes %d; runs with a note %d; overruns %d of %d limited responses (%.2f%%); upper bound %d (%.2f%%); first reading %d (%.2f%%); next request unmeasured %d\n",
+			a.a, a.notes, a.runsWithNote, a.overruns, a.limited, 100*share(a.overruns, a.limited), a.overrunsUpper, 100*share(a.overrunsUpper, a.limited), a.overrunsOld, 100*share(a.overrunsOld, a.limited), a.unmeasured)
 		fmt.Fprintln(w, "    "+d.line("prompt at a run's first note"))
 		if a.a == 2048 {
 			fmt.Fprintf(w, "    validation: %d of %d responses' note counts match the log (%.1f%%)\n", a.agree, a.responses, 100*share(a.agree, a.responses))
