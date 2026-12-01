@@ -191,6 +191,9 @@ var tackLayers = map[string]allow{
 	"tools/replayparse": {
 		Imports: []string{"internal/eval/pilot", "internal/proto", "internal/tools"},
 	},
+	"tools/replayestimate": {
+		Imports: []string{"internal/eval/pilot", "internal/proto", "tools/gate"},
+	},
 	"tools/replayhandoff": {
 		Imports: []string{"internal/eval/mine", "internal/eval/pilot", "internal/loop", "internal/proto", "tools/gate"},
 	},
