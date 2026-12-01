@@ -63,7 +63,7 @@ func tolerantEdit(t *testing.T, on bool) (*Workspace, Tool) {
 func tolEdit(t *testing.T, ws *Workspace, e Tool, path, old, new string) Result {
 	t.Helper()
 	in, _ := json.Marshal(map[string]string{"path": path, "old_string": old, "new_string": new})
-	r, err := e.Run(context.Background(), ws, in)
+	r, err := e.Run(shell.WithApproval(context.Background(), perms.ByMode), ws, in) // as auto mode allows an edit
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,8 +179,9 @@ func TestTolerancesReplayKeptRescues(t *testing.T) {
 	}
 }
 
-// TestEditTolerancesNotForAUserApprovedEdit: an edit the user approved applies exactly the old_string the question showed
-// them or nothing: no tolerance moves it to other text. Approved by mode or by a rule, it tolerates as before.
+// TestEditTolerancesNotForAUserApprovedEdit: tolerances fail closed. Only an edit the session's mode allowed is moved;
+// one the user approved (a yes at the question, allow-for-session, a rule they added: perms.ByUser or ByRule) applies the
+// old_string they were shown or nothing, and so does a call whose context names no approval at all.
 func TestEditTolerancesNotForAUserApprovedEdit(t *testing.T) {
 	const old, new = `return "" , fmt.Errorf("No repo specified")`, `return "", fmt.Errorf("no repo specified")`
 	in, err := json.Marshal(map[string]string{"path": "mcp/server.go", "old_string": old, "new_string": new})
@@ -188,16 +189,22 @@ func TestEditTolerancesNotForAUserApprovedEdit(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, c := range []struct {
-		by      string
+		name    string
+		ctx     context.Context
 		applied bool
-	}{{perms.ByUser, false}, {perms.ByMode, true}, {perms.ByRule, true}} {
+	}{
+		{"by mode", shell.WithApproval(context.Background(), perms.ByMode), true},
+		{"by the user", shell.WithApproval(context.Background(), perms.ByUser), false},
+		{"by a rule", shell.WithApproval(context.Background(), perms.ByRule), false},
+		{"no approval named", context.Background(), false},
+	} {
 		ws, e := tolerantEdit(t, true)
-		r, err := e.Run(shell.WithApproval(context.Background(), c.by), ws, in)
+		r, err := e.Run(c.ctx, ws, in)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if changed := fileText(t, ws, "mcp/server.go") != serverGo; changed != c.applied || r.IsError == c.applied {
-			t.Errorf("approved by %s: applied %v, result %+v; want applied %v", c.by, changed, r, c.applied)
+			t.Errorf("%s: applied %v, result %+v; want applied %v", c.name, changed, r, c.applied)
 		}
 	}
 }

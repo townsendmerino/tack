@@ -26,7 +26,7 @@ func TestTackConfigLoads(t *testing.T) {
 	out := t.TempDir()
 	os.WriteFile(filepath.Join(out, "token"), []byte("k\n"), 0o600)
 	p := filepath.Join(out, "config.toml")
-	os.WriteFile(p, []byte(tackConfig(Server{BaseURL: "http://127.0.0.1:1", Model: "qwen"}, out)), 0o600)
+	os.WriteFile(p, []byte(TackConfig(Server{BaseURL: "http://127.0.0.1:1", Model: "qwen"}, out)), 0o600)
 	c, err := config.Load(p)
 	if err != nil {
 		t.Fatal(err)
@@ -191,7 +191,7 @@ func TestE1RunsWithSnapshots(t *testing.T) {
 		arms[name] = []string{name}
 	}
 	for name, settings := range arms {
-		cfg := tackConfig(srv, t.TempDir(), settings...)
+		cfg := TackConfig(srv, t.TempDir(), settings...)
 		if n := strings.Count(cfg, "\nsnapshots = true\n"); n != 1 || strings.Contains(cfg, "snapshots = false") || strings.Count(cfg, "snapshots") != 1 {
 			t.Errorf("arm %q: its config doesn't have snapshots on exactly once:\n%s", name, cfg)
 		}
@@ -241,7 +241,7 @@ func TestArmsResolveAsRegistered(t *testing.T) {
 		out := t.TempDir()
 		p := filepath.Join(out, "config.toml")
 		if err := errors.Join(os.WriteFile(filepath.Join(out, "token"), []byte("k\n"), 0o600),
-			os.WriteFile(p, []byte(tackConfig(srv, out, settings...)), 0o600)); err != nil {
+			os.WriteFile(p, []byte(TackConfig(srv, out, settings...)), 0o600)); err != nil {
 			t.Fatal(err)
 		}
 		c, err := config.Load(p)

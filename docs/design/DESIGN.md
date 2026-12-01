@@ -493,12 +493,22 @@ Around the turn:
   set. A measured profile is never edited; a changed combination gets a new name. The E1 runners pin `none` and name
   each arm's settings, so a re-run of a registered arm builds the request it did (design review §5.6; Francis,
   2026-11-30).
-  - **Instructions.** A plain `tack run` under `instructions_head` loads the instruction file's budgeted head, as the
-    measured runs did (they passed `--instructions whole` with it on). An explicit `--instructions` beats a head the
-    profile turned on (`whole` loads the whole file), not one the file sets. `no_instructions` keeps the file out
-    either way. Daemon and TUI sessions load no instruction file yet, so `instructions_head` has no effect there.
-  - **Tolerances.** `edit_tolerances` applies only to an edit no user approved: an edit the user approved at a
-    question applies exactly the `old_string` it showed, or nothing (`internal/tools/edit.go:tolerate`).
+  - **Instructions.** With no `--instructions`, a `tack run` under `instructions_head`, from the profile or the file,
+    loads the instruction file's budgeted head, as the measured runs did (they passed `--instructions whole` with it
+    on; `internal/eval/pilot/tack.go:RunTack` always passes it, so the arms' requests are unchanged:
+    `cmd/tack/pilot_request_sandbox_test.go`). An explicit `--instructions whole` beats a head the profile turned on and
+    loads the whole file; a head the file sets still wins. `--instructions sections` reads the file by section whether
+    or not `instructions_head` is on: the head applies only to a whole-file load. `no_instructions` keeps the file out
+    in every case. Daemon and TUI sessions load no instruction file yet, so `instructions_head` has no effect there.
+  - **Tolerances.** `edit_tolerances` applies only to an edit the session's mode allowed (auto or edits mode, where no
+    one is shown the call). It fails closed on everything else: an edit the user approved at a question (once, for the
+    session, or by a rule added from it) applies exactly the `old_string` it showed or nothing, and so does a call whose
+    approval is not named (`internal/tools/edit.go:tolerate`).
+  - **Verification.** `verify_done` refuses an edit task's `done` until a verification has run since the last change
+    (`internal/loop/verify.go:IsVerification`): Go's build, vet and test; in a workspace with no `go.mod` at its root
+    `pytest`, `npm test` or `pnpm test`, `cargo build` or `cargo test`, and `make test`; and anywhere, a command the
+    owner declares for the workspace in `[[verify]]`. A workspace with none of those cannot satisfy it: `done` is
+    refused three times and then recorded unverified. Such a workspace should declare its check in `[[verify]]`.
 - **No request past the window.** Before each request, its prompt is estimated from the last reported prompt and
   the bytes added since, taken at 2 bytes a token so dense output errs toward counting; a resumed session restores
   that mark from its log. Past 90% of the served window it is counted with the server's `count_tokens`, and a request

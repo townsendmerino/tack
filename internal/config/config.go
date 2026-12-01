@@ -245,8 +245,10 @@ type Run struct {
 	// RefuseDuplicateEdits refuses an edit identical to one already applied to the same file this session
 	// (tools.Options.RefuseDuplicateEdits; calibration §12.14). In bundle-v1.
 	RefuseDuplicateEdits bool `toml:"refuse_duplicate_edits"`
-	// VerifyDone refuses an edit task's done, up to 3 times, until a go build, vet or test has run since the last change
-	// (loop.Config.VerifyDone; calibration §4.2, §12.15). In bundle-v1.
+	// VerifyDone refuses an edit task's done, up to 3 times, until a verification has run since the last change: go build,
+	// vet or test; outside a Go workspace pytest, npm or pnpm test, cargo build or test, or make test; anywhere, a [[verify]]
+	// command (loop.IsVerification; calibration §4.2, §12.15). In a workspace with none of those, done is refused 3 times
+	// and then recorded unverified, so such a workspace should declare one in [[verify]]. In bundle-v1.
 	VerifyDone bool `toml:"verify_done"`
 	// BuildAfterEdit builds a .go file's package after each successful edit or write and appends its errors when it does not
 	// build (loop.Config.BuildAfterEdit; a C6 candidate, not yet registered). Default off.
@@ -319,7 +321,7 @@ const DefaultProfile = "bundle-v1"
 // Profiles are the named profiles, each the [run] settings it turns on; a setting it does not list stays as the file
 // sets it. bundle-v1 is the bundle as calibration §12.25 adopted it, on the evidence of
 // docs/measurements/e1-calibration-c6-powered-2026-10-31.md; a profile, once measured, is never edited: a changed
-// combination is a new name. none is the do-nothing arm, which the E1 runners pin (pilot.tackConfig).
+// combination is a new name. none is the do-nothing arm, which the E1 runners pin (pilot.TackConfig).
 var Profiles = map[string][]string{
 	"none": nil,
 	"bundle-v1": {"fit_window", "stop_repeats", "result_notes", "instructions_head", "refuse_duplicate_edits", "verify_done",

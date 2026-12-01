@@ -611,3 +611,42 @@ func TestRunUnderTheDefaultProfile(t *testing.T) {
 		t.Errorf("no_instructions, plain run: the first message carries CLAUDE.md: %s", l)
 	}
 }
+
+// TestRunSectionsUnderTheProfile: --instructions sections with instructions_head also on (bundle-v1's) reads the file by
+// section, as it does with no profile: the head applies only to a whole-file load, so the first message under bundle-v1
+// is byte for byte the one under profile none, and it is not the head.
+func TestRunSectionsUnderTheProfile(t *testing.T) {
+	ws := t.TempDir()
+	if err := os.WriteFile(filepath.Join(ws, "CLAUDE.md"), []byte("# notes\n\n## Rules\n\nStage explicit paths.\n\n## Tests\n\nRun the canary.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	first := func(run string) string {
+		t.Helper()
+		ts := httptest.NewServer(goinfertest.NewScripted("m", 16384, goinfertest.Says("ok")))
+		defer ts.Close()
+		dir := t.TempDir()
+		cfg := filepath.Join(dir, "config.toml")
+		body := "state_dir = \"" + filepath.Join(dir, "state") + "\"\n[servers.local]\nkind = \"goinfer-remote\"\nurl = \"" + ts.URL + "\"\n" + run
+		if err := os.WriteFile(cfg, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var stdout, stderr bytes.Buffer
+		if code := dispatch([]string{"run", "--json", "--instructions", "sections", "--config", cfg, "--workspace", ws, "hi"}, &stdout, &stderr); code != exitOK {
+			t.Fatalf("%q: exit %d: %s", run, code, stderr.String())
+		}
+		var ev struct {
+			Payload json.RawMessage `json:"payload"`
+		}
+		if err := json.Unmarshal([]byte(userMessageLine(stdout.String())), &ev); err != nil {
+			t.Fatal(err)
+		}
+		return string(ev.Payload)
+	}
+	bundle, none := first(""), first("[run]\nprofile = \"none\"\n")
+	if bundle != none {
+		t.Errorf("sections under bundle-v1 differ from none:\nbundle-v1: %s\nnone:      %s", bundle, none)
+	}
+	if strings.Contains(bundle, "Other sections of CLAUDE.md") {
+		t.Errorf("sections under bundle-v1 gave the head: %s", bundle)
+	}
+}

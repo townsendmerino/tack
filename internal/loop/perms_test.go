@@ -295,32 +295,47 @@ func TestDestroyedWorkAsksInAuto(t *testing.T) {
 }
 
 // TestAUserApprovedEditIsNotTolerated: with edit tolerances on, an edit whose old_string matches only with whitespace
-// ignored applies in auto mode, where no one is asked, and is refused when the user approved it in ask mode: the
-// question showed the user old_string, so what runs is that exact text or nothing.
+// ignored applies where the mode allowed it (auto and edits mode, where no one is asked) and fails closed on every
+// approval the user gave: a yes at the question, allow-for-session (the approved call and the next, which is not asked),
+// and a rule added from the question. What runs is the exact text the question showed, or nothing.
 func TestAUserApprovedEditIsNotTolerated(t *testing.T) {
 	const orig = "package mcp\n\nfunc applyTokenBudget() {}\n"
-	replies := func() []goinfertest.Reply {
-		return []goinfertest.Reply{
-			goinfertest.Calls("", "r1", "read", `{"path":"mcp/token_budget.go"}`),
-			goinfertest.Calls("", "e1", "edit", `{"path":"mcp/token_budget.go","old_string":"func applyTokenBudget( ) {}","new_string":"func applyTokenBudget() int { return 0 }"}`),
-			goinfertest.Says("done"),
+	const loose = `{"path":"mcp/token_budget.go","old_string":"func applyTokenBudget( ) {}","new_string":"func applyTokenBudget() int { return 0 }"}`
+	edits := func(n int) []goinfertest.Reply {
+		r := []goinfertest.Reply{goinfertest.Calls("", "r1", "read", `{"path":"mcp/token_budget.go"}`)}
+		for i := range n {
+			r = append(r, goinfertest.Calls("", fmt.Sprintf("e%d", i+1), "edit", loose))
 		}
+		return append(r, goinfertest.Says("done"))
+	}
+	ruleFromQuestion := func(shown []string) Approval {
+		if len(shown) == 0 {
+			return Approval{Allow: true, Session: true}
+		}
+		return Approval{Allow: true, Session: true, Rule: shown[0]}
 	}
 	for _, c := range []struct {
+		name    string
 		mode    proto.Mode
-		applied bool
-	}{{proto.ModeAuto, true}, {proto.ModeAsk, false}} {
-		ap := &approver{answer: Approval{Allow: true}}
-		h := permHarness(t, c.mode, ap, true, replies()...)
+		ap      *approver
+		n       int  // edit calls
+		applied bool // the file changed
+		asked   int
+	}{
+		{"auto", proto.ModeAuto, &approver{}, 1, true, 0},
+		{"edits", proto.ModeEdits, &approver{}, 1, true, 0},
+		{"a yes", proto.ModeAsk, &approver{answer: Approval{Allow: true}}, 1, false, 1},
+		{"allow for the session", proto.ModeAsk, &approver{answer: Approval{Allow: true, Session: true}}, 2, false, 1},
+		{"a rule from the question", proto.ModeAsk, &approver{answerFor: ruleFromQuestion}, 2, false, 1},
+	} {
+		h := permHarness(t, c.mode, c.ap, true, edits(c.n)...)
 		cfg := h.sess.cfg
 		cfg.Tools = tools.New(tools.Options{Write: true, EditTolerances: true})
 		h.sess = New(cfg)
 		h.sess.Turn(context.Background(), "change it")
-		if applied := h.file(t) != orig; applied != c.applied {
-			t.Errorf("%s: applied %v (asked %d), want %v; result %+v", c.mode, applied, len(ap.asked), c.applied, h.finished("e1"))
-		}
-		if c.mode == proto.ModeAsk && len(ap.asked) != 1 {
-			t.Errorf("ask: asked %d times", len(ap.asked))
+		if applied := h.file(t) != orig; applied != c.applied || len(c.ap.asked) != c.asked {
+			t.Errorf("%s: applied %v, asked %d; want %v, %d; results %+v %+v", c.name, applied, len(c.ap.asked), c.applied, c.asked,
+				h.finished("e1"), h.finished("e2"))
 		}
 	}
 }
