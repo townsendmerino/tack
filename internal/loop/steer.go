@@ -7,43 +7,59 @@ import (
 	"github.com/townsendmerino/tack/internal/proto"
 )
 
-// steerQueue holds steering sent to a session (Session.Steer) until its running turn reaches a request boundary. It is
-// safe for concurrent use: the core adds from a client's call while the turn's goroutine drains.
-type steerQueue struct {
+// SteerQueue holds the steering sent to one turn until it reaches a request boundary (DESIGN §6.3, "Steering"). Each
+// turn gets its own (Session.Start), so steering sent to a turn can never reach another: what the turn leaves
+// undelivered stays in its queue for whoever started the turn to take after Run returns. Safe for concurrent use: a
+// client's call adds while the turn's goroutine takes.
+type SteerQueue struct {
 	mu    sync.Mutex
 	texts []string
 }
 
-// Steer queues text for the running turn (DESIGN §6.3, "Steering"). It enters at the next request boundary, as that
-// request goes out: after the tool results that answer the response before it, in the same user message, recorded as
-// user.steer. Steering the turn ends before delivering (no next request) is the caller's to take back (TakeSteers). Safe
-// to call from any goroutine.
-func (s *Session) Steer(text string) {
-	s.steers.mu.Lock()
-	s.steers.texts = append(s.steers.texts, text)
-	s.steers.mu.Unlock()
+// Add queues text for the turn. It enters at the turn's next request boundary, as that request goes out: after the
+// tool results that answer the response before it, in the same user message, recorded as user.steer.
+func (q *SteerQueue) Add(text string) {
+	q.mu.Lock()
+	q.texts = append(q.texts, text)
+	q.mu.Unlock()
 }
 
-// TakeSteers removes and returns the steering not yet delivered, in the order it was sent.
-func (s *Session) TakeSteers() []string {
-	s.steers.mu.Lock()
-	defer s.steers.mu.Unlock()
-	t := s.steers.texts
-	s.steers.texts = nil
+// Take removes and returns the steering not yet delivered, in the order it was sent.
+func (q *SteerQueue) Take() []string {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	t := q.texts
+	q.texts = nil
 	return t
 }
+
+// putBack queues texts again in front of anything added since they were taken.
+func (q *SteerQueue) putBack(texts []string) {
+	q.mu.Lock()
+	q.texts = append(slices.Clone(texts), q.texts...)
+	q.mu.Unlock()
+}
+
+// Steers is the running turn's steering queue, made by Start; nil before the first Start.
+func (s *Session) Steers() *SteerQueue { return s.steers }
+
+// Steer adds text to the current turn's queue (Steers().Add), for a caller holding only the session.
+func (s *Session) Steer(text string) { s.steers.Add(text) }
+
+// TakeSteers takes the current turn's undelivered steering (Steers().Take).
+func (s *Session) TakeSteers() []string { return s.steers.Take() }
 
 // joinSteers adds each queued steer to the tool answer that ends the conversation and returns their texts, not yet
 // recorded (recordSteers records them once the request is certain to go out; takeBackSteers undoes them). With no answer
 // to join (the turn's first request, or a compaction that took the answer away) the steering stays queued, in order,
 // for the next boundary or the caller.
 func (s *Session) joinSteers() ([]string, error) {
-	texts := s.TakeSteers()
+	texts := s.steers.Take()
 	if len(texts) == 0 {
 		return nil, nil
 	}
 	if !s.conv.EndsWithAnswer() {
-		s.requeueSteers(texts)
+		s.steers.putBack(texts)
 		return nil, nil
 	}
 	for _, t := range texts {
@@ -63,7 +79,7 @@ func (s *Session) takeBackSteers(texts []string) error {
 	if err := s.conv.DropFromAnswer(len(texts)); err != nil {
 		return err
 	}
-	s.requeueSteers(texts)
+	s.steers.putBack(texts)
 	return nil
 }
 
@@ -75,10 +91,4 @@ func (s *Session) recordSteers(texts []string, cause int64) error {
 		}
 	}
 	return nil
-}
-
-func (s *Session) requeueSteers(texts []string) {
-	s.steers.mu.Lock()
-	s.steers.texts = append(slices.Clone(texts), s.steers.texts...)
-	s.steers.mu.Unlock()
 }

@@ -238,9 +238,9 @@ type session struct {
 	running bool
 	cancel  context.CancelCauseFunc // the running turn's
 	queue   followups               // follow-ups waiting for a turn to end (followup.go)
-	// leftSteers is steering the ended turn did not deliver, taken from its loop as running cleared (endSteers), for
-	// afterTurn to queue as follow-ups. Under mu.
-	leftSteers []string
+	// steers is the running turn's own steering queue (loop.Session.Steers, a fresh one each turn), which session/steer
+	// adds to while running; the turn's goroutine takes what is left of it after Run returns. Under mu.
+	steers *loop.SteerQueue
 	// ending is the turn that has ended and whose afterTurn has not yet decided what starts next, 0 for none. While it is
 	// set, as while running, a queued prompt joins the queue behind the follow-ups already in it. Under mu.
 	ending uint64
@@ -1212,7 +1212,6 @@ func (s *session) emitTurn(ev proto.Event) {
 	if s.running {
 		_ = s.log.Idle() // between turns another process may write the log (tack rewind)
 		s.running, s.cancel = false, nil
-		s.endSteers() // with running, under s.mu: no steer can reach the next turn
 		s.ending = s.turn
 	}
 	s.fanOut(ev)
@@ -1444,6 +1443,7 @@ func (c *Core) prompt(p proto.SessionPromptParams) (any, *proto.Error) {
 		// Only once the user.message is logged: a prompt refused here added nothing, so the next one is still the
 		// first. s.running kept any other prompt out until now.
 		s.prompted = true
+		s.steers = s.loop.Steers()
 	}
 	s.mu.Unlock()
 	s.wmu.Unlock()
@@ -1464,6 +1464,7 @@ func (c *Core) prompt(p proto.SessionPromptParams) (any, *proto.Error) {
 			s.emit(ev)
 		}
 	})
+	steers := s.loop.Steers() // this turn's: Start made it, and no later turn shares it
 	go func() {
 		stop, _ := s.loop.Run(tctx)
 		cancel(nil)
@@ -1476,12 +1477,11 @@ func (c *Core) prompt(p proto.SessionPromptParams) (any, *proto.Error) {
 		if s.running && s.turn == turn {
 			_ = s.log.Idle()
 			s.running, s.cancel = false, nil
-			s.endSteers()
 			s.ending = turn
 		}
 		s.mu.Unlock()
 		s.wmu.Unlock()
-		c.afterTurn(s, stop, turn)
+		c.afterTurn(s, stop, turn, steers.Take())
 	}()
 	return proto.SessionPromptResult{Seq: seq}, nil
 }

@@ -35,7 +35,12 @@ func followupsFrom(history []proto.Event) followups {
 				issued[p.ID] = true
 				q.made++
 			}
-			q.items = append(q.items, queuedFollowup{id: p.ID, content: p.Content})
+			f := queuedFollowup{id: p.ID, content: p.Content}
+			if p.At != nil {
+				q.items = slices.Insert(q.items, min(max(*p.At, 0), len(q.items)), f)
+			} else {
+				q.items = append(q.items, f)
+			}
 		case proto.FollowupResolved:
 			q.remove(p.ID)
 		}
@@ -74,16 +79,12 @@ func (s *session) queueFollowup(content []proto.ContentBlock, only bool) string 
 	return f.id
 }
 
-// afterTurn runs as turn's goroutine ends, with its stop reason. Steering the turn ended before delivering is queued as a
-// follow-up. After a normal end (end_turn, done) the first follow-up starts as a turn of its own; after any other end
-// every follow-up waits for session/followup, since that ending asks the user something first (Francis, 2026-11-30, the
-// harness-ideas task's HA-4). It clears session.ending for turn last, under the same lock it reads the queue under, so a
-// prompt queued while the turn was ending is never left waiting after a normal end.
-func (c *Core) afterTurn(s *session, stop string, turn uint64) {
-	s.mu.Lock()
-	left := s.leftSteers
-	s.leftSteers = nil
-	s.mu.Unlock()
+// afterTurn runs as turn's goroutine ends, with its stop reason and left, the steering it ended before delivering,
+// which is queued as a follow-up. After a normal end (end_turn, done) the first follow-up starts as a turn of its own;
+// after any other end every follow-up waits for session/followup, since that ending asks the user something first
+// (Francis, 2026-11-30, the harness-ideas task's HA-4). It clears session.ending for turn last, under the same lock it
+// reads the queue under, so a prompt queued while the turn was ending is never left waiting after a normal end.
+func (c *Core) afterTurn(s *session, stop string, turn uint64, left []string) {
 	for _, t := range left {
 		s.queueFollowup([]proto.ContentBlock{proto.Text(t)}, false)
 	}
@@ -105,17 +106,11 @@ func (c *Core) afterTurn(s *session, stop string, turn uint64) {
 	}
 }
 
-// endSteers takes the steering the ending turn did not deliver into leftSteers. The caller holds s.mu and is clearing
-// running: a steer is added only while running (Core.steer, under s.mu), so none sent into this turn can reach the next.
-func (s *session) endSteers() {
-	s.leftSteers = append(s.leftSteers, s.loop.TakeSteers()...)
-}
-
-// sendFollowup starts the queued follow-up id as a turn. It takes the follow-up off the queue under s.mu, so two senders
-// (afterTurn and a user's session/followup) never both start it, and records followup.resolved send before the turn's
-// user.message: a daemon that stops between the two leaves the follow-up resolved, so a reopened session never runs it
-// twice. A start that is refused puts it back where it was and records followup.queued again, with the same id, so the
-// log still shows it waiting.
+// sendFollowup starts the queued follow-up id as a turn. It takes the follow-up off the queue under s.mu, so two
+// senders (afterTurn and a user's session/followup) never both start it, and records followup.resolved send before the
+// turn's user.message: a daemon that stops between the two leaves the follow-up resolved, so a reopened session never
+// runs it twice. A start that is refused puts it back where it was and records followup.queued again, with the same id
+// and its place (At), so the log still shows it waiting, in the same order.
 func (c *Core) sendFollowup(s *session, id string) (int64, *proto.Error) {
 	s.mu.Lock()
 	i := slices.IndexFunc(s.queue.items, func(f queuedFollowup) bool { return f.id == id })
@@ -130,9 +125,10 @@ func (c *Core) sendFollowup(s *session, id string) (int64, *proto.Error) {
 	res, perr := c.prompt(proto.SessionPromptParams{Session: s.id, Content: f.content})
 	if perr != nil {
 		s.mu.Lock()
-		s.queue.items = slices.Insert(s.queue.items, min(i, len(s.queue.items)), f)
+		at := min(i, len(s.queue.items))
+		s.queue.items = slices.Insert(s.queue.items, at, f)
 		s.mu.Unlock()
-		s.recordAside(proto.EvFollowupQueued, proto.FollowupQueued{ID: f.id, Content: f.content})
+		s.recordAside(proto.EvFollowupQueued, proto.FollowupQueued{ID: f.id, Content: f.content, At: &at})
 		return 0, perr
 	}
 	return res.(proto.SessionPromptResult).Seq, nil
@@ -185,6 +181,6 @@ func (c *Core) steer(p proto.SessionSteerParams) (any, *proto.Error) {
 	if !s.running {
 		return nil, &proto.Error{Code: proto.CodeNotRunning, Message: "no turn is running in " + string(s.id) + "; send a prompt instead"}
 	}
-	s.loop.Steer(text)
+	s.steers.Add(text)
 	return proto.SessionSteerResult{}, nil
 }

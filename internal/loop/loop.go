@@ -183,8 +183,8 @@ type Session struct {
 	pruned   bool        // Config.Snapshots has pruned its old checkpoints for this session
 	draining atomic.Bool // Drain was called: the running turn stops between steps
 	cfg      Config
-	declared verifiers  // Config.VerifyCommands, resolved once by New
-	steers   steerQueue // steering waiting for the running turn's next request boundary (steer.go)
+	declared verifiers   // Config.VerifyCommands, resolved once by New
+	steers   *SteerQueue // the current turn's steering, a fresh queue each Start (steer.go)
 	conv     *server.Conversation
 	requests int // requests sent in the session so far
 	tokens   int // tokens the server computed in the session so far (Budget)
@@ -241,7 +241,7 @@ func New(cfg Config) *Session {
 	if cfg.EditTask {
 		conv.System, conv.ToolChoice = EditSystemPrompt, "any"
 	}
-	s := &Session{cfg: cfg, conv: conv}
+	s := &Session{cfg: cfg, conv: conv, steers: &SteerQueue{}}
 	if cfg.Perms != nil && len(cfg.VerifyCommands) > 0 {
 		s.declared = resolveVerifiers(cfg.Perms, cfg.VerifyCommands)
 		for _, l := range s.declared.unusable {
@@ -305,6 +305,7 @@ func (s *Session) Start(text string) (int64, error) {
 		return 0, err
 	}
 	s.pending, s.userSeq = text, ev.Seq
+	s.steers = &SteerQueue{} // this turn's own: steering sent to an earlier turn never reaches it
 	for _, n := range s.cfg.Notices {
 		if _, err := s.append(proto.EvError, ev.Seq, proto.ErrorEvent{Class: NoticeClass, Message: n}); err != nil {
 			return 0, err

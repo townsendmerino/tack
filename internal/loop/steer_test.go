@@ -20,8 +20,7 @@ func TestASteerEntersAfterTheToolResults(t *testing.T) {
 	h := newHarness(t, Budget{},
 		goinfertest.Calls("", "t1", "grep", `{"pattern":"func applyTokenBudget"}`),
 		goinfertest.Says("Looking at tests instead."))
-	h.sess.Steer("look at the tests instead") // sent mid-turn: it waits for the first boundary
-	if stop, err := h.sess.Turn(context.Background(), "Where is applyTokenBudget?"); err != nil || stop != proto.StopEndTurn {
+	if stop, err := steeredTurn(t, h, "Where is applyTokenBudget?", "look at the tests instead"); err != nil || stop != proto.StopEndTurn {
 		t.Fatalf("stop %q, %v", stop, err)
 	}
 	if len(h.script.Requests) != 2 {
@@ -52,8 +51,7 @@ func TestASteerEntersAfterTheToolResults(t *testing.T) {
 // at; it is not recorded, and TakeSteers returns it for the caller to queue as a follow-up.
 func TestASteerTheTurnDidNotReachStaysWithTheCaller(t *testing.T) {
 	h := newHarness(t, Budget{}, goinfertest.Says("done already"))
-	h.sess.Steer("also check the README")
-	if stop, err := h.sess.Turn(context.Background(), "hi"); err != nil || stop != proto.StopEndTurn {
+	if stop, err := steeredTurn(t, h, "hi", "also check the README"); err != nil || stop != proto.StopEndTurn {
 		t.Fatalf("stop %q, %v", stop, err)
 	}
 	if got := h.payloads(proto.EvUserSteer); len(got) != 0 {
@@ -72,8 +70,7 @@ func TestASteeredSessionAlwaysReopens(t *testing.T) {
 	h := newHarness(t, Budget{},
 		goinfertest.Calls("", "t1", "grep", `{"pattern":"func applyTokenBudget"}`),
 		goinfertest.Says("ok"))
-	h.sess.Steer("look at the tests instead")
-	if stop, err := h.sess.Turn(context.Background(), "Where is applyTokenBudget?"); err != nil || stop != proto.StopEndTurn {
+	if stop, err := steeredTurn(t, h, "Where is applyTokenBudget?", "look at the tests instead"); err != nil || stop != proto.StopEndTurn {
 		t.Fatalf("stop %q, %v", stop, err)
 	}
 	evs, err := h.st.Events("s_test", 0)
@@ -119,8 +116,7 @@ func TestASteerInAStepThatEndsTheTurnIsNotDelivered(t *testing.T) {
 	b := testBudget
 	b.MaxRequests = 1
 	h := newHarness(t, b, goinfertest.Calls("", "t1", "grep", `{"pattern":"x"}`))
-	h.sess.Steer("too late")
-	if stop, err := h.sess.Turn(context.Background(), "hi"); err != nil || stop != proto.StopBudget {
+	if stop, err := steeredTurn(t, h, "hi", "too late"); err != nil || stop != proto.StopBudget {
 		t.Fatalf("stop %q, %v", stop, err)
 	}
 	if got := h.payloads(proto.EvUserSteer); len(got) != 0 {
@@ -142,8 +138,7 @@ func TestASteerThatOverfillsTheWindowEndsTheTurnCleanly(t *testing.T) {
 	h.script.Tokens = 1 << 20
 	// About 48 KB: over 16,384 tokens at 2 bytes a token.
 	long := strings.Repeat("read every file in the repository first; ", 1200)
-	h.sess.Steer(long)
-	stop, err := h.sess.Turn(context.Background(), "hi")
+	stop, err := steeredTurn(t, h, "hi", long)
 	if err != nil || stop != proto.StopWindowFull {
 		t.Fatalf("stop %q, %v; want window_full", stop, err)
 	}
@@ -154,4 +149,46 @@ func TestASteerThatOverfillsTheWindowEndsTheTurnCleanly(t *testing.T) {
 		t.Fatalf("the steer was not handed back: %d left", len(left))
 	}
 	h.checkRebuild(t)
+}
+
+// steeredTurn starts a turn with text, steers it with steer before it runs (each turn has its own steering queue, made
+// by Start), and runs it.
+func steeredTurn(t *testing.T, h *harness, text, steer string) (string, error) {
+	t.Helper()
+	if _, err := h.sess.Start(text); err != nil {
+		return proto.StopError, err
+	}
+	h.sess.Steer(steer)
+	return h.sess.Run(context.Background())
+}
+
+// TestATurnsSteeringNeverReachesTheNext: each turn has its own steering queue. Steering added to a turn's queue after
+// that turn has ended (as a late client call, or a turn.end landing between a take and a put-back, would leave it)
+// stays in that queue; the next turn starts with an empty one and records no user.steer.
+func TestATurnsSteeringNeverReachesTheNext(t *testing.T) {
+	h := newHarness(t, Budget{}, goinfertest.Says("one"),
+		goinfertest.Calls("", "t1", "grep", `{"pattern":"x"}`), goinfertest.Says("two"))
+	if _, err := h.sess.Start("first"); err != nil {
+		t.Fatal(err)
+	}
+	first := h.sess.Steers()
+	if stop, err := h.sess.Run(context.Background()); err != nil || stop != proto.StopEndTurn {
+		t.Fatalf("first: %q, %v", stop, err)
+	}
+	first.Add("meant for the first turn")
+	if _, err := h.sess.Start("second"); err != nil {
+		t.Fatal(err)
+	}
+	if h.sess.Steers() == first {
+		t.Fatal("the second turn shares the first turn's queue")
+	}
+	if stop, err := h.sess.Run(context.Background()); err != nil || stop != proto.StopEndTurn {
+		t.Fatalf("second: %q, %v", stop, err)
+	}
+	if got := h.payloads(proto.EvUserSteer); len(got) != 0 {
+		t.Fatalf("the first turn's steering reached the second: %v", got)
+	}
+	if left := first.Take(); len(left) != 1 {
+		t.Fatalf("the first turn's queue: %q", left)
+	}
 }

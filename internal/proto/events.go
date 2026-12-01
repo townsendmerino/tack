@@ -149,6 +149,9 @@ type UserSteer struct {
 type FollowupQueued struct {
 	ID      string         `json:"id"`
 	Content []ContentBlock `json:"content"`
+	// At, when set, puts the follow-up back at this index of the queue, not at its end: a start that was refused returns
+	// it to where it was, so a reopened session keeps the order the live one had.
+	At *int `json:"at,omitempty"`
 }
 
 // FollowupResolved takes a follow-up off the queue: Action "send" when it started as a turn (on its own after a turn

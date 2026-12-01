@@ -266,10 +266,12 @@ public struct FileImage: Codable, Equatable, Sendable {
 public struct FollowupQueued: Codable, Equatable, Sendable {
     public var id: String
     public var content: [ContentBlock]
+    public var at: Int?
 
     enum CodingKeys: String, CodingKey {
         case id = "id"
         case content = "content"
+        case at = "at"
     }
 }
 

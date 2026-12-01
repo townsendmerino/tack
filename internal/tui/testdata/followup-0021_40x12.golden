@@ -1,11 +1,12 @@
-
-List the go files.
-⧗ queued f1: Then run them. (starts when
-this turn ends normally; after a cancel,
-a halt or a budget it waits: /send f1 or
-/drop f1)
 ↳ steered: Only the tests.
-· the turn ended: cancelled
+w_test.go
 
 > Then run them.
+· dropped f2
+· the turn ended: cancelled
+⧗ queued f3: Retry. (starts when this
+turn ends normally; after a cancel, a
+halt or a budget it waits: /send f3 or
+/drop f3)
 ────────────────────────────────────────
+qwen @ goinfer@local

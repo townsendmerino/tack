@@ -1,8 +1,10 @@
 package core
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"slices"
 	"sync"
@@ -111,13 +113,7 @@ func TestAFollowupWaitsAfterACancel(t *testing.T) {
 	}
 	close(m.release)
 	f.waitTurnEnd(t)
-	select {
-	case ev := <-f.events:
-		if ev.Type == proto.EvUserMessage {
-			t.Fatalf("a follow-up started after a cancel: %v", ev)
-		}
-	case <-time.After(300 * time.Millisecond):
-	}
+	f.noTurnStarts(t, "a follow-up started after a cancel")
 	if err := f.client.Call(proto.MethodSessionFollowup, proto.SessionFollowupParams{Session: sid, ID: "f2", Action: proto.FollowupDrop}, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -232,13 +228,7 @@ func TestAFollowupStartsOnce(t *testing.T) {
 	if got := userTexts(f.waitTurnEnd(t)); len(got) != 1 || got[0] != "next task" {
 		t.Fatalf("the follow-up's turn: %q", got)
 	}
-	select {
-	case ev := <-f.events:
-		if ev.Type == proto.EvUserMessage {
-			t.Fatalf("the follow-up started twice: %v", ev)
-		}
-	case <-time.After(300 * time.Millisecond):
-	}
+	f.noTurnStarts(t, "the follow-up started twice")
 }
 
 // TestASteerNeverReachesTheNextTurn: a steer the turn ends before delivering (it made no tool call) is taken from the
@@ -293,7 +283,7 @@ func TestAPromptQueuedWhileATurnEndsWaitsItsTurn(t *testing.T) {
 	if r := f.promptQueued(t, sid, "later"); r.Followup != "f2" || r.Seq != 0 {
 		t.Fatalf("a queued prompt while the turn ends: %+v; want it queued behind f1", r)
 	}
-	f.core.afterTurn(s, proto.StopEndTurn, 7)
+	f.core.afterTurn(s, proto.StopEndTurn, 7, nil)
 	if got := userTexts(f.waitTurnEnd(t)); len(got) != 1 || got[0] != "earlier" {
 		t.Fatalf("the first turn after the end: %q; want the earlier follow-up", got)
 	}
@@ -306,7 +296,7 @@ func TestAPromptQueuedWhileATurnEndsWaitsItsTurn(t *testing.T) {
 	s.ending = 9
 	s.mu.Unlock()
 	f.promptQueued(t, sid, "waits")
-	f.core.afterTurn(s, proto.StopCancelled, 9)
+	f.core.afterTurn(s, proto.StopCancelled, 9, nil)
 	s.mu.Lock()
 	ending, queued := s.ending, len(s.queue.items)
 	s.mu.Unlock()
@@ -375,5 +365,70 @@ func TestAFollowupIsResolvedBeforeItRuns(t *testing.T) {
 	refusedThenQueued := followupsFrom(evs[:resolved])
 	if len(refusedThenQueued.items) != 1 || refusedThenQueued.items[0].id != "f1" {
 		t.Fatalf("after the refused send, the log's queue: %+v; want f1 still waiting", refusedThenQueued)
+	}
+}
+
+// TestARequeuedFollowupKeepsItsPlace: a follow-up whose start was refused is recorded queued again at its place (At),
+// so the queue a reopened session reads keeps the live order rather than moving it to the back.
+func TestARequeuedFollowupKeepsItsPlace(t *testing.T) {
+	ev := func(seq int64, typ proto.EventType, p any) proto.Event {
+		e, err := proto.NewEvent(seq, time.Now(), typ, 0, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e
+	}
+	q := followupsFrom([]proto.Event{
+		ev(1, proto.EvFollowupQueued, proto.FollowupQueued{ID: "f1", Content: text("a")}),
+		ev(2, proto.EvFollowupQueued, proto.FollowupQueued{ID: "f2", Content: text("b")}),
+		ev(3, proto.EvFollowupResolved, proto.FollowupResolved{ID: "f1", Action: proto.FollowupSend}),
+		ev(4, proto.EvFollowupQueued, proto.FollowupQueued{ID: "f1", Content: text("a"), At: new(0)}),
+	})
+	if len(q.items) != 2 || q.items[0].id != "f1" || q.items[1].id != "f2" || q.made != 2 {
+		t.Fatalf("%+v; want f1 back in front of f2, two ids issued", q)
+	}
+}
+
+// TestFollowupMethodsNeedTheClientToken: session/steer and session/followup are refused on a connection that did not
+// present the client token, as session/prompt and session/cancel are.
+func TestFollowupMethodsNeedTheClientToken(t *testing.T) {
+	f := newFixture(t, goinfertest.Says("x"))
+	sid := f.session(t)
+	a, b := net.Pipe()
+	t.Cleanup(func() { a.Close() })
+	go f.core.Serve(context.Background(), b)
+	cl := NewClient(a)
+	if err := cl.Call(proto.MethodInitialize, proto.InitializeParams{Client: proto.ClientInfo{Name: "stranger", Version: "0"}, Protocol: proto.Version}, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		method string
+		params any
+	}{
+		{proto.MethodSessionSteer, proto.SessionSteerParams{Session: sid, Content: text("x")}},
+		{proto.MethodSessionFollowup, proto.SessionFollowupParams{Session: sid, ID: "f1", Action: proto.FollowupSend}},
+		{proto.MethodSessionFollowup, proto.SessionFollowupParams{Session: sid, ID: "f1", Action: proto.FollowupDrop}},
+		{proto.MethodSessionPrompt, proto.SessionPromptParams{Session: sid, Content: text("x"), Queue: true}},
+	} {
+		if err := cl.Call(c.method, c.params, nil); codeOf(err) != proto.CodeUnauthorized {
+			t.Errorf("%s %+v without the token: %v; want unauthorized", c.method, c.params, err)
+		}
+	}
+}
+
+// noTurnStarts reads the session's events until none has come for quiet, and fails, saying why, if any is a user.message:
+// a turn that should not have started. Every event is read, so one arriving first cannot hide a later user.message.
+func (f *fixture) noTurnStarts(t *testing.T, why string) {
+	t.Helper()
+	const quiet = 300 * time.Millisecond
+	for {
+		select {
+		case ev := <-f.events:
+			if ev.Type == proto.EvUserMessage {
+				t.Fatalf("%s: %v", why, ev)
+			}
+		case <-time.After(quiet):
+			return
+		}
 	}
 }
