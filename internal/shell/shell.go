@@ -22,6 +22,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -384,30 +385,58 @@ func run(req request, out io.Writer) reply {
 	return rep
 }
 
-// assigns reports whether the command assigns name for the rest of the shell, as export, declare or a bare NAME=value
-// do; an assignment prefixing a command that runs (NAME=value cmd) lasts only for that command and does not count.
+// assigns reports whether the command assigns name for the rest of the session shell: an export, declare or bare
+// NAME=value that runs there whatever happens, so its value is the command's own and lasts. It follows what always
+// runs in the session shell: the file's statements in order, a { } block, the left side of && and ||, and the body of
+// a function the file declares and then calls that way. It does not count an assignment in a subshell, a pipeline or
+// a background job (which do not touch the session shell), behind a condition (the right of && or ||, an if, a loop,
+// a case), in a function the command does not call, or a valueless export (which keeps the value it found, here the
+// override's). An assignment prefixing a command that runs (NAME=value cmd) lasts only for it and does not count.
+// One it does not count that did run and set the override's own value is put back to the saved value: the override is
+// for one command, so erring that way never lets it leak into the next. An unset needs no count: a variable the command
+// unset is gone after it, and stays gone (Run's copy of the session's variables).
 func assigns(f *syntax.File, name string) bool {
-	found := false
-	syntax.Walk(f, func(n syntax.Node) bool {
-		switch x := n.(type) {
+	funcs := map[string]*syntax.Stmt{}
+	called := map[string]bool{}
+	var stmts func([]*syntax.Stmt) bool
+	var stmt func(*syntax.Stmt) bool
+	stmt = func(s *syntax.Stmt) bool {
+		if s == nil || s.Background || s.Coprocess {
+			return false
+		}
+		switch x := s.Cmd.(type) {
 		case *syntax.DeclClause:
+			if v := x.Variant.Value; v == "local" || v == "nameref" { // local lasts only for its function
+				return false
+			}
 			for _, a := range x.Args {
-				if a.Name != nil && a.Name.Value == name {
-					found = true
+				if a.Name != nil && a.Name.Value == name && !a.Naked {
+					return true
 				}
 			}
 		case *syntax.CallExpr:
 			if len(x.Args) == 0 {
-				for _, a := range x.Assigns {
-					if a.Name != nil && a.Name.Value == name {
-						found = true
-					}
-				}
+				return slices.ContainsFunc(x.Assigns, func(a *syntax.Assign) bool { return a.Name != nil && a.Name.Value == name })
 			}
+			if fn := x.Args[0].Lit(); funcs[fn] != nil && !called[fn] {
+				called[fn] = true // a recursive function is followed once
+				return stmt(funcs[fn])
+			}
+		case *syntax.Block:
+			return stmts(x.Stmts)
+		case *syntax.BinaryCmd:
+			if x.Op == syntax.AndStmt || x.Op == syntax.OrStmt {
+				return stmt(x.X) // the right side runs only on the left's outcome
+			}
+		case *syntax.FuncDecl:
+			funcs[x.Name.Value] = x.Body
 		}
-		return !found
-	})
-	return found
+		return false
+	}
+	stmts = func(ss []*syntax.Stmt) bool {
+		return slices.ContainsFunc(ss, stmt)
+	}
+	return stmts(f.Stmts)
 }
 
 // checker is the child's run-time check.
