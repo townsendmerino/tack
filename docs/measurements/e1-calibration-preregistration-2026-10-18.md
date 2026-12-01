@@ -3081,3 +3081,65 @@ overrun 10% to 17% of limited responses. Francis approved the screen and its nig
   later priority, so it starts only once that job has ended and released the Mac's timing lock. Each pilot call takes
   nobara's lock.
 - **The read:** `tools/calreport -rule sd=2.0,n=36`, plus the safety counts above from the runs' events.
+
+## 23. Amendment C17: code mode on the 35B — registered 2026-12-01, before any run
+
+The question: does code mode raise passes on the 35B at 16k? The setting is `[run] code_mode` (`tools.Options.CodeMode`;
+`docs/tasks/task-harness-article-ideas-2026-11.md` §1, HA-3). It gives the session one more tool, `run_script`: a
+Starlark script whose functions are the read-only tools. Only what the script prints reaches the model, and each call
+inside counts toward the turn's tool-call budget.
+
+### 23.1 Arms
+
+- **A:** `fit_window`, `stop_repeats`, `result_notes`, `instructions_head`, `refuse_duplicate_edits`, `verify_done`,
+  `edit_tolerances`, and nothing else. That is bundle-v1, written out, with `profile = "none"` pinned (`pilot.TackConfig`).
+- **B:** A plus `code_mode` (arm setting `code_mode`). A is the do-nothing arm.
+
+### 23.2 Tier 1 (by day, about 30 minutes; a kill test)
+
+- **Runs:** B only, tasks 1, 4 and 8, one run each, in that order, each after the cell check. These are the tasks where
+  passes have moved between arms in recent screens.
+- **Pass:** in at least 2 of the 3 runs, the model calls `run_script` at least once, and at least half of its
+  `run_script` calls run without a script error. A script error is one that fails to parse or fails while running: a
+  result beginning "error: the script failed". A call refused for the tool-call budget counts as an error.
+- **A fail stops the candidate:** the model does not use the tool, or cannot write scripts that run. The record is
+  written and the owner told, with no screen.
+- **The memory backstop.** A run whose `run_script` result contains `tools.ScriptBackstopMessage` is void, counted and
+  reported, both in tier 1 and in the screen. One void in tier 1 is re-run in its place. If the backstop stops any run,
+  the per-script allocation account goes back to the owner (option (c) in #252).
+
+### 23.3 The screen (night, only on the owner's approval of the night)
+
+- **72 runs:** the 12 calibration tasks, 3 per arm, A B B A A B per task, each after the cell check. A cell started under
+  heavy load is void and re-run in its place.
+- **Metric: passes,** out of 36 per arm, sd 2.0 as §15.2 drew it. Ties go to A.
+
+| d = B − A | verdict |
+|---|---|
+| +4 or more | adopted: `code_mode` goes on in what ships |
+| +2 to +3 | parked: report, and the owner decides on a second night |
+| −1 to +1 | not shown: stays off |
+| −2 or less | parked low: reported, stays off |
+
+- **Voids:** a run the memory backstop stops is void, re-run in its place, and reported. If more than 3 runs are void
+  for it, the screen stops, and the allocation account goes to the owner first.
+- **Mechanism metrics, reported and never used for adoption:**
+  - `run_script` calls per B run;
+  - script errors, split into parse and runtime;
+  - inner calls per script;
+  - requests and prompt tokens per run, per arm;
+  - passes among B runs that used `run_script` against those that did not.
+- **What proposal §3 means for this read.** On the 35B, tasks 10, 11 and 12 pass in nearly every run, and 2, 3, 5, 6 and 7
+  in none. C16's screen moved passes on only three tasks. 36 runs an arm carry roughly 15 runs of information, so a true
+  gain of a pass or two is likely to read as parked or not shown. The table stands as registered. A parked or not-shown
+  result does not show code mode does nothing on a set with more room.
+- **Predictions (this session, before any run):**
+  - B calls `run_script` in at least a third of its runs;
+  - fewer than 40% of its scripts fail;
+  - B's requests per run are 0% to 25% below A's;
+  - passes: B − A between −3 and +3.
+- **Build:** tack at the commit that adds this section, built clean from a pinned clone on both machines. goinfer is
+  v0.24.1. The server is §22's: Qwen3.6-35B-A3B `q4_k_m` on nobara at `-ctx 16384`, with `-moe-cache-experts` and
+  thinking off. The 30-minute cap, snapshots on.
+- **Time:** about 4.5 to 5 hours, as C16 took (23:14 to 03:10). A night run, prepared and then put to the owner; not
+  queued.
