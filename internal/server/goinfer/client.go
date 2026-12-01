@@ -141,6 +141,12 @@ func (c *Client) Stream(ctx context.Context, req server.Request, onDelta func(se
 	return out, nil
 }
 
+// WireBytes implements server.Sizer: the length of the body Stream posts for req.
+func (c *Client) WireBytes(req server.Request) (int, error) {
+	b, err := json.Marshal(toWire(req, true))
+	return len(b), err
+}
+
 // checkToolCalls marks tool calls the loop cannot run: input that is not a JSON object, or a tool not offered.
 func checkToolCalls(r *server.Response, tools []server.Tool) {
 	offered := map[string]bool{}

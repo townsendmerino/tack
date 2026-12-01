@@ -504,7 +504,7 @@ func (s *Session) Run(ctx context.Context) (string, error) {
 			return fail("internal", err)
 		}
 		reqEv, err := s.record(proto.EvRequestSent, cause, proto.RequestSent{Request: n, Server: srv.Name(), Model: s.conv.Model,
-			Prompt: s.promptEstimate(sentBytes)})
+			Prompt: s.promptEstimate(sentBytes), Bytes: wireBytes(srv, s.conv.Request())})
 		if err != nil {
 			return proto.StopError, err
 		}

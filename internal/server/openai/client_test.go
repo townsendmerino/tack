@@ -299,3 +299,30 @@ func TestATextDeltasIndexIsItsBlock(t *testing.T) {
 		}
 	}
 }
+
+// TestWireBytesIsTheBodyStreamPosts: WireBytes is the length of the body the server receives from Stream, and the client is a
+// server.Sizer.
+func TestWireBytesIsTheBodyStreamPosts(t *testing.T) {
+	var got []int
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		got = append(got, len(b))
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, textStream)
+	}))
+	defer ts.Close()
+	c := New("openai@test", ts.URL, "k3y", ts.Client())
+	var _ server.Sizer = c
+	req := server.Request{Model: "qwen", System: "You are tack.", MaxTokens: 256, Tools: []server.Tool{readTool()},
+		Messages: []server.Message{{Role: server.User, Content: []server.Block{server.TextBlock("Where is A?")}}}}
+	n, err := c.WireBytes(req)
+	if err != nil || n == 0 {
+		t.Fatalf("WireBytes = %d, %v", n, err)
+	}
+	if _, err := c.Stream(context.Background(), req, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0] != n {
+		t.Fatalf("Stream posted %v bytes; WireBytes said %d", got, n)
+	}
+}

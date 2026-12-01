@@ -148,3 +148,17 @@ func (s *Session) promptEstimate(reqBytes int) int {
 	}
 	return s.estPrompt + int(float64(reqBytes-s.estBytes)/fitDefaultRate)
 }
+
+// wireBytes is the size of the body srv would send for req (server.Sizer), recorded in request.sent; 0 when srv cannot say.
+// It marshals req once more than Stream does and changes nothing Stream sends.
+func wireBytes(srv server.Server, req server.Request) int {
+	sz, ok := srv.(server.Sizer)
+	if !ok {
+		return 0
+	}
+	n, err := sz.WireBytes(req)
+	if err != nil {
+		return 0
+	}
+	return n
+}

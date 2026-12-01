@@ -87,7 +87,7 @@ func (s *Session) summarize(ctx context.Context, srv server.Server, next int, ca
 	// its tokens count toward the budgets. A log write that fails ends the turn, as it does for any other event.
 	var logErr error
 	send := func(ctx context.Context, req server.Request) (*server.Response, error) {
-		reqEv, err := s.record(proto.EvRequestSent, cause, proto.RequestSent{Request: 0, Server: srv.Name(), Model: req.Model})
+		reqEv, err := s.record(proto.EvRequestSent, cause, proto.RequestSent{Request: 0, Server: srv.Name(), Model: req.Model, Bytes: wireBytes(srv, req)})
 		if err != nil {
 			logErr = err
 			return nil, err
