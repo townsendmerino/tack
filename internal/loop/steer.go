@@ -1,6 +1,7 @@
 package loop
 
 import (
+	"slices"
 	"sync"
 
 	"github.com/townsendmerino/tack/internal/proto"
@@ -32,27 +33,52 @@ func (s *Session) TakeSteers() []string {
 	return t
 }
 
-// deliverSteers adds each queued steer to the tool answer that ends the conversation, recording it as user.steer, caused
-// by the turn's user.message; it reports whether it added any. With no answer to join (the turn's first request, or a
-// compaction that took the answer away) the steering stays queued, in order, for the next boundary or the caller.
-func (s *Session) deliverSteers(cause int64) (bool, error) {
+// joinSteers adds each queued steer to the tool answer that ends the conversation and returns their texts, not yet
+// recorded (recordSteers records them once the request is certain to go out; takeBackSteers undoes them). With no answer
+// to join (the turn's first request, or a compaction that took the answer away) the steering stays queued, in order,
+// for the next boundary or the caller.
+func (s *Session) joinSteers() ([]string, error) {
 	texts := s.TakeSteers()
 	if len(texts) == 0 {
-		return false, nil
+		return nil, nil
 	}
 	if !s.conv.EndsWithAnswer() {
-		s.steers.mu.Lock()
-		s.steers.texts = append(texts, s.steers.texts...)
-		s.steers.mu.Unlock()
-		return false, nil
+		s.requeueSteers(texts)
+		return nil, nil
 	}
 	for _, t := range texts {
 		if err := s.conv.AddToAnswer(t); err != nil {
-			return false, err
-		}
-		if _, err := s.record(proto.EvUserSteer, cause, proto.UserSteer{Content: []proto.ContentBlock{proto.Text(t)}}); err != nil {
-			return false, err
+			return nil, err
 		}
 	}
-	return true, nil
+	return texts, nil
+}
+
+// takeBackSteers removes steering joinSteers added, for a request that is not sent, and queues it again in front, so
+// the turn's end leaves it undelivered and the caller queues it as a follow-up.
+func (s *Session) takeBackSteers(texts []string) error {
+	if len(texts) == 0 {
+		return nil
+	}
+	if err := s.conv.DropFromAnswer(len(texts)); err != nil {
+		return err
+	}
+	s.requeueSteers(texts)
+	return nil
+}
+
+// recordSteers records each steer joinSteers added as user.steer, caused by the turn's user.message.
+func (s *Session) recordSteers(texts []string, cause int64) error {
+	for _, t := range texts {
+		if _, err := s.record(proto.EvUserSteer, cause, proto.UserSteer{Content: []proto.ContentBlock{proto.Text(t)}}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Session) requeueSteers(texts []string) {
+	s.steers.mu.Lock()
+	s.steers.texts = append(slices.Clone(texts), s.steers.texts...)
+	s.steers.mu.Unlock()
 }

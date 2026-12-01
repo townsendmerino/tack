@@ -23,6 +23,7 @@ type queuedFollowup struct {
 // followupsFrom is the queue a session's log describes: every followup.queued not yet resolved, in order.
 func followupsFrom(history []proto.Event) followups {
 	var q followups
+	issued := map[string]bool{} // a refused send queues an id again; it counts once
 	for _, ev := range history {
 		v, err := ev.Decode()
 		if err != nil {
@@ -30,7 +31,10 @@ func followupsFrom(history []proto.Event) followups {
 		}
 		switch p := v.(type) {
 		case proto.FollowupQueued:
-			q.made++
+			if !issued[p.ID] {
+				issued[p.ID] = true
+				q.made++
+			}
 			q.items = append(q.items, queuedFollowup{id: p.ID, content: p.Content})
 		case proto.FollowupResolved:
 			q.remove(p.ID)
@@ -107,9 +111,11 @@ func (s *session) endSteers() {
 	s.leftSteers = append(s.leftSteers, s.loop.TakeSteers()...)
 }
 
-// sendFollowup starts the queued follow-up id as a turn, then records followup.resolved send. It takes the follow-up off
-// the queue under s.mu before starting it, so two senders (afterTurn and a user's session/followup) never both start
-// it, and puts it back where it was when the start is refused.
+// sendFollowup starts the queued follow-up id as a turn. It takes the follow-up off the queue under s.mu, so two senders
+// (afterTurn and a user's session/followup) never both start it, and records followup.resolved send before the turn's
+// user.message: a daemon that stops between the two leaves the follow-up resolved, so a reopened session never runs it
+// twice. A start that is refused puts it back where it was and records followup.queued again, with the same id, so the
+// log still shows it waiting.
 func (c *Core) sendFollowup(s *session, id string) (int64, *proto.Error) {
 	s.mu.Lock()
 	i := slices.IndexFunc(s.queue.items, func(f queuedFollowup) bool { return f.id == id })
@@ -120,14 +126,15 @@ func (c *Core) sendFollowup(s *session, id string) (int64, *proto.Error) {
 	f := s.queue.items[i]
 	s.queue.items = slices.Delete(s.queue.items, i, i+1)
 	s.mu.Unlock()
+	s.recordAside(proto.EvFollowupResolved, proto.FollowupResolved{ID: id, Action: proto.FollowupSend})
 	res, perr := c.prompt(proto.SessionPromptParams{Session: s.id, Content: f.content})
 	if perr != nil {
 		s.mu.Lock()
 		s.queue.items = slices.Insert(s.queue.items, min(i, len(s.queue.items)), f)
 		s.mu.Unlock()
+		s.recordAside(proto.EvFollowupQueued, proto.FollowupQueued{ID: f.id, Content: f.content})
 		return 0, perr
 	}
-	s.recordAside(proto.EvFollowupResolved, proto.FollowupResolved{ID: id, Action: proto.FollowupSend})
 	return res.(proto.SessionPromptResult).Seq, nil
 }
 

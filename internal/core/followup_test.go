@@ -336,3 +336,44 @@ func TestAnEmptySteerIsRefused(t *testing.T) {
 	close(m.release)
 	f.waitTurnEnd(t)
 }
+
+// TestAFollowupIsResolvedBeforeItRuns: followup.resolved send is recorded before the follow-up's turn's user.message, so
+// a daemon that stops between them never runs it twice on reopen; a send refused because a turn runs records
+// followup.queued again, so the log a reopened session reads still shows it waiting.
+func TestAFollowupIsResolvedBeforeItRuns(t *testing.T) {
+	m := holdFirst(goinfertest.Says("first"), goinfertest.Says("second"))
+	f := newFixtureOn(t, m)
+	sid := f.session(t)
+	f.client.Call(proto.MethodSessionSubscribe, proto.SessionSubscribeParams{Session: sid}, nil)
+	f.prompt(t, sid, "first task")
+	<-m.started
+	f.promptQueued(t, sid, "next task")
+	err := f.client.Call(proto.MethodSessionFollowup, proto.SessionFollowupParams{Session: sid, ID: "f1", Action: proto.FollowupSend}, nil)
+	if codeOf(err) != proto.CodeBusy {
+		t.Fatalf("a send while the turn runs: %v; want busy", err)
+	}
+	close(m.release)
+	evs := append(f.waitTurnEnd(t), f.waitTurnEnd(t)...)
+	if q := followupsFrom(evs); len(q.items) != 0 || q.made != 1 {
+		t.Fatalf("the log's queue after the follow-up ran: %+v; want empty, one id issued", q)
+	}
+	resolved, started := -1, -1
+	for i, ev := range evs {
+		v, _ := ev.Decode()
+		switch p := v.(type) {
+		case proto.FollowupResolved:
+			resolved = i
+		case proto.UserMessage:
+			if p.Content[0].Text == "next task" {
+				started = i
+			}
+		}
+	}
+	if resolved < 0 || started < 0 || resolved > started {
+		t.Fatalf("followup.resolved at %d, the follow-up's user.message at %d; want resolved first: %v", resolved, started, types(evs))
+	}
+	refusedThenQueued := followupsFrom(evs[:resolved])
+	if len(refusedThenQueued.items) != 1 || refusedThenQueued.items[0].id != "f1" {
+		t.Fatalf("after the refused send, the log's queue: %+v; want f1 still waiting", refusedThenQueued)
+	}
+}

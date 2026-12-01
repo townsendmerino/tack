@@ -159,6 +159,25 @@ func (c *Conversation) AddToAnswer(text string) error {
 	return nil
 }
 
+// DropFromAnswer removes the last n text blocks AddToAnswer appended, when the request they joined is not sent after all.
+// It is an error unless the answer ends with n text blocks.
+func (c *Conversation) DropFromAnswer(n int) error {
+	if !c.EndsWithAnswer() {
+		return errors.New("conversation: no tool answer to take steering back from")
+	}
+	m := &c.msgs[len(c.msgs)-1]
+	if n > len(m.Content) {
+		return errors.New("conversation: the answer holds less steering than is taken back")
+	}
+	for _, b := range m.Content[len(m.Content)-n:] {
+		if b.Type != "text" {
+			return errors.New("conversation: the answer does not end with that steering")
+		}
+	}
+	m.Content = m.Content[:len(m.Content)-n]
+	return nil
+}
+
 // EndTurn closes the turn. Calls still pending are an error: they must be answered first.
 func (c *Conversation) EndTurn() error {
 	if len(c.pending) > 0 {

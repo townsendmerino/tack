@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -127,6 +128,30 @@ func TestASteerInAStepThatEndsTheTurnIsNotDelivered(t *testing.T) {
 	}
 	if left := h.sess.TakeSteers(); len(left) != 1 || left[0] != "too late" {
 		t.Fatalf("left %q", left)
+	}
+	h.checkRebuild(t)
+}
+
+// TestASteerThatOverfillsTheWindowEndsTheTurnCleanly: steering is counted in the request's size before the window
+// check, so a steer too long for the window ends the turn window_full, as tack ends any request the window cannot
+// take, instead of failing at the server; it is not recorded as steered, the request is not sent, and the steering
+// stays with the caller, who queues it as a follow-up.
+func TestASteerThatOverfillsTheWindowEndsTheTurnCleanly(t *testing.T) {
+	h := newHarness(t, Budget{}, goinfertest.Calls("", "t1", "grep", `{"pattern":"x"}`), goinfertest.Says("never sent"))
+	// count_tokens, asked once the estimate passes 90% of the window, says the request does not fit.
+	h.script.Tokens = 1 << 20
+	// About 48 KB: over 16,384 tokens at 2 bytes a token.
+	long := strings.Repeat("read every file in the repository first; ", 1200)
+	h.sess.Steer(long)
+	stop, err := h.sess.Turn(context.Background(), "hi")
+	if err != nil || stop != proto.StopWindowFull {
+		t.Fatalf("stop %q, %v; want window_full", stop, err)
+	}
+	if len(h.script.Requests) != 1 || len(h.payloads(proto.EvUserSteer)) != 0 {
+		t.Fatalf("%d requests sent, %d user.steer; want 1 and none", len(h.script.Requests), len(h.payloads(proto.EvUserSteer)))
+	}
+	if left := h.sess.TakeSteers(); len(left) != 1 || left[0] != long {
+		t.Fatalf("the steer was not handed back: %d left", len(left))
 	}
 	h.checkRebuild(t)
 }

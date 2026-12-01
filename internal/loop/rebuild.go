@@ -53,7 +53,7 @@ func rebuild(evs []proto.Event, workspaceRoot string, base server.Conversation) 
 		}
 		switch p := v.(type) {
 		case proto.UserSteer:
-			// The live loop joins steering to the tool answer, after the results (Session.deliverSteers); whatever the log
+			// The live loop joins steering to the tool answer, after the results (Session.joinSteers, recordSteers); whatever the log
 			// records between that answer's last result and the steer (a checkpoint, a note, a compaction), the text goes
 			// on the answer, which is still the last message.
 			made = append(made, ev.Seq)

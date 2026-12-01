@@ -465,6 +465,13 @@ func (s *Session) Run(ctx context.Context) (string, error) {
 		}
 		// sentBytes is the request's JSON size, for request.sent's estimate (display only); reqBytes is the same when the
 		// window is known and 0 otherwise, as the window's rate (fitRoom) and its check (overWindow) take it.
+		// Steering joins the tool answer here, before the request's size is taken and checked against the window, so a
+		// long steer counts as the bytes it adds. It is recorded as user.steer only once the request is certain to go out;
+		// a request that is not sent takes it back, and a step that ends the turn leaves it undelivered (DESIGN §6.3).
+		steers, err := s.joinSteers()
+		if err != nil {
+			return fail("internal", err)
+		}
 		sentBytes, reqBytes := 0, 0
 		if b, err := json.Marshal(s.conv.Request()); err == nil {
 			sentBytes = len(b)
@@ -474,20 +481,17 @@ func (s *Session) Run(ctx context.Context) (string, error) {
 			over := s.overWindow(ctx, srv, w, reqBytes)
 			if over || ctx.Err() != nil { // not sent: the session does not count the request
 				s.requests--
+				if err := s.takeBackSteers(steers); err != nil {
+					return fail("internal", err)
+				}
 				if !over { // halted or cancelled during the count
 					return stopped()
 				}
 				return end(proto.StopWindowFull) // the server would refuse it as too long
 			}
 		}
-		// Steering joins the tool answer only now, with the request certain to go out, so the model sees every steer
-		// recorded as delivered; a step that ends the turn first leaves it undelivered (DESIGN §6.3).
-		if delivered, err := s.deliverSteers(cause); err != nil {
+		if err := s.recordSteers(steers, cause); err != nil {
 			return fail("internal", err)
-		} else if delivered {
-			if b, err := json.Marshal(s.conv.Request()); err == nil {
-				sentBytes = len(b)
-			}
 		}
 		reqEv, err := s.record(proto.EvRequestSent, cause, proto.RequestSent{Request: n, Server: srv.Name(), Model: s.conv.Model,
 			Prompt: s.promptEstimate(sentBytes)})
