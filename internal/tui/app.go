@@ -201,6 +201,9 @@ func (a *App) typing(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if text == "" {
 			return a, nil
 		}
+		if isLeaveWord(text) {
+			return a, a.leave()
+		}
 		if strings.HasPrefix(text, "//") {
 			text = text[1:] // a prompt that really starts with a slash
 		} else if cmd, handled, known := a.runSlash(text); handled {
