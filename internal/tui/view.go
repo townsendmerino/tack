@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -67,6 +68,7 @@ type entry struct {
 	asking   *proto.PermissionRequested
 	resolved string // the decision, for a call that asked, or that was denied without asking
 	started  bool
+	ran      time.Time // its tool.started event's time, zero before it
 	result   string
 }
 
@@ -159,13 +161,17 @@ func (v *View) Apply(ev proto.Event) {
 		}
 	case proto.ToolStarted:
 		if t := v.call(e.ID); t != nil {
-			t.started = true
+			t.started, t.ran = true, ev.Time
 		}
 	case proto.ToolFinished:
 		v.todos.finished(e)
 		v.changes.finished(e)
 		if t := v.call(e.ID); t != nil {
 			t.result = resultLine(e)
+			// A call started before a crash (unknown) ended when recovery wrote it off, not when it stopped running.
+			if d := ev.Time.Sub(t.ran); !t.ran.IsZero() && e.Outcome != proto.OutcomeUnknown && d >= 100*time.Millisecond {
+				t.result += " · " + ranFor(d)
+			}
 		}
 	case proto.Checkpoint:
 		v.changes.checkpoint(e)
@@ -483,4 +489,12 @@ func visible(s string) string {
 // (U+200B–200F, U+FEFF): each can reorder or hide text on screen, so visible draws it as U+FFFD.
 func hiddenRune(r rune) bool {
 	return r >= 0x202A && r <= 0x202E || r >= 0x2066 && r <= 0x2069 || r >= 0x200B && r <= 0x200F || r == 0xFEFF
+}
+
+// ranFor writes how long a tool ran: to a tenth of a second under 10 s, then as the status line's clock does.
+func ranFor(d time.Duration) string {
+	if d < 10*time.Second {
+		return fmt.Sprintf("%.1fs", d.Seconds())
+	}
+	return clock(d)
 }

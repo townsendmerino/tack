@@ -199,6 +199,9 @@ type Session struct {
 	// winPrompt is the last response's prompt tokens that the server reported (over 0), and winBytes its request's JSON
 	// bytes: what overWindow estimates the next request from. Unlike lastPrompt, Resume restores them from the log.
 	winPrompt, winBytes int
+	// estPrompt and estBytes are the same mark for request.sent's display estimate (promptEstimate), kept whether or not
+	// the window is known, so the estimate never moves the window's own state.
+	estPrompt, estBytes int
 	compacted           bool       // a compaction has run
 	maskFloor           int        // the prompt of the first response after the last compaction; 0 until it arrives
 	cliffNote           bool       // a result got fit_window's nearly-full note since the last request (Config.CompactAtCliff)
@@ -459,11 +462,14 @@ func (s *Session) Run(ctx context.Context) (string, error) {
 				return stopped()
 			}
 		}
-		reqBytes := 0 // the request's size, for the window's bytes-per-token rate (fitRoom, overWindow)
+		// sentBytes is the request's JSON size, for request.sent's estimate (display only); reqBytes is the same when the
+		// window is known and 0 otherwise, as the window's rate (fitRoom) and its check (overWindow) take it.
+		sentBytes, reqBytes := 0, 0
+		if b, err := json.Marshal(s.conv.Request()); err == nil {
+			sentBytes = len(b)
+		}
 		if w := s.cfg.Source.Window(); w > 0 {
-			if b, err := json.Marshal(s.conv.Request()); err == nil {
-				reqBytes = len(b)
-			}
+			reqBytes = sentBytes
 			over := s.overWindow(ctx, srv, w, reqBytes)
 			if over || ctx.Err() != nil { // not sent: the session does not count the request
 				s.requests--
@@ -473,7 +479,8 @@ func (s *Session) Run(ctx context.Context) (string, error) {
 				return end(proto.StopWindowFull) // the server would refuse it as too long
 			}
 		}
-		reqEv, err := s.record(proto.EvRequestSent, cause, proto.RequestSent{Request: n, Server: srv.Name(), Model: s.conv.Model})
+		reqEv, err := s.record(proto.EvRequestSent, cause, proto.RequestSent{Request: n, Server: srv.Name(), Model: s.conv.Model,
+			Prompt: s.promptEstimate(sentBytes)})
 		if err != nil {
 			return proto.StopError, err
 		}
@@ -504,6 +511,9 @@ func (s *Session) Run(ctx context.Context) (string, error) {
 		s.noteUsage(u.Prompt)
 		if u.Prompt > 0 && reqBytes > 0 {
 			s.winPrompt, s.winBytes = u.Prompt, reqBytes
+		}
+		if u.Prompt > 0 && sentBytes > 0 {
+			s.estPrompt, s.estBytes = u.Prompt, sentBytes
 		}
 		if _, err := s.record(proto.EvUsage, reqEv.Seq, u); err != nil {
 			return proto.StopError, err

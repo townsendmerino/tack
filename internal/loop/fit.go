@@ -132,3 +132,19 @@ func (s *Session) overWindow(ctx context.Context, srv server.Server, w, reqBytes
 	n, err := srv.CountTokens(ctx, s.conv.Request())
 	return err == nil && n > w
 }
+
+// promptEstimate is the next request's prompt in tokens, from its JSON size reqBytes, for request.sent's display, from
+// the last reported prompt (estPrompt) and its request's size (estBytes): a request that grew since adds its new bytes
+// at fitDefaultRate; one a compaction made smaller is that prompt scaled to its size, so the estimate comes down with
+// it. Before any report it is all the bytes at fitDefaultRate; 0 when there are no bytes to go on.
+func (s *Session) promptEstimate(reqBytes int) int {
+	switch {
+	case reqBytes <= 0:
+		return 0
+	case s.estPrompt <= 0 || s.estBytes <= 0:
+		return int(float64(reqBytes) / fitDefaultRate)
+	case reqBytes < s.estBytes:
+		return s.estPrompt * reqBytes / s.estBytes
+	}
+	return s.estPrompt + int(float64(reqBytes-s.estBytes)/fitDefaultRate)
+}

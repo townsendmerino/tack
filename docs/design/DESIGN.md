@@ -1715,8 +1715,29 @@ and small, because tack's session model was drawn close to ACP's.
 - `tack acp`, `tack eval …` (§15), `tack eval models` (E0).
 
 **TUI** (Bubble Tea): the transcript; a multi-line composer where `@` completes files and symbols from ken and `/` runs
-commands; a status line (model and server, a model load in progress such as "loading model on nobara", mode, window fill and its reused share, ken state); toggled panes for the
+commands; a status line (model and server, a model load in progress such as "loading model on nobara", what is in flight, mode, window fill and its reused share, ken state); toggled panes for the
 inspector, changes and todos. Approvals appear inline with one-key answers: allow, deny, always, edit rule. The e key opens a one-line editor holding the rule allowing for the session would add (more than one: Tab cycles); Enter sends it, and the daemon holds it to a narrowing of what it listed (§6.6; `permission/respond`'s `rule`).
+
+**What is in flight** shows on the status line while a turn runs.
+- **A request** shows its number in the turn, its phase and the prompt's size: "request 2 · reading the prompt · ~2.4k
+  prompt". The phase is "reading the prompt" until the first streamed token, then "writing".
+- **Tools** show as "running bash" while one runs and as "running 3 tools" while more do; a call the screen never saw
+  is "a tool". Tools running together are one phase, from the first start to the last finish.
+- **The summarizer** shows as "summarizing".
+- **The prompt's size** is tack's estimate, made before the request is sent (`request.sent`'s `prompt`). It is taken
+  from the last reported prompt: a request grown since adds its new bytes, and one a compaction made smaller is that
+  prompt scaled to its size. The estimate keeps its own state, apart from the window's check (`overWindow`).
+- **Elapsed time** ticks beside the phase every second, from when its event arrived.
+- **Every phase clears** at the end of the turn, and also on an error the loop will not retry, a halt, a hold, a
+  budget, and the summarizer's answer or compaction, so no clock runs on for work that stopped.
+
+Notes:
+- **Where the time comes from.** The clock is the terminal layer's, a tick message into the model. The view stays a pure
+  fold of the session's events, and a recorded stream renders the same frame every time.
+- **Finished tools.** A finished tool's line ends with how long it ran, from its `tool.started` and `tool.finished` times.
+  A call written off after a crash shows no time.
+- **The limit.** goinfer streams a tool call only once it is complete, so for an answer that is all tool calls, "reading
+  the prompt" lasts until the call arrives, through the writing too.
 
 ---
 
@@ -2400,7 +2421,7 @@ App Store.
 | `model.status` | no (live only) | server, state (loading, ready), message such as "loading model on nobara": the status line |
 | `user.message` | yes | content blocks, attachments |
 | `context.assembled` | yes | composition by kind, items added, items now stale |
-| `request.sent` | yes | server, model, request seq |
+| `request.sent` | yes | server, model, request seq, the prompt's estimated tokens (display only; §10) |
 | `assistant.delta` | no (live only) | raw text for the open block |
 | `assistant.block` | no (live only; folded into `assistant.message`) | one parsed block |
 | `assistant.message` | yes | the model's exact raw content blocks, thinking included; rendered blocks are derived, not stored here |
