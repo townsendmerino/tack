@@ -17,7 +17,7 @@
 | id | state | next | evidence |
 |---|---|---|---|
 | HA-1 | open | steering (`session/steer`, DESIGN §6.3) and a follow-up queue in the daemon, red-first tier-0 tests, regenerated Swift types and fixtures, a PR (§2) | — |
-| HA-2 | open | code mode behind `[run] code_mode`, off by default: one `run_script` tool over the read-only tools only (§1), red-first tier-0 tests, a PR | — |
+| HA-2 | in review | built: `[run] code_mode`, `run_script` in Starlark over the read-only tools; the open point decided (no cap inside a script, the usual cap on what it prints); the PR is reviewed and merged | branch `code-mode` |
 | HA-3 | open | registration (one screen) for a code-mode screen on E1's calibration tasks, then the screen, interleaved against off | — |
 | HA-4 | done | Francis decided both (chat, 2026-11-30 16:24 PST: "yes on those decisions both sound great"): Starlark for HA-2's scripts (§1), and a follow-up waits after a turn that did not end normally (§2) | this doc |
 | HA-5 | parked | a session-end lessons pass that proposes `.agents/knowledge/` pages or skills for approval (§3); waits for skills | — |
@@ -86,9 +86,9 @@ Francis approved with the choice.
 - **A JSON pipeline** (a list of calls whose inputs can name earlier outputs): the safest and simplest, but it cannot
   filter or loop, which is most of the gain.
 
-**Still open (for the session building HA-2):**
-- **Whether results inside a script are capped** the way results to the model are. Proposed: no cap inside the script,
-  the usual cap on what it prints.
+**Decided (the session building HA-2, 2026-11-30):** results inside a script are not capped; what the script prints
+gets the usual cap on a result (and `fit_window`'s room when it is on). Each inner call counts toward the turn's tool-call
+budget, and a script stops at that budget. Its own limits are 60 seconds and 5,000,000 Starlark steps.
 
 ## 2. Steering and a follow-up queue (HA-1)
 

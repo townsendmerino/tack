@@ -943,8 +943,26 @@ func (s *Session) runTool(ctx context.Context, b proto.ModelBlock, callSeq int64
 			}
 		}
 	}
+	if r.Outputs != "" {
+		var ok []string
+		r.Outputs, ok = perms.Redact(r.Outputs)
+		for _, k := range ok {
+			if !slices.Contains(kinds, k) {
+				kinds = append(kinds, k)
+			}
+		}
+	}
 	// Then the control characters, before anything measures, compares, cuts or stores the text.
 	r.Text, r.Base, r.Note = escapeControl(r.Text), escapeControl(r.Base), escapeControl(r.Note)
+	// A script's inner outputs (run_script) go to the blob store, durable before the call is recorded, and a note names
+	// them.
+	if r.Outputs != "" && s.cfg.Blobs != nil {
+		h, err := s.cfg.Blobs.Put([]byte(escapeControl(r.Outputs)))
+		if err != nil {
+			return proto.ToolFinished{}, nil, tools.Result{}, err
+		}
+		r.Text = strings.TrimRight(r.Text, "\n") + fmt.Sprintf("\n\n[tack: the script made %d calls; read_output with handle %q pages their whole outputs]", r.Calls, h)
+	}
 	if pick != nil { // chooses, on redacted and escaped text, what is shown (Config.CompactAtCliff's widening)
 		pick(&r)
 	}
