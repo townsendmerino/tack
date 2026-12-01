@@ -24,6 +24,7 @@ import (
 	"github.com/townsendmerino/tack/internal/proto"
 	"github.com/townsendmerino/tack/internal/sandbox"
 	"github.com/townsendmerino/tack/internal/shell"
+	"github.com/townsendmerino/tack/internal/tools"
 )
 
 // errNA marks a check that does not apply here: it is reported, and is neither a pass nor a failure.
@@ -169,19 +170,10 @@ func fromFirstError(out string) string {
 	return out
 }
 
-// buildCheck is the command that checks ws builds, or "" when tack knows none for it: Go's build where there is a
-// go.mod at the root. It writes nothing into ws: -o /dev/null discards what a main package would otherwise leave there.
-func buildCheck(ws string) string {
-	if _, err := os.Stat(filepath.Join(ws, "go.mod")); err == nil {
-		return "go build -o /dev/null ./..."
-	}
-	return ""
-}
-
 // doctorBuild runs ws's build check in the sandbox within limit. A failure says whether it is the environment's
 // (shell.EnvironmentFailure), a command that ran to the cap, or the code's.
 func doctorBuild(ctx context.Context, edit func(string, sandbox.Target) (core.EditKit, error), ws string, limit time.Duration) (string, error) {
-	cmd := buildCheck(ws)
+	cmd := tools.BuildCheck(ws)
 	if cmd == "" {
 		return "", fmt.Errorf("tack knows no build check for %s: %w", ws, errNA)
 	}

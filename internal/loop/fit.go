@@ -48,13 +48,14 @@ func (s *Session) fitRoom(u proto.Usage, reqBytes int) (room int, ok bool) {
 	return max(0, int(float64(left)*rate)), true
 }
 
-// fit is runTool's cap when the window is fitted. A result within both MaxResultBytes and room passes whole, as does one
-// under fitMinBytes; a longer one is cut to the smaller of the two, head and tail kept, with a marker saying how much
+// fit is runTool's cap when the window is fitted. reserve is bytes a note added after it will take (run_script's), taken
+// off both limits. A result within both MaxResultBytes and room passes whole, as does one under fitMinBytes; a longer one is cut to the smaller of the two, head and tail kept, with a marker saying how much
 // was cut and how to narrow it; with less than fitMinBytes of room, it becomes the nearly-full note. Whatever is not
 // passed whole is stored, and full holds it for the caller. The outcome stays the tool's: a cut or a note is not a
 // failure, so neither counts toward Budget.MaxErrors.
-func (s *Session) fit(fin proto.ToolFinished, text string, room int) (proto.ToolFinished, []byte, error) {
-	limit, why := s.cfg.MaxResultBytes, fmt.Sprintf("over the %d-byte result cap", s.cfg.MaxResultBytes)
+func (s *Session) fit(fin proto.ToolFinished, text string, room, reserve int) (proto.ToolFinished, []byte, error) {
+	limit, why := s.cfg.MaxResultBytes-reserve, fmt.Sprintf("over the %d-byte result cap", s.cfg.MaxResultBytes)
+	room -= reserve
 	if room < limit {
 		limit, why = room, "to fit the window"
 	}

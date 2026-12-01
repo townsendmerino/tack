@@ -133,6 +133,10 @@ type Config struct {
 	// successful edit or write: a go build, vet or test, another toolchain's build or test, or one of VerifyCommands
 	// (verify.go; calibration pre-registration §4.2).
 	VerifyDone bool
+	// Preflight, when set, runs once before the session's first turn sends anything: the workspace's build check in the
+	// sandbox (preflight.go). Its result is a preflight event in the log and never enters the conversation; an outcome of
+	// proto.PreflightEnvironment ends the turn StopEnvironment. nil runs none.
+	Preflight func(context.Context) proto.Preflight
 	// VerifyCommands are the workspace's own verification command lines, from the owner's config ([[verify]];
 	// config.Verify): a bash call running one counts as a verification, and a refusal of done asks for the first. They are
 	// parsed by Perms, as the calls are, and decide nothing about whether a call may run.
@@ -322,7 +326,7 @@ func (s *Session) Run(ctx context.Context) (string, error) {
 	cause := s.userSeq
 	first := s.turns == 0
 	s.turns++
-	start := s.cfg.Now()
+	start := s.cfg.Now() // before preflight: every way out, an early one too, measures from the turn's start
 	// turn.end is the turn's last act: once it is emitted the session may start the next turn (core's emitTurn), so
 	// nothing of this one may write shared state after it. ended keeps the deferred snapshot reset off that path.
 	ended := false
@@ -372,6 +376,15 @@ func (s *Session) Run(ctx context.Context) (string, error) {
 	}
 	if ctx.Err() != nil { // halted or cancelled before the turn began
 		return stopped()
+	}
+	env, err := s.preflight(ctx, first, cause)
+	switch {
+	case err != nil:
+		return fail("internal", err)
+	case ctx.Err() != nil: // halted or cancelled while the check ran: a cancel, whatever the check made of it
+		return stopped()
+	case env:
+		return end(proto.StopEnvironment)
 	}
 	bud := s.cfg.Budget
 	if err := bud.check(); err != nil {
@@ -654,7 +667,13 @@ func (s *Session) Run(ctx context.Context) (string, error) {
 				}
 				rem := Remaining{Tokens: min(bud.TurnTokens-tokens, bud.SessionTokens-s.tokens),
 					ToolCalls: min(bud.MaxToolCalls-calls, bud.SessionToolCalls-s.calls)} // after this call: what a task's child may take
-				if fin, full, ran, err = s.runTool(withRemaining(tools.WithWiden(shell.WithApproval(ctx, by), level), rem), b, callEv.Seq, room, pick); err != nil {
+				tctx := withRemaining(tools.WithWiden(shell.WithApproval(ctx, by), level), rem)
+				var inner *innerCalls
+				if b.Name == tools.ScriptTool {
+					inner = &innerCalls{s: s, turn: &calls, bud: bud}
+					tctx = tools.WithInnerCall(tctx, inner.call)
+				}
+				if fin, full, ran, err = s.runTool(tctx, b, callEv.Seq, room, pick); err != nil {
 					return proto.StopError, err
 				}
 				if imaged != nil {
@@ -662,8 +681,12 @@ func (s *Session) Run(ctx context.Context) (string, error) {
 				}
 				tokens += fin.Tokens // a task's child: it counts toward this turn's and this session's budgets
 				s.tokens += fin.Tokens
-				calls += fin.Calls
-				s.calls += fin.Calls
+				if inner != nil { // a script's calls were charged as they ran (innerCalls.call)
+					fin.Redacted = mergeKinds(fin.Redacted, inner.kinds)
+				} else {
+					calls += fin.Calls
+					s.calls += fin.Calls
+				}
 				ranTool = fin.Outcome == proto.OutcomeOK || fin.Outcome == proto.OutcomeError
 				if widenable {
 					// The chain steps on the base-cap view. A note or a cut (ToolFinished.Truncated) was not shown whole: it
@@ -946,8 +969,28 @@ func (s *Session) runTool(ctx context.Context, b proto.ModelBlock, callSeq int64
 			}
 		}
 	}
+	if r.Outputs != "" {
+		var ok []string
+		r.Outputs, ok = perms.Redact(r.Outputs)
+		for _, k := range ok {
+			if !slices.Contains(kinds, k) {
+				kinds = append(kinds, k)
+			}
+		}
+	}
 	// Then the control characters, before anything measures, compares, cuts or stores the text.
 	r.Text, r.Base, r.Note = escapeControl(r.Text), escapeControl(r.Base), escapeControl(r.Note)
+	// A script's inner outputs (run_script) go to the blob store, durable before the call is recorded. The note naming them
+	// is added after any cut, its length reserved from the cut, so a cut never drops the handle and the result stays
+	// within the cap and fit_window's room.
+	note := ""
+	if r.Outputs != "" && s.cfg.Blobs != nil {
+		h, err := s.cfg.Blobs.Put([]byte(escapeControl(r.Outputs)))
+		if err != nil {
+			return proto.ToolFinished{}, nil, tools.Result{}, err
+		}
+		note = fmt.Sprintf("\n\n[tack: the script made %d calls; read_output with handle %q pages their whole outputs]", r.Calls, h)
+	}
 	if pick != nil { // chooses, on redacted and escaped text, what is shown (Config.CompactAtCliff's widening)
 		pick(&r)
 	}
@@ -956,12 +999,13 @@ func (s *Session) runTool(ctx context.Context, b proto.ModelBlock, callSeq int64
 		fin.Outcome = proto.OutcomeError
 	}
 	if room != nil {
-		fin, full, err := s.fit(fin, r.Text, *room)
+		fin, full, err := s.fit(fin, r.Text, *room, len(note))
+		fin.Result = withNote(fin.Result, note)
 		return fin, full, r, err
 	}
-	if len(r.Text) > s.cfg.MaxResultBytes {
+	if capBytes := s.cfg.MaxResultBytes - len(note); len(r.Text) > capBytes {
 		full = []byte(r.Text)
-		head, tail := wholeCut(r.Text, s.cfg.MaxResultBytes*3/4, s.cfg.MaxResultBytes/4)
+		head, tail := wholeCut(r.Text, capBytes*3/4, capBytes/4)
 		handle := store.HandleOf(full)
 		omitted := fmt.Sprintf("\n[… %d bytes omitted …]\n", len(r.Text)-len(head)-len(tail))
 		if _, ok := s.cfg.Tools.Get("read_output"); ok {
@@ -970,7 +1014,16 @@ func (s *Session) runTool(ctx context.Context, b proto.ModelBlock, callSeq int64
 		fin.Result = head + omitted + tail
 		fin.Truncated, fin.Blob = true, handle
 	}
+	fin.Result = withNote(fin.Result, note)
 	return fin, full, r, nil
+}
+
+// withNote appends a note to a result, after its last line; "" adds nothing.
+func withNote(result, note string) string {
+	if note == "" {
+		return result
+	}
+	return strings.TrimRight(result, "\n") + note
 }
 
 // stream sends the conversation's next request, emitting deltas live, and retries a full server queue up to three

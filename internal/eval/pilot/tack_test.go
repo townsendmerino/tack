@@ -221,6 +221,13 @@ func TestSummarizeTackReadsTheTestReport(t *testing.T) {
 	}
 }
 
+// TestPreflightIsNotAnArmSetting: [run] preflight changes no request's bytes and is not something an arm may switch on.
+func TestPreflightIsNotAnArmSetting(t *testing.T) {
+	if RunSettings["preflight"] {
+		t.Fatal("preflight is an arm setting")
+	}
+}
+
 // TestArmsResolveAsRegistered: an arm's config resolves, through tack's own loader, to exactly the [run] switches the arm
 // names and no others, whatever profile a config with none would get. So a re-run of any registered arm, the do-nothing
 // arm included, builds the request it did when it was measured. It loads the config of each setting alone, of none, of

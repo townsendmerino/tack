@@ -484,6 +484,14 @@ Around the turn:
   `budget.exceeded` and asks the user. Tokens are what the server computed (prefilled plus output). *Proposed*
   defaults, in `config.toml`'s `[run]`: per turn 40 requests, 100 tool calls, 30 minutes, 200,000 tokens, 8 failed
   calls in a row; per session 2,000,000 tokens and 1,000 tool calls.
+- **Preflight** (`[run] preflight`, off by default). At a session's first turn, before any request, the workspace's
+  build check (`internal/tools/buildcheck.go:BuildCheck`, the one `tack doctor` runs) runs once in the session's own
+  sandboxed shell. Its result is a `preflight` event in the log and never enters the conversation, so the model's
+  requests are the same bytes with it on or off (`internal/loop/preflight_test.go`); it is therefore not an eval arm
+  setting. A failure the environment caused (`internal/shell/envfail.go:EnvironmentFailure`: a missing program, or
+  the Go toolchain's own report of a sandbox refusal or a network fetch) ends the turn `environment` before any
+  request, so it is never charged to the model, and `tack run` exits 8. A failure the code caused, a hang to the cap
+  included, is recorded and the turn goes on.
 - **Profiles.** `[run] profile` names a measured combination of the loop's on-or-off settings
   (`internal/config/config.go:Profiles`). `bundle-v1` is the bundle as calibration §12.25 adopted it: `fit_window`,
   `stop_repeats`, `result_notes`, `instructions_head`, `refuse_duplicate_edits`, `verify_done` and `edit_tolerances`.

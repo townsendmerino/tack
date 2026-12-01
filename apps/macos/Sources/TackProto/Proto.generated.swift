@@ -417,6 +417,20 @@ public struct PermissionRespondResult: Codable, Equatable, Sendable {
     public init() {}
 }
 
+public struct Preflight: Codable, Equatable, Sendable {
+    public var command: String
+    public var outcome: String
+    public var reason: String?
+    public var output: String?
+
+    enum CodingKeys: String, CodingKey {
+        case command = "command"
+        case outcome = "outcome"
+        case reason = "reason"
+        case output = "output"
+    }
+}
+
 public struct RepoTrusted: Codable, Equatable, Sendable {
     public var workspace: String
     public var trusted: [String]
@@ -867,6 +881,7 @@ public enum EventPayload: Equatable, Sendable {
     case modelStatus(ModelStatus)
     case permissionRequested(PermissionRequested)
     case permissionResolved(PermissionResolved)
+    case preflight(Preflight)
     case repoTrusted(RepoTrusted)
     case requestSent(RequestSent)
     case rewind(Rewind)
@@ -918,6 +933,7 @@ public struct Event: Codable, Equatable, Sendable {
         case "model.status": payload = .modelStatus(try c.decode(ModelStatus.self, forKey: .payload))
         case "permission.requested": payload = .permissionRequested(try c.decode(PermissionRequested.self, forKey: .payload))
         case "permission.resolved": payload = .permissionResolved(try c.decode(PermissionResolved.self, forKey: .payload))
+        case "preflight": payload = .preflight(try c.decode(Preflight.self, forKey: .payload))
         case "repo.trusted": payload = .repoTrusted(try c.decode(RepoTrusted.self, forKey: .payload))
         case "request.sent": payload = .requestSent(try c.decode(RequestSent.self, forKey: .payload))
         case "rewind": payload = .rewind(try c.decode(Rewind.self, forKey: .payload))
@@ -955,6 +971,7 @@ public struct Event: Codable, Equatable, Sendable {
         case .modelStatus(let p): try c.encode(p, forKey: .payload)
         case .permissionRequested(let p): try c.encode(p, forKey: .payload)
         case .permissionResolved(let p): try c.encode(p, forKey: .payload)
+        case .preflight(let p): try c.encode(p, forKey: .payload)
         case .repoTrusted(let p): try c.encode(p, forKey: .payload)
         case .requestSent(let p): try c.encode(p, forKey: .payload)
         case .rewind(let p): try c.encode(p, forKey: .payload)

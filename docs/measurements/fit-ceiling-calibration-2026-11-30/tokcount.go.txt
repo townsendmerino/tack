@@ -1,0 +1,32 @@
+// Command tokcount counts the Qwen2.5 tokens of each fitceiling dump file, beside its bytes/3.6 estimate.
+package main
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+
+	"github.com/townsendmerino/goinfer/tokenizer"
+)
+
+func main() {
+	tok, err := tokenizer.LoadGGUF(os.Args[1])
+	if err != nil {
+		panic(err)
+	}
+	files, _ := filepath.Glob(filepath.Join(os.Args[2], "task*", "*.txt"))
+	sort.Strings(files)
+	totalB, totalT := 0, 0
+	for _, f := range files {
+		b, _ := os.ReadFile(f)
+		ids, err := tok.Encode(string(b), false)
+		if err != nil {
+			panic(err)
+		}
+		fmt.Printf("%s\t%d\t%d\t%.2f\n", f[len(os.Args[2])+1:], len(b), len(ids), float64(len(b))/float64(max(len(ids), 1)))
+		totalB += len(b)
+		totalT += len(ids)
+	}
+	fmt.Printf("all\t%d\t%d\t%.2f\n", totalB, totalT, float64(totalB)/float64(totalT))
+}

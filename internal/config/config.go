@@ -291,6 +291,11 @@ type Run struct {
 	// WidenRepeats shows a whole read or a grep again with a wider cap when it is asked for again unchanged (3 times, then all
 	// of a file or 10 times a grep's cap; loop.Config.WidenRepeats). Default off; separate from compact_at_cliff and not yet screened.
 	WidenRepeats bool `toml:"widen_repeats"`
+	// CodeMode gives sessions run_script: one Starlark script calling the read-only tools (read, glob, grep, search,
+	// symbol and the like) as functions, of which only what it prints returns (tools.Options.CodeMode;
+	// task-harness-article-ideas-2026-11.md §1). Each call inside counts toward the turn's tool-call budget. Default off,
+	// and not an E1 arm setting until a screen registers it.
+	CodeMode bool `toml:"code_mode"`
 	// InjectContext puts the code ken finds for a session's first prompt, up to 1,600 tokens, into its first message
 	// (core.Options.InjectContext; calibration §13.1). Without [ken], tack opens ken's index in bm25 mode for it, at the
 	// first prompt, and adds no tool. Default off.
@@ -312,6 +317,11 @@ type Run struct {
 	// docs/measurements/e1-window-estimate-2026-11-30.md). 0, the default, is max_tokens: the reserve as it was before
 	// the setting, so every registered arm and profile is unchanged. It does not change max_tokens. Not in any profile.
 	FitReplyTokens int `toml:"fit_reply_tokens"`
+	// Preflight runs the workspace's build check (go build where there is a go.mod) once in the sandbox before a session's
+	// first request; when the environment fails it (the sandbox, a missing toolchain, the network) tack says so and ends that
+	// turn before any request, recorded as a preflight event, so it is never charged to the model (core.Options.Preflight).
+	// It changes no request's bytes. Default off; not an E1 arm setting.
+	Preflight bool `toml:"preflight"`
 
 	// applied is the profile Load applied; fromProfile is the settings it turned on that the file did not set.
 	applied     string
