@@ -61,9 +61,9 @@ func workspace(t *testing.T, n, lines int) (string, []string) {
 	t.Helper()
 	root := t.TempDir()
 	var names []string
-	for i := 0; i < n; i++ {
+	for i := range n {
 		var b strings.Builder
-		for l := 0; l < lines; l++ {
+		for l := range lines {
 			fmt.Fprintf(&b, "line %d of file %d: some text that is long enough to be worth a few tokens\n", l, i)
 		}
 		name := fmt.Sprintf("f%d.txt", i)
@@ -184,12 +184,7 @@ func TestSummaryFiresWhenMaskingCannotHelp(t *testing.T) {
 }
 
 func contains(xs []string, x string) bool {
-	for _, y := range xs {
-		if y == x {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(xs, x)
 }
 
 // TestValidityNoticesADifferentEnding: a log that ended window_full against a replay that ended end_turn is not
