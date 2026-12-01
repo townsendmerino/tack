@@ -5,6 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -292,5 +295,36 @@ func TestKnifeEdgeTurnIsLeftOutOfTheEndings(t *testing.T) {
 	r.ends[0] = "window_full" // a turn well inside the window that differs is still caught
 	if v := checkValidity(rs, r, 16384, 3); v.sameStops {
 		t.Fatal("edge 3: a different ending away from the edge went unnoticed")
+	}
+}
+
+// TestAReplyCutAtTheWindowIsNotCutWhereThereIsRoom: the log's last reply ended max_tokens because the window ran out. The
+// scripted server gives it as end_turn where the prompt and the reply fit the window, and as max_tokens where they do not.
+func TestAReplyCutAtTheWindowIsNotCutWhereThereIsRoom(t *testing.T) {
+	stopFor := func(window int) string {
+		sv := &scripted{window: window, fit: fitPrompt{Slope: 0.25}}
+		sv.setTurn([]recReq{{stop: "max_tokens", output: 286, reply: []proto.ModelBlock{{Type: "text", Text: "the answer"}}}})
+		ts := httptest.NewServer(sv)
+		defer ts.Close()
+		body := `{"model":"replay","messages":[{"role":"user","content":"` + strings.Repeat("x", 3000) + `"}]}` // about 750 tokens
+		resp, err := http.Post(ts.URL+"/v1/messages", "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		for _, stop := range []string{"max_tokens", "end_turn"} {
+			if strings.Contains(string(b), `"stop_reason":"`+stop+`"`) {
+				return stop
+			}
+		}
+		t.Fatalf("no stop reason in %s", b)
+		return ""
+	}
+	if got := stopFor(100000); got != "end_turn" {
+		t.Errorf("with room the reply stopped %q, want end_turn", got)
+	}
+	if got := stopFor(900); got != "max_tokens" { // 750 + 286 does not fit in 900
+		t.Errorf("with the window gone the reply stopped %q, want max_tokens", got)
 	}
 }

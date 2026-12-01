@@ -212,7 +212,13 @@ func (s *scripted) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if s.idx < len(s.turn) {
 			rr := s.turn[s.idx]
 			s.idx++
-			fmt.Fprint(w, goinfertest.SSEWithReuse(rr.stop, in, 0, rr.output, rr.reply...))
+			stop := rr.stop
+			// A reply the log's server cut short at the window ended max_tokens, and the loop reads such a stop below
+			// max_tokens as window_full. Replayed where the window has room, the same words are a finished reply.
+			if stop == "max_tokens" && in+rr.output < s.window {
+				stop = "end_turn"
+			}
+			fmt.Fprint(w, goinfertest.SSEWithReuse(stop, in, 0, rr.output, rr.reply...))
 			return
 		}
 		fmt.Fprint(w, goinfertest.SSEWithReuse("end_turn", in, 0, 1, proto.ModelBlock{Type: "text", Text: "done"}))
