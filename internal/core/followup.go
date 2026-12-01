@@ -103,6 +103,9 @@ func (s *session) queueFollowup(content []proto.ContentBlock, only, waiting bool
 		s.mu.Unlock()
 		return ""
 	}
+	// Queued while a turn that ended abnormally is ending: it waits, as what was queued before that end does, and the
+	// event says so, since the log shows it after the turn.end.
+	waiting = waiting || (!s.running && s.ending != 0 && s.endedAbnormally)
 	s.queue.made++
 	f := queuedFollowup{id: fmt.Sprintf("f%d", s.queue.made), content: content, waiting: waiting}
 	s.queue.items = append(s.queue.items, f)
@@ -136,7 +139,7 @@ func (c *Core) afterTurn(s *session, stop string, turn uint64, left []string) {
 			return
 		}
 		s.mu.Unlock()
-		if _, perr := c.sendFollowup(s, id); perr == nil || perr.Code != proto.CodeNoFollowup {
+		if _, perr := c.sendFollowup(s, id, true); perr == nil || perr.Code != proto.CodeNoFollowup {
 			start = false // started, or refused (busy, halted, draining): it stays queued; clear ending and stop
 		}
 	}
@@ -146,8 +149,9 @@ func (c *Core) afterTurn(s *session, stop string, turn uint64, left []string) {
 // senders (afterTurn and a user's session/followup) never both start it, and records followup.resolved send before the
 // turn's user.message: a daemon that stops between the two leaves the follow-up resolved, so a reopened session never
 // runs it twice. A start that is refused puts it back where it was and records followup.queued again, with the same id
-// and its place (At), so the log still shows it waiting, in the same order.
-func (c *Core) sendFollowup(s *session, id string) (int64, *proto.Error) {
+// and its place (At), so the log still shows it waiting, in the same order; with waitIfRefused (afterTurn's own start,
+// which nothing would retry) it goes back waiting, for the user to send.
+func (c *Core) sendFollowup(s *session, id string, waitIfRefused bool) (int64, *proto.Error) {
 	s.mu.Lock()
 	i := slices.IndexFunc(s.queue.items, func(f queuedFollowup) bool { return f.id == id })
 	if i < 0 {
@@ -160,6 +164,7 @@ func (c *Core) sendFollowup(s *session, id string) (int64, *proto.Error) {
 	s.recordAside(proto.EvFollowupResolved, proto.FollowupResolved{ID: id, Action: proto.FollowupSend})
 	res, perr := c.prompt(proto.SessionPromptParams{Session: s.id, Content: f.content})
 	if perr != nil {
+		f.waiting = f.waiting || waitIfRefused
 		s.mu.Lock()
 		at := min(i, len(s.queue.items))
 		s.queue.items = slices.Insert(s.queue.items, at, f)
@@ -181,7 +186,7 @@ func (c *Core) followup(p proto.SessionFollowupParams) (any, *proto.Error) {
 	}
 	switch p.Action {
 	case proto.FollowupSend:
-		seq, perr := c.sendFollowup(s, p.ID)
+		seq, perr := c.sendFollowup(s, p.ID, false)
 		if perr != nil {
 			return nil, perr
 		}

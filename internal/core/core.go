@@ -255,6 +255,9 @@ type session struct {
 	// ending is the turn that has ended and whose afterTurn has not yet decided what starts next, 0 for none. While it is
 	// set, as while running, a queued prompt joins the queue behind the follow-ups already in it. Under mu.
 	ending uint64
+	// endedAbnormally says ending's turn did not end normally: a prompt queued before its afterTurn has run waits, as
+	// the follow-ups queued before its end do. Under mu.
+	endedAbnormally bool
 	// turn counts the turns started. A turn's goroutine frees the session at its exit only while turn is still its own
 	// and the session still running: emitTurn frees it as turn.end goes out, and the next turn may start then.
 	turn uint64
@@ -1247,7 +1250,7 @@ func (s *session) emitTurn(ev proto.Event) {
 func (s *session) endTurn(normal bool) {
 	_ = s.log.Idle() // between turns another process may write the log (tack rewind)
 	s.running, s.cancel = false, nil
-	s.ending = s.turn
+	s.ending, s.endedAbnormally = s.turn, !normal
 	if !normal {
 		s.queue.wait()
 	}

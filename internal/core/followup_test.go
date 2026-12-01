@@ -303,12 +303,16 @@ func TestAPromptQueuedWhileATurnEndsWaitsItsTurn(t *testing.T) {
 	s.running, s.turn = true, 9
 	s.endTurn(false)
 	s.mu.Unlock()
+	// A prompt queued while that turn is ending (after its turn.end, before its afterTurn) waits too, and says so.
+	if r := f.promptQueued(t, sid, "during the ending"); r.Followup == "" || r.Seq != 0 {
+		t.Fatalf("a queued prompt during an abnormal ending: %+v; want it queued", r)
+	}
 	f.core.afterTurn(s, proto.StopCancelled, 9, nil)
 	s.mu.Lock()
-	ending, queued := s.ending, len(s.queue.items)
+	ending, queued, next := s.ending, len(s.queue.items), s.queue.next()
 	s.mu.Unlock()
-	if ending != 0 || queued != 1 {
-		t.Fatalf("after an abnormal end: ending %d, %d queued; want 0 and the follow-up waiting", ending, queued)
+	if ending != 0 || queued != 2 || next != "" {
+		t.Fatalf("after an abnormal end: ending %d, %d queued, next %q; want 0 and both waiting", ending, queued, next)
 	}
 	if r := f.promptQueued(t, sid, "now"); r.Seq == 0 || r.Followup != "" {
 		t.Fatalf("a queued prompt with no turn running or ending: %+v; want it started", r)
@@ -319,10 +323,10 @@ func TestAPromptQueuedWhileATurnEndsWaitsItsTurn(t *testing.T) {
 	// That turn ended normally, and the follow-up the abnormal end told to wait still waits for session/followup.
 	f.noTurnStarts(t, "a follow-up an abnormal end left waiting started after a later normal end")
 	s.mu.Lock()
-	waiting := len(s.queue.items) == 1 && s.queue.items[0].waiting
+	waiting := len(s.queue.items) == 2 && s.queue.next() == ""
 	s.mu.Unlock()
 	if !waiting {
-		t.Fatalf("after the later normal end the queue is %+v; want the follow-up still there, waiting", s.queue.items)
+		t.Fatalf("after the later normal end the queue is %+v; want both follow-ups still there, waiting", s.queue.items)
 	}
 }
 
@@ -453,8 +457,8 @@ func TestLeftSteeringWaits(t *testing.T) {
 }
 
 // TestAStartThatFailsClearsEnding: when afterTurn's follow-up is refused at the turn's start (the log is held by another
-// process), the follow-up stays queued and session.ending is still cleared, so a later queued prompt starts at once
-// instead of joining a queue nothing will start; and once that turn ends normally the follow-up starts.
+// process), the follow-up goes back waiting, since nothing would retry it, and session.ending is still cleared, so a
+// later queued prompt starts at once instead of joining a queue nothing will start; the user then sends the follow-up.
 func TestAStartThatFailsClearsEnding(t *testing.T) {
 	f := newFixture(t, goinfertest.Says("one"), goinfertest.Says("two"), goinfertest.Says("three"))
 	sid := f.session(t)
@@ -476,8 +480,8 @@ func TestAStartThatFailsClearsEnding(t *testing.T) {
 	s.mu.Lock()
 	ending, next := s.ending, s.queue.next()
 	s.mu.Unlock()
-	if ending != 0 || next != "f1" {
-		t.Fatalf("after a refused start: ending %d, next %q; want 0 and the follow-up still queued, not waiting", ending, next)
+	if ending != 0 || next != "" || len(s.queue.items) != 1 {
+		t.Fatalf("after a refused start: ending %d, next %q, %v; want 0 and the follow-up queued, waiting", ending, next, s.queue.items)
 	}
 	if r := f.promptQueued(t, sid, "now"); r.Seq == 0 || r.Followup != "" {
 		t.Fatalf("a queued prompt after the refused start: %+v; want it started", r)
@@ -485,8 +489,12 @@ func TestAStartThatFailsClearsEnding(t *testing.T) {
 	if got := userTexts(f.waitTurnEnd(t)); len(got) != 1 || got[0] != "now" {
 		t.Fatalf("%q", got)
 	}
+	f.noTurnStarts(t, "a refused follow-up started on its own")
+	if err := f.client.Call(proto.MethodSessionFollowup, proto.SessionFollowupParams{Session: sid, ID: "f1", Action: proto.FollowupSend}, nil); err != nil {
+		t.Fatal(err)
+	}
 	if got := userTexts(f.waitTurnEnd(t)); len(got) != 1 || got[0] != "refused" {
-		t.Fatalf("after a normal end the refused follow-up: %q", got)
+		t.Fatalf("the sent follow-up: %q", got)
 	}
 }
 

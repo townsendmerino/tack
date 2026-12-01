@@ -61,3 +61,30 @@ func TestCtrlSSteersAndSlashCommandsReachTheQueue(t *testing.T) {
 		t.Fatalf("/send with no name:\n%s", f)
 	}
 }
+
+// TestTheViewSaysWhatWaits: a follow-up queued waiting says it starts only when sent; one queued plainly says it waits
+// if the turn ends otherwise than normally; and a cancelled turn names every follow-up it leaves waiting, but not one
+// already sent or dropped. A normal end names none.
+func TestTheViewSaysWhatWaits(t *testing.T) {
+	var v View
+	text := func(s string) []proto.ContentBlock { return []proto.ContentBlock{proto.Text(s)} }
+	v.Apply(ev(t, 1, proto.EvFollowupQueued, proto.FollowupQueued{ID: "f1", Content: text("then run them")}))
+	v.Apply(ev(t, 2, proto.EvFollowupQueued, proto.FollowupQueued{ID: "f2", Content: text("and the docs"), Waiting: true}))
+	v.Apply(ev(t, 3, proto.EvFollowupQueued, proto.FollowupQueued{ID: "f3", Content: text("dropped one")}))
+	v.Apply(ev(t, 4, proto.EvFollowupResolved, proto.FollowupResolved{ID: "f3", Action: proto.FollowupDrop}))
+	f := v.Render(200, 40)
+	if !strings.Contains(f, "waiting f2: and the docs (it starts only when you send it: /send f2") ||
+		!strings.Contains(f, "queued f1: then run them (starts after this turn if it ends normally; otherwise it waits for /send f1)") {
+		t.Fatalf("the queued notes:\n%s", f)
+	}
+	v.Apply(ev(t, 5, proto.EvTurnEnd, proto.TurnEnd{StopReason: proto.StopCancelled}))
+	if f := v.Render(200, 40); !strings.Contains(f, "⧗ waiting: f1, f2 (they start only when you send them") {
+		t.Fatalf("after a cancel:\n%s", f)
+	}
+	var n View
+	n.Apply(ev(t, 1, proto.EvFollowupQueued, proto.FollowupQueued{ID: "f1", Content: text("next")}))
+	n.Apply(ev(t, 2, proto.EvTurnEnd, proto.TurnEnd{StopReason: proto.StopEndTurn}))
+	if f := n.Render(200, 40); strings.Contains(f, "⧗ waiting:") {
+		t.Fatalf("a normal end named follow-ups waiting:\n%s", f)
+	}
+}
