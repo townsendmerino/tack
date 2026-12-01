@@ -23,7 +23,13 @@ type SentMsg struct{ Err error }
 // open permission question by the seq of its permission.requested event (decision allow or deny, scope once or session). The
 // session's events come back as EventMsg through the program's Send.
 type Backend interface {
+	// Prompt sends the composer's text: it starts a turn, or, while one runs, queues a follow-up that starts once the turn
+	// ends normally (session/prompt with queue; DESIGN §6.3).
 	Prompt(text string) error
+	// Steer sends text to the running turn, which takes it at its next request boundary (session/steer).
+	Steer(text string) error
+	// Followup sends a queued follow-up now, or drops it (session/followup; action proto.FollowupSend or FollowupDrop).
+	Followup(id, action string) error
 	Respond(id string, seq int64, decision, scope, rule string) error
 	// Cancel ends the session's running turn (session/cancel); with none running it does nothing and succeeds.
 	Cancel() error
@@ -99,6 +105,19 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			a.Screen.note("! the daemon is older than this screen and cannot cancel; restart it")
 		default:
 			a.Screen.note("! cancel: " + m.Err.Error())
+		}
+	case SteeredMsg:
+		var pe *proto.Error
+		switch {
+		case m.Err == nil:
+		case errors.As(m.Err, &pe) && pe.Code == proto.CodeNotRunning:
+			a.Screen.note("! no turn is running to steer; Enter sends it as a prompt")
+		default:
+			a.Screen.note("! steer: " + m.Err.Error())
+		}
+	case FollowupMsg:
+		if m.Err != nil {
+			a.Screen.note("! follow-up: " + m.Err.Error())
 		}
 	case debounceMsg:
 		return a, a.debounced(m)
@@ -192,6 +211,8 @@ func (a *App) typing(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch k.Type {
 	case tea.KeyCtrlJ:
 		a.input = append(a.input, '\n')
+	case tea.KeyCtrlS: // steer the running turn with the composer's text (raw mode delivers Ctrl-S; no flow control)
+		return a, a.steer(strings.TrimSpace(string(a.input)))
 	case tea.KeyEnter:
 		if k.Alt {
 			a.input = append(a.input, '\n')
@@ -299,3 +320,19 @@ func (a *App) composerRows() []string {
 
 // View renders Frame; it is the tea.Model method.
 func (a *App) View() string { return a.Frame() }
+
+// SteeredMsg is the answer to a Backend.Steer: the user.steer event that follows shows where it entered.
+type SteeredMsg struct{ Err error }
+
+// steer sends text to the running turn and clears the composer; with no text it does nothing.
+func (a *App) steer(text string) tea.Cmd {
+	if text == "" {
+		return nil
+	}
+	a.input = nil
+	b := a.Backend
+	return func() tea.Msg { return SteeredMsg{Err: b.Steer(text)} }
+}
+
+// FollowupMsg is the answer to a Backend.Followup.
+type FollowupMsg struct{ Err error }

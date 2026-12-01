@@ -1,0 +1,14 @@
+{"dir":"c2d","msg":{"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"session":"s_01JAFIXTURE0000000000000021","content":[{"type":"text","text":"List the go files."}]}}}
+{"dir":"d2c","msg":{"jsonrpc":"2.0","id":1,"result":{"seq":2}}}
+{"dir":"d2c","msg":{"jsonrpc":"2.0","method":"session/event","params":{"session":"s_01JAFIXTURE0000000000000021","event":{"seq":2,"time":"2026-11-30T17:30:00Z","type":"user.message","payload":{"content":[{"type":"text","text":"Repository: w\n\nList the go files."}]}}}}}
+{"dir":"c2d","msg":{"jsonrpc":"2.0","id":2,"method":"session/steer","params":{"session":"s_01JAFIXTURE0000000000000021","content":[{"type":"text","text":"Only the tests."}]}}}
+{"dir":"d2c","msg":{"jsonrpc":"2.0","id":2,"result":{}}}
+{"dir":"c2d","msg":{"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"session":"s_01JAFIXTURE0000000000000021","content":[{"type":"text","text":"Then run them."}],"queue":true}}}
+{"dir":"d2c","msg":{"jsonrpc":"2.0","id":3,"result":{"seq":0,"followup":"f1"}}}
+{"dir":"d2c","msg":{"jsonrpc":"2.0","method":"session/event","params":{"session":"s_01JAFIXTURE0000000000000021","event":{"seq":3,"time":"2026-11-30T17:30:01Z","type":"followup.queued","payload":{"id":"f1","content":[{"type":"text","text":"Then run them."}]}}}}}
+{"dir":"d2c","msg":{"jsonrpc":"2.0","method":"session/event","params":{"session":"s_01JAFIXTURE0000000000000021","event":{"seq":4,"time":"2026-11-30T17:30:02Z","type":"user.steer","cause":2,"payload":{"content":[{"type":"text","text":"Only the tests."}]}}}}}
+{"dir":"d2c","msg":{"jsonrpc":"2.0","method":"session/event","params":{"session":"s_01JAFIXTURE0000000000000021","event":{"seq":5,"time":"2026-11-30T17:30:03Z","type":"turn.end","cause":2,"payload":{"stop_reason":"cancelled"}}}}}
+{"dir":"c2d","msg":{"jsonrpc":"2.0","id":4,"method":"session/followup","params":{"session":"s_01JAFIXTURE0000000000000021","id":"f1","action":"send"}}}
+{"dir":"d2c","msg":{"jsonrpc":"2.0","id":4,"result":{"seq":6}}}
+{"dir":"d2c","msg":{"jsonrpc":"2.0","method":"session/event","params":{"session":"s_01JAFIXTURE0000000000000021","event":{"seq":6,"time":"2026-11-30T17:30:04Z","type":"user.message","payload":{"content":[{"type":"text","text":"Then run them."}]}}}}}
+{"dir":"d2c","msg":{"jsonrpc":"2.0","method":"session/event","params":{"session":"s_01JAFIXTURE0000000000000021","event":{"seq":7,"time":"2026-11-30T17:30:04Z","type":"followup.resolved","payload":{"id":"f1","action":"send"}}}}}

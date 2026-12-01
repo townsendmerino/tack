@@ -4,6 +4,8 @@ import (
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/townsendmerino/tack/internal/proto"
 )
 
 // command is one `/` command of the composer (DESIGN §10). run gets what follows the name, trimmed, and returns what the
@@ -32,6 +34,11 @@ func (a *App) commands() []command {
 			return func() tea.Msg { return ReleasedMsg{Err: b.Release()} }
 		}},
 		{"cancel", "end the running turn (also Esc)", func(a *App, _ string) tea.Cmd { return a.cancel() }},
+		{"steer", "send text to the running turn, taken at its next step (also Ctrl-S)", func(a *App, args string) tea.Cmd {
+			return a.steer(strings.TrimSpace(args))
+		}},
+		{"send", "start a waiting follow-up now: /send f1", func(a *App, args string) tea.Cmd { return a.followup(args, proto.FollowupSend) }},
+		{"drop", "drop a waiting follow-up: /drop f1", func(a *App, args string) tea.Cmd { return a.followup(args, proto.FollowupDrop) }},
 		{"quit", "leave the screen (also Ctrl-C)", func(a *App, _ string) tea.Cmd {
 			a.quit = true
 			return tea.Quit
@@ -75,4 +82,15 @@ func (a *App) runSlash(text string) (cmd tea.Cmd, handled, known bool) {
 	}
 	a.Screen.note("! unknown command /" + name + "; /help lists them")
 	return nil, true, false
+}
+
+// followup sends or drops the queued follow-up named in args.
+func (a *App) followup(args, action string) tea.Cmd {
+	id := strings.TrimSpace(args)
+	if id == "" {
+		a.Screen.note("· name the follow-up: /" + action + " f1")
+		return nil
+	}
+	b := a.Backend
+	return func() tea.Msg { return FollowupMsg{Err: b.Followup(id, action)} }
 }

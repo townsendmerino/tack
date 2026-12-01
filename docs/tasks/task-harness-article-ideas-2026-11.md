@@ -16,7 +16,7 @@
 <!-- ledger -->
 | id | state | next | evidence |
 |---|---|---|---|
-| HA-1 | in progress (tack-product, branch ha1-steering, 2026-11-30) | steering (`session/steer`, DESIGN §6.3) and a follow-up queue in the daemon, red-first tier-0 tests, regenerated Swift types and fixtures, a PR (§2) | — |
+| HA-1 | built, PR pending (tack-product, branch ha1-steering, 2026-11-30) | steering (`session/steer`, DESIGN §6.3) and a follow-up queue in the daemon, red-first tier-0 tests, regenerated Swift types and fixtures, a PR (§2) | — |
 | HA-2 | open | code mode behind `[run] code_mode`, off by default: one `run_script` tool over the read-only tools only (§1), red-first tier-0 tests, a PR | — |
 | HA-3 | open | registration (one screen) for a code-mode screen on E1's calibration tasks, then the screen, interleaved against off | — |
 | HA-4 | done | Francis decided both (chat, 2026-11-30 16:24 PST: "yes on those decisions both sound great"): Starlark for HA-2's scripts (§1), and a follow-up waits after a turn that did not end normally (§2) | this doc |

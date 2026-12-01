@@ -204,6 +204,14 @@ func (v *View) Apply(ev proto.Event) {
 			s += " (retrying)"
 		}
 		v.note(s)
+	case proto.UserSteer:
+		v.note("↳ steered: " + contentText(e.Content))
+	case proto.FollowupQueued:
+		v.note("⧗ queued " + e.ID + ": " + contentText(e.Content) + " (starts when this turn ends; /send " + e.ID + " or /drop " + e.ID + ")")
+	case proto.FollowupResolved:
+		if e.Action == proto.FollowupDrop {
+			v.note("· dropped " + e.ID)
+		}
 	case proto.BudgetExceeded:
 		v.note(fmt.Sprintf("! the %s budget tripped: %g of %g", strings.ReplaceAll(e.Budget, "_", " "), e.Value, e.Limit))
 	case proto.DaemonHalted:
@@ -476,4 +484,13 @@ func visible(s string) string {
 // (U+200B–200F, U+FEFF): each can reorder or hide text on screen, so visible draws it as U+FFFD.
 func hiddenRune(r rune) bool {
 	return r >= 0x202A && r <= 0x202E || r >= 0x2066 && r <= 0x2069 || r >= 0x200B && r <= 0x200F || r == 0xFEFF
+}
+
+// contentText is the text of content blocks, joined.
+func contentText(c []proto.ContentBlock) string {
+	var b strings.Builder
+	for _, x := range c {
+		b.WriteString(x.Text)
+	}
+	return b.String()
 }

@@ -22,8 +22,17 @@ type tuiBackend struct {
 	sess proto.SessionID
 }
 
+// Prompt starts a turn, or queues a follow-up while one runs: the screen never gets a busy refusal.
 func (b tuiBackend) Prompt(text string) error {
-	return b.c.Call(proto.MethodSessionPrompt, proto.SessionPromptParams{Session: b.sess, Content: []proto.ContentBlock{proto.Text(text)}}, nil)
+	return b.c.Call(proto.MethodSessionPrompt, proto.SessionPromptParams{Session: b.sess, Content: []proto.ContentBlock{proto.Text(text)}, Queue: true}, nil)
+}
+
+func (b tuiBackend) Steer(text string) error {
+	return b.c.Call(proto.MethodSessionSteer, proto.SessionSteerParams{Session: b.sess, Content: []proto.ContentBlock{proto.Text(text)}}, nil)
+}
+
+func (b tuiBackend) Followup(id, action string) error {
+	return b.c.Call(proto.MethodSessionFollowup, proto.SessionFollowupParams{Session: b.sess, ID: id, Action: action}, nil)
 }
 
 // tuiMain is `tack` or `tack -mode MODE` on a terminal. The flag is checked before anything starts: a value that is not a
