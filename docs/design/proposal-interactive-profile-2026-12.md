@@ -129,6 +129,15 @@ Not measured, and what the decision turns on:
    `tools/replaycontext`'s pattern: feed each session's recorded requests and results through `lean_results`, masking and
    the summarizer's trigger, and report the prompt size per request and where `window_full` would have come. It answers
    "would it have helped in these two" in minutes. *Recommended.* It settles nothing about quality.
+   **Done 2026-12-01** (`docs/measurements/e1-interactive-replay-2026-12-01.md`, `tools/replayinteractive`): over the two
+   logged sessions, at 16,384 and at 32,768, the profile's settings (`interactive-v1`) kept every request under 90% of
+   the window and ended no turn `window_full`, where the bundle alone ended the first session's turn 2 at 16,384 and the
+   second session's turn 2 at 32,768 `window_full`, and could not start the second session's turn 2 at 16,384. The
+   replay's prompt estimate is off by a few hundred tokens, the first session fails the registered validity check on a
+   one-word turn at the window's edge (its rows are shown under a labelled amendment), and nothing is said about quality or
+   time: the calls are the recorded model's and the summary is filler. So the mechanism fires and makes room; whether the
+   answers stay good is item 3.
+
 3. **A measured interactive screen is a separate decision.** It would be multi-turn (for example three scripted turns on
    a calibration task) and would need a registration, since a default is what it would decide. Not recommended until
    step 2 says the mechanism fires.

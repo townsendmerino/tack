@@ -2,7 +2,7 @@
 
 <!-- citations-at: fadadb9 -->
 
-**Status: registered before the run; the result section is filled after.** It answers item 2 of
+**Status: read 2026-12-01. The registration is below, with each change made to the instrument; the result follows it.** It answers item 2 of
 `docs/design/proposal-interactive-profile-2026-12.md` §6 (Francis said yes to items 1, 2 and 4 on 2026-12-01). **It
 settles nothing about quality:** a replay holds the model's recorded calls fixed, so it shows how much room the profile's
 settings would have given the window, not what a model would have done with that room.
@@ -77,4 +77,66 @@ figure.
 
 ## Result
 
-(to be filled after the run)
+Both sessions were run by `go run ./tools/replayinteractive -knife-edge 3 -recorded 16384,32768 SESSION SESSION` (the
+output is in the reproduction line below). **What the registered rule gives:** the second session's validity holds and its
+rows are read as registered. **The first session fails the registered validity check** (its turn 3, the one-word message at
+16,339 of 16,384 tokens in the log, ends `window_full` in the replay), so under the registration no arm B row is read for
+it. Its rows below are shown under the labelled `-knife-edge 3` amendment and are not registered results.
+
+### Validity of arm A at the recorded window
+
+| | first session (16,384) | second session (32,768) |
+|---|---|---|
+| turn endings | log: end_turn, window_full, end_turn. Replay: end_turn, window_full, **window_full** (turn 3 only, at the edge) | log: end_turn, window_full. Replay: the same |
+| the window_full turn ends at | log request 17; replay request 10 | log request 49; replay request 47 |
+| estimated prompt against the log | 10 paired requests: median error 338 tokens, largest 762 | 47 paired: median 158, largest 643 |
+| tool-result sizes against the log | 20 paired, 1 differs (an 8,129-byte read the replay cut to 2,570); 6 of the log's results have no replay counterpart because the replay's turn 2 ended sooner | 46 paired, 3 differ (11,273 bytes against 11,189; a 1,826-byte result the replay replaced with a 50-byte note; a 103-byte note the replay wrote as 50) |
+| the prompt map | fitted on 3 requests; 250 bytes of padding | fitted on 9 requests; no padding |
+
+So arm A reproduces the log's kinds of ending, not their timing: **the first session's replay reaches the window seven
+requests earlier than the log did**, and every figure below carries the errors above (a few hundred tokens, 2 to 3% of the
+window).
+
+### Arm B against arm A, same recorded calls, same window
+
+"Last request" is the request a turn's last response came from. Prompts are the estimates above.
+
+| session, window | arm | turn endings | turn 2: first prompt, peak | requests at 90% of the window or more | compactions | results "not shown" |
+|---|---|---|---|---|---|---|
+| first (labelled), 16,384 | A | end_turn, window_full (request 10), window_full | 14,014; 16,304 | 6 of 10 | none | 14 |
+| | B | end_turn, end_turn, end_turn | 8,788; 14,531 | 0 of 18 | 3 (summary before request 6, mask before 8, summary before 17) | 9 |
+| first (labelled), 32,768 | A | end_turn, end_turn, end_turn | 18,764; 32,020 | 14 of 18 | none | 13 |
+| | B | end_turn, end_turn, end_turn | 8,788; 25,627 | 0 of 18 | 3 (mask and summary before request 9, summary before 18) | 0 |
+| second, 32,768 (recorded) | A | end_turn, window_full (request 47) | 26,554; 32,737 | 22 of 47 | none | 15 |
+| | B | end_turn, end_turn | 19,225; 25,511 | 0 of 50 | 4 (mask and summary before request 33, again before 47) | 0 |
+| second, 16,384 | A | end_turn, window_full before its first request | turn 2 does not start | 6 of 21 | none | 7 |
+| | B | end_turn, end_turn | 10,123; 13,452 | 0 of 50 | 9 (6 summaries, 3 masks) | 1 |
+
+- **Where `window_full` would have come:** arm A, the first session at 16,384: turn 2, request 10 of the replay (request 17
+  in the log). The second session at 32,768: turn 2, request 47 (49 in the log). At 16,384 the second session's turn 2
+  would not start. Arm A at 32,768 for the first session reaches 32,020 of 32,768 and ends normally, 14 of its 18
+  requests at 90% or more. **Arm B ends no turn `window_full` in any of the eight replays and has no request at 90% of the
+  window.**
+- **What B did to the first request of turn 2:** 8,788 against A's 14,014 (first session, 16k), because `lean_results`
+  cuts the three large reads of turn 1 (peak 7,999 against 13,224). The compactions then held the prompt under 14.6k at
+  16k and 25.7k at 32k.
+- **What it cost, in what the replay can count:** 3 to 9 compactions a session at the sizes above, each a cache break the
+  replay does not price (the live cost is one re-prefill of the new, smaller prompt; C12 saw a median wall time of 986 s
+  against 191 s on one-turn tasks). The summary the replay inserts is 3,270 bytes of filler with the right headings.
+- **The second session's B turn 2 ends at the end of the script,** request 50, because the log's recorded calls run out;
+  the real turn would have gone on, and that is not a finding.
+
+### What this does and does not say
+
+- **It says** that, for these two recorded sequences of calls, the profile's settings keep the prompt under 90% of the
+  window where the bundle alone ran it to the window, at 16,384 and at 32,768.
+- **It does not say** that the model would have answered as well, or at all: the calls are the recorded model's, the
+  results are not what a model asked for after a summary, and the summary is filler. It does not price the re-prefill or
+  say how long a turn would take. It does not say the profile is better, only that it makes more room. It settles nothing
+  about quality.
+- **Reproduction:** `go run ./tools/replayinteractive -knife-edge 3 -recorded 16384,32768
+  "$HOME/Library/Application Support/tack/sessions/s_01M8QVM5RJTFMWQ6F6GJSF4F0D"
+  "$HOME/Library/Application Support/tack/sessions/s_01M8QXJ04V86H4P63CJF7YZYPG"` on the Mac, with the ken checkout the
+  sessions ran on (`~/tack-try/ken`, cloned 2026-11-30 19:45). Without `-knife-edge` it prints the registered check and
+  ends INCONCLUSIVE for the first session. The full per-request tables are in the tool's output; the two runs are kept on the Mac at
+  `~/tack-runs/e1/interactive-replay-2026-12-01/replayinteractive-2026-12-01-strict.md` and `-edge3.md`.
