@@ -17,7 +17,7 @@
 | id | state | next | evidence |
 |---|---|---|---|
 | HA-1 | open | steering (`session/steer`, DESIGN §6.3) and a follow-up queue in the daemon, red-first tier-0 tests, regenerated Swift types and fixtures, a PR (§2) | — |
-| HA-2 | in review | built: `[run] code_mode`, `run_script` in Starlark over the read-only tools; the open point decided (no cap inside a script, the usual cap on what it prints); the PR is reviewed and merged | branch `code-mode` |
+| HA-2 | in review | built: `[run] code_mode`, `run_script` in Starlark over the read-only tools; the open point decided (no cap inside a script, the usual cap on what it prints); the PR is reviewed and merged | #243 |
 | HA-3 | open | registration (one screen) for a code-mode screen on E1's calibration tasks, then the screen, interleaved against off | — |
 | HA-4 | done | Francis decided both (chat, 2026-11-30 16:24 PST: "yes on those decisions both sound great"): Starlark for HA-2's scripts (§1), and a follow-up waits after a turn that did not end normally (§2) | this doc |
 | HA-5 | parked | a session-end lessons pass that proposes `.agents/knowledge/` pages or skills for approval (§3); waits for skills | — |
