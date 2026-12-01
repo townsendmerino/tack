@@ -50,3 +50,33 @@ func TestDoctorMissingToolchainInTheSandbox(t *testing.T) {
 		t.Fatalf("want the environment named in\n%s\nstderr: %s", out, stderr.String())
 	}
 }
+
+// TestAGoWorkNamingASiblingStillBuilds: in a workspace whose go.work names a sibling module outside the workspace (as
+// every repository under ~/tmcode does), the build check runs in the real Seatbelt profile with GOWORK=off and passes,
+// where Go would otherwise read the sibling and the sandbox refuse it.
+func TestAGoWorkNamingASiblingStillBuilds(t *testing.T) {
+	cfg := writeConfig(t, "http://127.0.0.1:1")
+	top, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws, sib := filepath.Join(top, "a"), filepath.Join(top, "b")
+	for dir, files := range map[string]map[string]string{
+		ws:  {"go.mod": "module example.com/a\n\ngo 1.22\n", "a.go": "package a\n", "go.work": "go 1.22\n\nuse (\n\t.\n\t../b\n)\n"},
+		sib: {"go.mod": "module example.com/b\n\ngo 1.22\n", "b.go": "package b\n"},
+	} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for name, body := range files {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	var stdout, stderr bytes.Buffer
+	dispatch([]string{"doctor", "-config", cfg, "-workspace", ws}, &stdout, &stderr)
+	if out := stdout.String(); !strings.Contains(out, "ok    build check: go build -o /dev/null ./... passed in the sandbox") {
+		t.Fatalf("the build check with a go.work naming a sibling:\n%s\nstderr: %s", out, stderr.String())
+	}
+}
