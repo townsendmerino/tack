@@ -3178,3 +3178,9 @@ tier 1 fails, code mode stops for good.**
 - **Added mechanism metric:** `run_script` calls per run, in tier 1 and in the screen.
 - **Build:** tack at the commit that adds this section, built clean from a pinned clone on both machines. goinfer
   v0.24.1 and the server as §23.
+
+### 24.1 Outcome: tier 1 failed; code mode stops for good
+
+**Tier 1 (2026-12-01, 08:55 to 09:03 PST): 0 of 3 runs met the criterion; 2 were needed.** Every request carried the
+line, and the model never called `run_script`. Code mode stops for good, by Francis's decision of 08:17. The record is
+`e1-calibration-c18-tier1-2026-12-01.md`.
