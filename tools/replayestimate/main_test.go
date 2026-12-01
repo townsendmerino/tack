@@ -75,3 +75,41 @@ func TestReadConvNumbering(t *testing.T) {
 }
 
 func itoa(n int) string { return strconv.Itoa(n) }
+
+// TestOriginalSize: a whole result is its own length less notes; a note, a fit cut and a cap cut say the original size.
+func TestOriginalSize(t *testing.T) {
+	for in, want := range map[string]int{
+		"abc":                   3,
+		"abc\n\n[tack: a note]": 3,
+		"[window nearly full: this output (5000 bytes, 80 lines) is not shown. Finish up: x]":  5000,
+		"head\n[… cut 4000 of 9000 bytes (1 of 2 lines) to fit the window; narrow it …]\ntail": 9000,
+		"head\n[… 100 bytes omitted …]\ntail":                                                  108,
+	} {
+		if got := originalSize(in); got != want {
+			t.Errorf("originalSize(%q) = %d, want %d", in, got, want)
+		}
+	}
+}
+
+// TestFitResponse: results take the room in order; a long one is cut while 1 KiB or more is left, and becomes a note
+// below that; one under 1 KiB always passes whole.
+func TestFitResponse(t *testing.T) {
+	o := fitResponse([]int{500, 3000, 3000, 900}, 3000)
+	// 500 whole (2500 left); 3000 cut to 2500 (0 left); 3000 a note; 900 whole.
+	if o.notes != 1 || o.cuts != 1 || o.shown != 500+2500+markerBytes+noteBytes+900 {
+		t.Errorf("outcome %+v", o)
+	}
+	if o := fitResponse([]int{20000}, 1<<20); o.cuts != 1 || o.shown != maxResultBytes+markerBytes {
+		t.Errorf("over the result cap: %+v", o)
+	}
+}
+
+// TestRoomFor: the room grows by the allowance given back, at the request's scaled rate.
+func TestRoomFor(t *testing.T) {
+	// 12,000 bytes for 4,000 tokens: 3.0 a token, scaled 2.55.
+	a, b := roomFor(16384, 4000, 50, 12000, 2048), roomFor(16384, 4000, 50, 12000, 512)
+	rate := 0.85 * 12000.0 / 4000.0
+	if a != int(float64(16384-4000-50-2048-512)*rate) || b-a < int(1536*rate)-1 || b-a > int(1536*rate)+1 {
+		t.Errorf("room %d and %d", a, b)
+	}
+}

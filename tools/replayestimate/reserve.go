@@ -1,0 +1,164 @@
+package main
+
+import (
+	"fmt"
+	"io"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/townsendmerino/tack/internal/loop"
+)
+
+// The reserve counterfactual (docs/measurements/e1-window-estimate-2026-11-30.md, "A counterfactual for the
+// reserve"): fit_window re-run on each logged response with a reply allowance A in place of max_tokens. The constants
+// are loop's (fit.go) and the loop's default result cap.
+const (
+	fitRateScale   = 0.85
+	fitMaxRate     = 6.0
+	fitMinBytes    = 1 << 10
+	maxResultBytes = 16 << 10
+	noteBytes      = 130 // about the nearly-full note's length
+	markerBytes    = 160 // about a cut's marker
+)
+
+var (
+	noteSizeRe = regexp.MustCompile(`^\[window nearly full: this output \((\d+) bytes`)
+	cutSizeRe  = regexp.MustCompile(`\[… cut \d+ of (\d+) bytes`)
+	omittedRe  = regexp.MustCompile(`\n\[… (\d+) bytes omitted[^\]]*…\]\n`)
+)
+
+// originalSize is a logged result's size before fit_window: whole, or as its cut's or note's text says.
+func originalSize(result string) int {
+	r := loop.StripNotes(result)
+	if m := noteSizeRe.FindStringSubmatch(r); m != nil {
+		n, _ := strconv.Atoi(m[1])
+		return n
+	}
+	if m := cutSizeRe.FindStringSubmatch(r); m != nil {
+		n, _ := strconv.Atoi(m[1])
+		return n
+	}
+	if m := omittedRe.FindStringSubmatchIndex(r); m != nil {
+		n, _ := strconv.Atoi(r[m[2]:m[3]])
+		return len(r) - (m[1] - m[0]) + n
+	}
+	return len(r)
+}
+
+// outcome is what fit does to one response's results.
+type outcome struct {
+	notes, cuts int
+	shown       int // bytes shown
+}
+
+// fitResponse re-runs fit over a response's results with room bytes, in order.
+func fitResponse(sizes []int, room int) outcome {
+	var o outcome
+	for _, s := range sizes {
+		limit := min(maxResultBytes, room)
+		shown := s
+		switch {
+		case s <= limit || s <= fitMinBytes:
+		case limit < fitMinBytes:
+			o.notes++
+			shown = noteBytes
+		default:
+			o.cuts++
+			shown = limit + markerBytes
+		}
+		o.shown += shown
+		room = max(0, room-shown)
+	}
+	return o
+}
+
+// roomFor is fitRoom with the reply allowance a in place of max_tokens.
+func roomFor(window, prompt, output, reqBytes, a int) int {
+	rate := 3.0
+	if prompt > 0 && reqBytes > 0 {
+		rate = min(max(fitRateScale*float64(reqBytes)/float64(prompt), fitMinRate), fitMaxRate)
+	}
+	return max(0, int(float64(window-prompt-output-a-fitMarginTokens)*rate))
+}
+
+// reserveArm is one allowance's tallies.
+type reserveArm struct {
+	a                             int
+	notes, runsWithNote, overruns int
+	limited                       int // responses fit limited at today's rule, where an overrun is checked
+	firstNote                     []int
+	agree, responses              int // A = 2,048 only: responses whose notes match the log
+}
+
+// replayReserve re-scores one run's responses for each arm. It needs every request's prompt.
+func replayReserve(arms []*reserveArm, window int, s []sent, c conv) {
+	for _, arm := range arms {
+		first := 0
+		for i := range s {
+			if c.prompt[i] == 0 || len(c.results[i]) == 0 {
+				continue
+			}
+			sizes := make([]int, len(c.results[i]))
+			loggedNotes, loggedShown := 0, 0
+			for j, r := range c.results[i] {
+				sizes[j] = originalSize(r)
+				loggedShown += len(loop.StripNotes(r))
+				if strings.HasPrefix(r, nearlyFullOpen) {
+					loggedNotes++
+				}
+			}
+			o := fitResponse(sizes, roomFor(window, c.prompt[i], c.output[i], s[i].bytes, arm.a))
+			arm.notes += o.notes
+			if o.notes > 0 && first == 0 {
+				first = c.prompt[i]
+			}
+			if arm.a == 2048 {
+				arm.responses++
+				if o.notes == loggedNotes {
+					arm.agree++
+				}
+			}
+			// The overrun check: a response the log shows limited, given A's room, at its own measured tokens a byte.
+			limitedNow := loggedNotes > 0 || slices.ContainsFunc(c.results[i], func(r string) bool { return cutSizeRe.MatchString(r) })
+			if !limitedNow || i+1 >= len(s) || c.prompt[i+1] == 0 || loggedShown == 0 {
+				continue
+			}
+			arm.limited++
+			grown := c.prompt[i+1] - c.prompt[i] - c.output[i]
+			perByte := float64(grown) / float64(loggedShown)
+			next := c.prompt[i+1] + int(float64(o.shown-loggedShown)*perByte)
+			if next+c.output[i+1] > window {
+				arm.overruns++
+			}
+		}
+		if first > 0 {
+			arm.runsWithNote++
+			arm.firstNote = append(arm.firstNote, first)
+		}
+	}
+}
+
+func reportReserve(w io.Writer, arms []*reserveArm) {
+	fmt.Fprintln(w, "reserve counterfactual (static, one step; the model is not re-run)")
+	for _, a := range arms {
+		d := make(dist, len(a.firstNote))
+		for i, p := range a.firstNote {
+			d[i] = float64(p)
+		}
+		fmt.Fprintf(w, "  A=%d: notes %d; runs with a note %d; overruns %d of %d limited responses (%.2f%%)\n", a.a, a.notes,
+			a.runsWithNote, a.overruns, a.limited, 100*share(a.overruns, a.limited))
+		fmt.Fprintln(w, "    "+d.line("prompt at a run's first note"))
+		if a.a == 2048 {
+			fmt.Fprintf(w, "    validation: %d of %d responses' note counts match the log (%.1f%%)\n", a.agree, a.responses, 100*share(a.agree, a.responses))
+		}
+	}
+}
+
+func share(n, d int) float64 {
+	if d == 0 {
+		return 0
+	}
+	return float64(n) / float64(d)
+}

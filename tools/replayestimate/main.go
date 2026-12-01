@@ -25,6 +25,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/townsendmerino/tack/internal/eval/pilot"
@@ -84,7 +85,8 @@ func readSent(dir string) ([]sent, error) {
 // none) and output, and the requests after which a result got the nearly-full note.
 type conv struct {
 	prompt, output []int
-	nearlyFull     []int // 1-based requests whose results held a nearly-full note
+	nearlyFull     []int      // 1-based requests whose results held a nearly-full note
+	results        [][]string // each request's tool results, in order, as logged
 	// dropped is the lines that did not decode; numbered is false when the requests were not 1, 2, 3 … in order.
 	dropped  int
 	numbered bool
@@ -118,6 +120,7 @@ func readConv(path string) (conv, error) {
 			if p.Request != 0 {
 				c.numbered = c.numbered && p.Request == len(c.prompt)+1
 				c.prompt, c.output = append(c.prompt, 0), append(c.output, 0)
+				c.results = append(c.results, nil)
 				cur = len(c.prompt)
 				idx[p.Request] = cur
 			}
@@ -126,6 +129,9 @@ func readConv(path string) (conv, error) {
 				c.prompt[i-1], c.output[i-1] = p.Prompt, p.Output
 			}
 		case proto.ToolFinished:
+			if cur > 0 {
+				c.results[cur-1] = append(c.results[cur-1], p.Result)
+			}
 			if cur > 0 && strings.HasPrefix(p.Result, nearlyFullOpen) && !slices.Contains(c.nearlyFull, cur) {
 				c.nearlyFull = append(c.nearlyFull, cur)
 			}
@@ -161,9 +167,22 @@ func run(args []string, stdout io.Writer) int {
 	fs := flag.NewFlagSet("replayestimate", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	window := fs.Int("window", 16384, "served window in tokens")
+	reserveFlag := fs.String("reserve", "", "comma-separated reply allowances for the reserve counterfactual (2048 is today's rule)")
 	if err := fs.Parse(args); err != nil || fs.NArg() == 0 {
 		fmt.Fprintln(stdout, gate.Verdict(gate.Inconclusive, "replayestimate: usage: [-window N] JOB/results.jsonl..."))
 		return 2
+	}
+	var arms []*reserveArm
+	for f := range strings.SplitSeq(*reserveFlag, ",") {
+		if f = strings.TrimSpace(f); f == "" {
+			continue
+		}
+		a, err := strconv.Atoi(f)
+		if err != nil || a < 0 {
+			fmt.Fprintln(stdout, gate.Verdict(gate.Inconclusive, "replayestimate: -reserve: "+f+" is not a token count"))
+			return 2
+		}
+		arms = append(arms, &reserveArm{a: a})
 	}
 	var minRateErr, ownRateErr, output, freeAtNote, reserve dist
 	runs, skipped, droppedRecords, droppedEvents := 0, 0, 0, 0
@@ -211,6 +230,7 @@ func run(args []string, stdout io.Writer) int {
 				continue
 			}
 			droppedEvents += c.dropped
+			replayReserve(arms, *window, s, c)
 			runs++
 			for i := range s {
 				if c.prompt[i] > 0 {
@@ -245,6 +265,10 @@ func run(args []string, stdout io.Writer) int {
 	fmt.Fprintln(stdout, output.line("reply output tokens"))
 	fmt.Fprintln(stdout, reserve.line("fit_window's reply reserve left unused (max_tokens + 512 - output)"))
 	fmt.Fprintln(stdout, freeAtNote.line("window free at the request after a nearly-full note (window - its prompt)"))
+	if len(arms) > 0 {
+		fmt.Fprintln(stdout)
+		reportReserve(stdout, arms)
+	}
 	if scanErr != nil {
 		fmt.Fprintln(stdout, gate.Verdict(gate.Inconclusive, "replayestimate: "+scanErr.Error()))
 		return 2
