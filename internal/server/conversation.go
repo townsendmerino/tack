@@ -3,6 +3,7 @@ package server
 import (
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/townsendmerino/tack/internal/proto"
 )
@@ -136,6 +137,17 @@ func (c *Conversation) CancelPending(why string) ([]string, error) {
 func (c *Conversation) Nudge(text string) error {
 	if !c.inTurn || len(c.pending) > 0 || c.last().Role != User {
 		return errors.New("conversation: a nudge must follow a user message, in a turn")
+	}
+	c.msgs[len(c.msgs)-1].Content = append(c.msgs[len(c.msgs)-1].Content, TextBlock(text))
+	return nil
+}
+
+// AddToAnswer appends text to the user message that answered the last response's tool calls, after its results: steering
+// recorded apart from the answer (loop.Rebuild). It is an error unless the conversation's last message is such an answer.
+func (c *Conversation) AddToAnswer(text string) error {
+	if len(c.msgs) == 0 || c.last().Role != User || len(c.pending) > 0 ||
+		!slices.ContainsFunc(c.last().Content, func(b Block) bool { return b.Type == "tool_result" }) {
+		return errors.New("conversation: steering must follow a tool answer")
 	}
 	c.msgs[len(c.msgs)-1].Content = append(c.msgs[len(c.msgs)-1].Content, TextBlock(text))
 	return nil

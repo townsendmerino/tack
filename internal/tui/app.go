@@ -110,10 +110,19 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		var pe *proto.Error
 		switch {
 		case m.Err == nil:
+			if strings.TrimSpace(string(a.input)) == m.Text {
+				a.input = nil
+			}
 		case errors.As(m.Err, &pe) && pe.Code == proto.CodeNotRunning:
 			a.Screen.note("! no turn is running to steer; Enter sends it as a prompt")
+			if len(a.input) == 0 { // /steer emptied the composer: give the text back
+				a.input = []rune(m.Text)
+			}
 		default:
 			a.Screen.note("! steer: " + m.Err.Error())
+			if len(a.input) == 0 {
+				a.input = []rune(m.Text)
+			}
 		}
 	case FollowupMsg:
 		if m.Err != nil {
@@ -322,16 +331,19 @@ func (a *App) composerRows() []string {
 func (a *App) View() string { return a.Frame() }
 
 // SteeredMsg is the answer to a Backend.Steer: the user.steer event that follows shows where it entered.
-type SteeredMsg struct{ Err error }
+type SteeredMsg struct {
+	Text string // what was sent: the composer is cleared on success only if it still holds this
+	Err  error
+}
 
-// steer sends text to the running turn and clears the composer; with no text it does nothing.
+// steer sends text to the running turn; with no text it does nothing. The composer keeps the text until the daemon takes
+// it (SteeredMsg), so a refused steer can still be sent as a prompt.
 func (a *App) steer(text string) tea.Cmd {
 	if text == "" {
 		return nil
 	}
-	a.input = nil
 	b := a.Backend
-	return func() tea.Msg { return SteeredMsg{Err: b.Steer(text)} }
+	return func() tea.Msg { return SteeredMsg{Text: text, Err: b.Steer(text)} }
 }
 
 // FollowupMsg is the answer to a Backend.Followup.

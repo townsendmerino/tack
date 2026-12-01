@@ -190,3 +190,77 @@ func TestAReopenedSessionShowsItsQueue(t *testing.T) {
 		t.Fatalf("%+v", q)
 	}
 }
+
+// TestAFollowupStartsOnce: two sends of one waiting follow-up at once start it once; the other is told it is not queued
+// (or that a turn is running). A send refused because a turn runs leaves it queued, and it can be sent after.
+func TestAFollowupStartsOnce(t *testing.T) {
+	m := holdFirst(goinfertest.Says("first"), goinfertest.Says("second"), goinfertest.Says("third"))
+	f := newFixtureOn(t, m)
+	sid := f.session(t)
+	f.client.Call(proto.MethodSessionSubscribe, proto.SessionSubscribeParams{Session: sid}, nil)
+	f.prompt(t, sid, "first task")
+	<-m.started
+	f.promptQueued(t, sid, "next task")
+	err := f.client.Call(proto.MethodSessionFollowup, proto.SessionFollowupParams{Session: sid, ID: "f1", Action: proto.FollowupSend}, nil)
+	if codeOf(err) != proto.CodeBusy {
+		t.Fatalf("a send while the turn runs: %v; want busy", err)
+	}
+	if err := f.client.Call(proto.MethodSessionCancel, proto.SessionCancelParams{Session: sid}, nil); err != nil {
+		t.Fatal(err)
+	}
+	close(m.release)
+	f.waitTurnEnd(t)
+	var wg sync.WaitGroup
+	errs := make([]error, 2)
+	for i := range errs {
+		wg.Go(func() {
+			errs[i] = f.client.Call(proto.MethodSessionFollowup, proto.SessionFollowupParams{Session: sid, ID: "f1", Action: proto.FollowupSend}, nil)
+		})
+	}
+	wg.Wait()
+	ok := 0
+	for _, e := range errs {
+		if e == nil {
+			ok++
+		} else if c := codeOf(e); c != proto.CodeNoFollowup && c != proto.CodeBusy {
+			t.Errorf("the losing send: %v", e)
+		}
+	}
+	if ok != 1 {
+		t.Fatalf("%d sends started it: %v", ok, errs)
+	}
+	if got := userTexts(f.waitTurnEnd(t)); len(got) != 1 || got[0] != "next task" {
+		t.Fatalf("the follow-up's turn: %q", got)
+	}
+	select {
+	case ev := <-f.events:
+		if ev.Type == proto.EvUserMessage {
+			t.Fatalf("the follow-up started twice: %v", ev)
+		}
+	case <-time.After(300 * time.Millisecond):
+	}
+}
+
+// TestASteerNeverReachesTheNextTurn: a steer the turn ends before delivering (it made no tool call) is taken from the
+// loop as the turn ends and queued as a follow-up, so it reaches the next turn only as that turn's own task, never as a
+// user.steer inside it.
+func TestASteerNeverReachesTheNextTurn(t *testing.T) {
+	m := holdFirst(goinfertest.Says("first"), goinfertest.Says("second"))
+	f := newFixtureOn(t, m)
+	sid := f.session(t)
+	f.client.Call(proto.MethodSessionSubscribe, proto.SessionSubscribeParams{Session: sid}, nil)
+	f.prompt(t, sid, "first task")
+	<-m.started
+	if err := f.client.Call(proto.MethodSessionSteer, proto.SessionSteerParams{Session: sid, Content: text("and the docs")}, nil); err != nil {
+		t.Fatal(err)
+	}
+	close(m.release)
+	first := f.waitTurnEnd(t)
+	second := f.waitTurnEnd(t)
+	if slices.Contains(types(first), proto.EvUserSteer) || slices.Contains(types(second), proto.EvUserSteer) {
+		t.Fatalf("a user.steer was recorded: %v / %v", types(first), types(second))
+	}
+	if got := userTexts(second); len(got) != 1 || got[0] != "and the docs" {
+		t.Fatalf("the next turn's task: %q", got)
+	}
+}

@@ -207,7 +207,7 @@ func (v *View) Apply(ev proto.Event) {
 	case proto.UserSteer:
 		v.note("↳ steered: " + contentText(e.Content))
 	case proto.FollowupQueued:
-		v.note("⧗ queued " + e.ID + ": " + contentText(e.Content) + " (starts when this turn ends; /send " + e.ID + " or /drop " + e.ID + ")")
+		v.note("⧗ queued " + e.ID + ": " + contentText(e.Content) + " (starts when this turn ends normally; after a cancel, a halt or a budget it waits: /send " + e.ID + " or /drop " + e.ID + ")")
 	case proto.FollowupResolved:
 		if e.Action == proto.FollowupDrop {
 			v.note("· dropped " + e.ID)

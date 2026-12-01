@@ -1,9 +1,9 @@
 
-> Repository: w
-
 List the go files.
 ⧗ queued f1: Then run them. (starts when
-this turn ends; /send f1 or /drop f1)
+this turn ends normally; after a cancel,
+a halt or a budget it waits: /send f1 or
+/drop f1)
 ↳ steered: Only the tests.
 · the turn ended: cancelled
 

@@ -72,7 +72,11 @@ func (s *session) queueFollowup(content []proto.ContentBlock, only bool) string 
 // other end every follow-up waits for session/followup, since that ending asks the user something first (Francis,
 // 2026-11-30, the harness-ideas task's HA-4).
 func (c *Core) afterTurn(s *session, stop string) {
-	for _, t := range s.loop.TakeSteers() {
+	s.mu.Lock()
+	left := s.leftSteers
+	s.leftSteers = nil
+	s.mu.Unlock()
+	for _, t := range left {
 		s.queueFollowup([]proto.ContentBlock{proto.Text(t)}, false)
 	}
 	if stop != proto.StopEndTurn && stop != proto.StopDone {
@@ -88,7 +92,15 @@ func (c *Core) afterTurn(s *session, stop string) {
 	_, _ = c.sendFollowup(s, id) // refused (busy, halted, draining): it stays queued
 }
 
-// sendFollowup starts the queued follow-up id as a turn, then records followup.resolved send.
+// endSteers takes the steering the ending turn did not deliver into leftSteers. The caller holds s.mu and is clearing
+// running: a steer is added only while running (Core.steer, under s.mu), so none sent into this turn can reach the next.
+func (s *session) endSteers() {
+	s.leftSteers = append(s.leftSteers, s.loop.TakeSteers()...)
+}
+
+// sendFollowup starts the queued follow-up id as a turn, then records followup.resolved send. It takes the follow-up off
+// the queue under s.mu before starting it, so two senders (afterTurn and a user's session/followup) never both start
+// it, and puts it back where it was when the start is refused.
 func (c *Core) sendFollowup(s *session, id string) (int64, *proto.Error) {
 	s.mu.Lock()
 	i := slices.IndexFunc(s.queue.items, func(f queuedFollowup) bool { return f.id == id })
@@ -96,15 +108,16 @@ func (c *Core) sendFollowup(s *session, id string) (int64, *proto.Error) {
 		s.mu.Unlock()
 		return 0, &proto.Error{Code: proto.CodeNoFollowup, Message: fmt.Sprintf("no follow-up %q is queued in %s", id, s.id)}
 	}
-	content := s.queue.items[i].content
+	f := s.queue.items[i]
+	s.queue.items = slices.Delete(s.queue.items, i, i+1)
 	s.mu.Unlock()
-	res, perr := c.prompt(proto.SessionPromptParams{Session: s.id, Content: content})
+	res, perr := c.prompt(proto.SessionPromptParams{Session: s.id, Content: f.content})
 	if perr != nil {
+		s.mu.Lock()
+		s.queue.items = slices.Insert(s.queue.items, min(i, len(s.queue.items)), f)
+		s.mu.Unlock()
 		return 0, perr
 	}
-	s.mu.Lock()
-	s.queue.remove(id)
-	s.mu.Unlock()
 	s.recordAside(proto.EvFollowupResolved, proto.FollowupResolved{ID: id, Action: proto.FollowupSend})
 	return res.(proto.SessionPromptResult).Seq, nil
 }

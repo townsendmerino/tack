@@ -233,6 +233,9 @@ type session struct {
 	running bool
 	cancel  context.CancelCauseFunc // the running turn's
 	queue   followups               // follow-ups waiting for a turn to end (followup.go)
+	// leftSteers is steering the ended turn did not deliver, taken from its loop as running cleared (endSteers), for
+	// afterTurn to queue as follow-ups. Under mu.
+	leftSteers []string
 	// turn counts the turns started. A turn's goroutine frees the session at its exit only while turn is still its own
 	// and the session still running: emitTurn frees it as turn.end goes out, and the next turn may start then.
 	turn uint64
@@ -1201,6 +1204,7 @@ func (s *session) emitTurn(ev proto.Event) {
 	if s.running {
 		_ = s.log.Idle() // between turns another process may write the log (tack rewind)
 		s.running, s.cancel = false, nil
+		s.endSteers() // with running, under s.mu: no steer can reach the next turn
 	}
 	s.fanOut(ev)
 }
@@ -1460,6 +1464,7 @@ func (c *Core) prompt(p proto.SessionPromptParams) (any, *proto.Error) {
 		if s.running && s.turn == turn {
 			_ = s.log.Idle()
 			s.running, s.cancel = false, nil
+			s.endSteers()
 		}
 		s.mu.Unlock()
 		s.wmu.Unlock()

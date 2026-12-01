@@ -38,6 +38,17 @@ func TestCtrlSSteersAndSlashCommandsReachTheQueue(t *testing.T) {
 	if f := a.Frame(); !strings.Contains(f, "no turn is running to steer") {
 		t.Fatalf("a refused steer is not explained:\n%s", f)
 	}
+	if string(a.input) != "late" {
+		t.Fatalf("a refused steer lost the composer's text: %q", string(a.input))
+	}
+	a.input = nil
+	typed(a, "/steer later")
+	_, cmd = a.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	run(a, cmd)
+	if string(a.input) != "later" {
+		t.Fatalf("a refused /steer did not give its text back: %q", string(a.input))
+	}
+	a.input, fb.steerErr = nil, nil
 	for _, c := range []string{"/send f1", "/drop f2", "/send"} {
 		typed(a, c)
 		_, cmd = a.Update(tea.KeyMsg{Type: tea.KeyEnter})

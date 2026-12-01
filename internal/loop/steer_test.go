@@ -3,9 +3,12 @@ package loop
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/townsendmerino/tack/internal/proto"
+	"github.com/townsendmerino/tack/internal/server"
 	"github.com/townsendmerino/tack/internal/server/goinfer/goinfertest"
 )
 
@@ -59,4 +62,51 @@ func TestASteerTheTurnDidNotReachStaysWithTheCaller(t *testing.T) {
 		t.Fatalf("left %q", left)
 	}
 	h.checkRebuild(t)
+}
+
+// TestASteeredSessionAlwaysReopens: whatever the log holds between the answer's last tool result and the user.steer (a
+// checkpoint, a note, a compaction that masks that very result), the session rebuilds, with the steer after the results
+// in the answer and the mask applied.
+func TestASteeredSessionAlwaysReopens(t *testing.T) {
+	h := newHarness(t, Budget{},
+		goinfertest.Calls("", "t1", "grep", `{"pattern":"func applyTokenBudget"}`),
+		goinfertest.Says("ok"))
+	h.sess.Steer("look at the tests instead")
+	if stop, err := h.sess.Turn(context.Background(), "Where is applyTokenBudget?"); err != nil || stop != proto.StopEndTurn {
+		t.Fatalf("stop %q, %v", stop, err)
+	}
+	evs, err := h.st.Events("s_test", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(evs, func(ev proto.Event) bool { return ev.Type == proto.EvUserSteer })
+	if i < 0 {
+		t.Fatal("no user.steer recorded")
+	}
+	mk := func(typ proto.EventType, p any) proto.Event {
+		e, err := proto.NewEvent(evs[i].Seq, time.Now(), typ, 0, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e
+	}
+	gap := []proto.Event{
+		mk(proto.EvCheckpoint, proto.Checkpoint{ID: "t1", Workspace: h.ws.Root(), Unavailable: "test"}),
+		mk(proto.EvError, proto.ErrorEvent{Class: NoticeClass, Message: "a note"}),
+		mk(proto.EvCompaction, proto.Compaction{Trigger: "test", Masked: []proto.MaskedResult{{ID: "t1", Stub: "[masked]"}}}),
+	}
+	spliced := slices.Concat(evs[:i], gap, evs[i:])
+	conv, err := Rebuild(spliced, h.ws.Root(), *h.sess.Conversation())
+	if err != nil {
+		t.Fatalf("the session does not reopen: %v", err)
+	}
+	var answer []server.Block
+	for _, m := range conv.Messages() {
+		if slices.ContainsFunc(m.Content, func(b server.Block) bool { return b.Type == "tool_result" }) {
+			answer = m.Content
+		}
+	}
+	if len(answer) != 2 || answer[0].Result != "[masked]" || answer[1].Text != "look at the tests instead" {
+		t.Fatalf("the answer rebuilt: %+v", answer)
+	}
 }
