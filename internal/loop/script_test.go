@@ -199,6 +199,9 @@ func TestAScriptStopsPartwayAtTheTurnsBudget(t *testing.T) {
 // TestAScriptsOutputsThatCannotBeStoredEndNothing: when the blob store refuses the outputs, the call's result stands
 // with a note saying so, and the turn goes on.
 func TestAScriptsOutputsThatCannotBeStoredEndNothing(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes through a read-only directory, so the store cannot be made to fail this way")
+	}
 	h := scriptHarness(t, Budget{}, scriptCall("s1", "print(len(read(path=\"mcp/token_budget.go\")))\n"), goinfertest.Says("done"))
 	blobs := filepath.Join(h.st.Root(), "blobs")
 	if err := os.Chmod(blobs, 0o500); err != nil {
@@ -209,8 +212,18 @@ func TestAScriptsOutputsThatCannotBeStoredEndNothing(t *testing.T) {
 	if err != nil || stop != proto.StopEndTurn {
 		t.Fatalf("stop %q, %v", stop, err)
 	}
-	if fin := h.finished("s1"); fin.Outcome != proto.OutcomeOK || !strings.Contains(fin.Result, "their outputs could not be stored") {
+	fin := h.finished("s1")
+	if fin.Outcome != proto.OutcomeOK || !strings.HasSuffix(fin.Result, "their outputs could not be stored]") || strings.Contains(fin.Result, h.st.Root()) {
 		t.Errorf("tool.finished %+v", fin)
+	}
+	logged := false
+	for _, p := range h.payloads(proto.EvError) {
+		if e := p.(proto.ErrorEvent); e.Class == "internal" && strings.Contains(e.Message, "not stored") && strings.Contains(e.Message, blobs) {
+			logged = true
+		}
+	}
+	if !logged {
+		t.Error("the store's error, with its path, is not in the log")
 	}
 }
 
@@ -229,4 +242,20 @@ func TestAScriptsResultStaysWithinFitWindowsRoom(t *testing.T) {
 		t.Fatalf("not cut to the window: %d bytes", len(fin.Result))
 	}
 	storedOutputs(t, h, fin)
+}
+
+// TestAScriptsLongNoteIsTrimmedToHalfTheCap: when the note would take more than half the cap, it is trimmed to half, and
+// the result, its cut marker aside, stays within the cap.
+func TestAScriptsLongNoteIsTrimmedToHalfTheCap(t *testing.T) {
+	h := scriptHarness(t, Budget{}, scriptCall("s1", "a = read(path=\"mcp/token_budget.go\")\nfor i in range(100):\n    print(\"line\", i)\n"), goinfertest.Says("done"))
+	h.sess.cfg.MaxResultBytes = 100 // the note (about 120 bytes) is over the whole cap
+	h.sess = New(h.sess.cfg)
+	if _, err := h.sess.Turn(context.Background(), "print"); err != nil {
+		t.Fatal(err)
+	}
+	fin := h.finished("s1")
+	marker := regexp.MustCompile(`\n\[… \d+ bytes omitted[^\]]*…\]\n`).FindString(fin.Result)
+	if n := len(fin.Result) - len(marker); n > 100 || !strings.Contains(fin.Result, "[tack: the script made 1 calls") {
+		t.Errorf("%d bytes besides the marker; result %q", n, fin.Result)
+	}
 }
