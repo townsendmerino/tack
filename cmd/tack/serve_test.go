@@ -1,11 +1,16 @@
 package main
 
 import (
+	"errors"
 	"net"
 	"os"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/townsendmerino/tack/internal/eval"
+	"github.com/townsendmerino/tack/internal/serve"
 )
 
 // TestServeListenerTakesSystemdsSocket: under socket activation tack serve answers on the socket systemd passed, at
@@ -75,3 +80,26 @@ func TestServeDetachIsBusyWhileTheTimingLockIsHeld(t *testing.T) {
 }
 
 func flockEx(f *os.File) error { return syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) }
+
+// TestServeLockErrorBusyOnlyForAHeldLock: tack serve's front is busy only for a timed run holding the lock. eval's
+// *HeldError becomes a *serve.LockHeldError; a fault (here an empty lock path) and no error pass through as they are.
+func TestServeLockErrorBusyOnlyForAHeldLock(t *testing.T) {
+	t.Setenv("GOINFER_TIMING_LOCK", "")
+	path := filepath.Join(t.TempDir(), "lock")
+	run, err := eval.AcquireTimingLock(path, "a timed run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer run.Release()
+	t.Setenv("GOINFER_TIMING_LOCK", "someone-else") // tack serve is not the run's child
+	if _, held := errors.AsType[*serve.LockHeldError](serveLockError(eval.CheckTimingLock(path))); !held {
+		t.Fatal("a timed run's lock did not read as held")
+	}
+	fault := eval.CheckTimingLock("")
+	if got := serveLockError(fault); got != fault {
+		t.Fatalf("a fault: %v; want it passed through", got)
+	}
+	if serveLockError(nil) != nil {
+		t.Fatal("no error became one")
+	}
+}

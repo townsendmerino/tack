@@ -66,6 +66,8 @@ type ChildConfig struct {
 	// Pressure is the memory-pressure reading Ensure's load guard uses; nil means MemoryPressure. A caller that reads
 	// pressure itself passes the same function, so its tests do not depend on the machine running them.
 	Pressure func() (Pressure, error)
+	// Now is the clock the idle rules read; nil means time.Now.
+	Now func() time.Time
 }
 
 // Plan is what goinfer reported about a load: its banner's fit line, and what /v1/models says it serves.
@@ -119,7 +121,11 @@ func NewSupervisor(cfg ChildConfig) (*Supervisor, error) {
 	if pressure == nil {
 		pressure = MemoryPressure
 	}
-	return &Supervisor{cfg: cfg, pressure: pressure, now: time.Now}, nil
+	now := cfg.Now
+	if now == nil {
+		now = time.Now
+	}
+	return &Supervisor{cfg: cfg, pressure: pressure, now: now}, nil
 }
 
 func (s *Supervisor) adminSock() string { return filepath.Join(s.cfg.Dir, "admin.sock") }

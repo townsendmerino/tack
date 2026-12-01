@@ -1609,8 +1609,41 @@ that led to this doc, where re-prefilling "only the stale spans" was floated.)
   measures on the same card.
   - The start refuses while goinfer's timing lock (`scripts/timing_lock.py`) is held. tack reports nobara as busy and
     offers the Mac's model.
+  - **From the start until its model is gone, `tack serve` holds the timing lock shared**, as a loader (`timing_lock.py
+    run --shared`; owner, 2026-12-01, #271). A timed run then queues behind the load instead of starting into it. The
+    hold ends when the model is stopped and the child has exited: the idle unload, a yield, a failed load once its
+    child is stopped, or tack serve's exit. The kernel drops the flock if tack serve dies, and goinfer-serve never has
+    the descriptor, so a crash leaves no hold; the record it leaves is removed by the next reader
+    (`internal/eval/timinglock.go:sharedHolders`).
+  - **So a timed run waits for as long as tack serve's model is loaded, with no bound** (the owner's decision, #271).
+    The hold ends only when the model stops: after `[serve] idle_unload` without a request (15 minutes by default), or
+    when tack serve exits. A session that keeps sending requests keeps the model loaded, and a timed run behind it
+    waits throughout. **Nothing in tack bounds that wait.** Every request to `/v1/` counts as use, including a
+    client's keep-alive traffic (a periodic `/v1/models` to keep a connection or the model warm), so such a client
+    keeps the hold for as long as it runs; `/tack/status` does not count. What the waiting run does, as read at goinfer
+    d4e288def:
+    - `timing_lock.py run` refuses at once with exit 75; with `--wait S` it waits up to S seconds, then refuses with
+      75.
+    - `night.py serve`, the always-on runner, asks for the lock without waiting on every pass (every 30 s,
+      `NIGHT_SERVE_POLL_S`). While it is held, the job stays queued and is tried again on the next pass, with no
+      bound.
+    - `night.py run`, the deadline runner, waits up to 30 minutes for each job (`NIGHT_LOCK_WAIT_MIN`), then skips it
+      ("skipped: timing lock held").
+    - Its `before_queue` step, which stops a tack-facing server (G6, below), needs the lock exclusive too. So while
+      the hold is on, the queue does not stop tack serve; it waits for it.
+  - **The hold keeps a timed run out only while `timing_lock.py` never removes or replaces the lock file.** A flock
+    belongs to the file, so a run that took a new file at the same path would not see tack serve's hold. As read at
+    goinfer d4e288def (`scripts/timing_lock.py` last changed in 124919306), it only opens the file, creating it if
+    missing, and truncates it; its deletes and renames touch only loaders' records. A change there would void this,
+    so the yield stays: on every request and every tick tack serve checks the lock, and stops a loaded or loading
+    model while a timed run holds it (`internal/serve/serve.go:Front.yield`).
+  - **The yield fails closed.** A lock tack serve cannot read cannot show that no timed run holds it, so the model is
+    stopped and the front is busy, naming the fault, not a timed run. The fault is logged once each time it changes.
+    A hold that cannot be taken while the lock reads (a record it cannot write) fails the start instead, and the next
+    request tries again.
   - As a safety net, goinfer's night queue stops a tack-facing server that is still running when the queue starts
-    (§13 G6).
+    (§13 G6). It does so under the lock, so it reaches a tack serve that holds no model: a stale one, or one whose hold
+    was lost.
 - tack does not manage the remote server's memory; goinfer's own guards on that box do (CUDA checks the KV against free
   VRAM at load). tack reads its status and its served window.
 - The tailnet is the transport: WireGuard-encrypted, reachable from the Mac anywhere. The daemon and TUI can also run on

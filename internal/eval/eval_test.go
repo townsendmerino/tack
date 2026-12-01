@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"runtime"
@@ -30,7 +31,25 @@ import (
 // token per word, and implements `check`. TACK_FAKE_DECODE sets the banner's decode path, TACK_FAKE_CHECK_FAIL=1 makes
 // `check` fail two rows, TACK_FAKE_CRASH=1 makes the server exit on its first /v1/messages request,
 // TACK_FAKE_CRASH_LOAD=1 makes it exit on the load, and TACK_FAKE_LOAD_DELAY (a duration) holds the load that long.
+//
+// With TACK_TEST_SHARED_HOLD=<lock path> it takes that lock shared, starts a child (sleep), says "held <child pid>" on
+// stdout and waits to be killed.
 func TestMain(m *testing.M) {
+	if path := os.Getenv("TACK_TEST_SHARED_HOLD"); path != "" {
+		if _, err := AcquireSharedTimingLock(path, "a loader that will crash"); err != nil {
+			fmt.Println(err)
+			os.Exit(1)
+		}
+		// A child, as tack serve starts goinfer-serve: the hold must not live on in it.
+		child := exec.Command("sleep", "60")
+		if err := child.Start(); err != nil {
+			fmt.Println(err)
+			os.Exit(1)
+		}
+		fmt.Printf("held %d\n", child.Process.Pid)
+		time.Sleep(time.Minute)
+		os.Exit(1)
+	}
 	if os.Getenv("TACK_FAKE_GOINFER") == "1" {
 		fakeServe(os.Args[1:])
 		return

@@ -47,11 +47,15 @@ func serveCmd(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "tack serve: %s has no [serve] section\n", path)
 		return exitUsage
 	}
-	checkLock := func() error { return eval.CheckTimingLock(sc.TimingLock) }
+	checkLock := func() error { return serveLockError(eval.CheckTimingLock(sc.TimingLock)) }
 	if *detach {
 		if err := checkLock(); err != nil {
-			fmt.Fprintln(stderr, "tack serve: busy:", err)
-			return exitBusy
+			if _, held := errors.AsType[*serve.LockHeldError](err); held {
+				fmt.Fprintln(stderr, "tack serve: busy:", err)
+				return exitBusy
+			}
+			fmt.Fprintln(stderr, "tack serve: goinfer's timing lock:", err)
+			return exitError
 		}
 		exe, err := os.Executable()
 		if err != nil {
@@ -73,7 +77,14 @@ func serveCmd(args []string, stdout, stderr io.Writer) int {
 	}
 	s := cfg.Servers[sc.Server]
 	idle := sc.IdleUnload.Duration
-	f, err := serve.New(serve.Options{Key: key, CheckLock: checkLock, Log: stderr, Child: models.ChildConfig{Binary: s.Binary,
+	holdLock := func() (func() error, error) {
+		l, err := eval.AcquireSharedTimingLock(sc.TimingLock, "tack serve: "+s.Model)
+		if err != nil {
+			return nil, serveLockError(err)
+		}
+		return l.Release, nil
+	}
+	f, err := serve.New(serve.Options{Key: key, CheckLock: checkLock, HoldLock: holdLock, Log: stderr, Child: models.ChildConfig{Binary: s.Binary,
 		ModelPath: s.ModelPath, Model: s.Model, Ctx: s.Ctx, Args: s.Args, Dir: filepath.Join(stateDir, "serve", sc.Server),
 		IdleUnload: idle, IdleExit: idle, Admission: true, AllowDevel: s.AllowDevel}})
 	if err != nil {
@@ -118,4 +129,13 @@ func serveListener(getenv func(string) string, unsetenv func(string) error, pid 
 		return nil, errors.New("no socket from systemd, and [serve] listen is empty")
 	}
 	return net.Listen("tcp", listen)
+}
+
+// serveLockError is an error from goinfer's timing lock as tack serve's front reads it: a timed run holding the lock
+// (*eval.HeldError) becomes a *serve.LockHeldError, which makes the front busy; any other error stays what it is.
+func serveLockError(err error) error {
+	if _, held := errors.AsType[*eval.HeldError](err); held {
+		return &serve.LockHeldError{Err: err}
+	}
+	return err
 }
