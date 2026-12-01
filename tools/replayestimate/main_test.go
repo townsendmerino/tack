@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 )
 
@@ -34,3 +35,43 @@ func TestDistLine(t *testing.T) {
 		t.Errorf("line = %q", got)
 	}
 }
+
+// TestPairingGuards: a request paired with another's prompt shows an implausible rate, and requests out of order are
+// not numbered.
+func TestPairingGuards(t *testing.T) {
+	s := []sent{{bytes: 4000}, {bytes: 8000}}
+	if !plausible(s, conv{prompt: []int{1200, 2400}}) {
+		t.Error("a sound pairing read as implausible")
+	}
+	if plausible(s, conv{prompt: []int{1200, 200}}) {
+		t.Error("40 bytes a token read as plausible")
+	}
+	if plausible(s, conv{prompt: []int{1200, 9000}}) {
+		t.Error("under one byte a token read as plausible")
+	}
+	if !plausible(s, conv{prompt: []int{1200, 0}}) {
+		t.Error("an unreported prompt made the pairing implausible")
+	}
+}
+
+func TestReadConvNumbering(t *testing.T) {
+	write := func(reqs ...int) string {
+		p := filepath.Join(t.TempDir(), "events.jsonl")
+		var b []byte
+		for i, r := range reqs {
+			b = append(b, []byte(`{"seq":`+itoa(i+1)+`,"time":"2026-11-30T00:00:00Z","type":"request.sent","cause":0,"payload":{"request":`+itoa(r)+`}}`+"\n")...)
+		}
+		b = append(b, []byte("not json\n")...)
+		os.WriteFile(p, b, 0o644)
+		return p
+	}
+	c, err := readConv(write(1, 0, 2, 3))
+	if err != nil || !c.numbered || len(c.prompt) != 3 || c.dropped != 1 {
+		t.Errorf("1, 0, 2, 3: %+v, %v", c, err)
+	}
+	if c, _ := readConv(write(1, 3, 2)); c.numbered {
+		t.Error("1, 3, 2 read as numbered")
+	}
+}
+
+func itoa(n int) string { return strconv.Itoa(n) }

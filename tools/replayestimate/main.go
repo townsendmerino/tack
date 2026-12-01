@@ -85,6 +85,9 @@ func readSent(dir string) ([]sent, error) {
 type conv struct {
 	prompt, output []int
 	nearlyFull     []int // 1-based requests whose results held a nearly-full note
+	// dropped is the lines that did not decode; numbered is false when the requests were not 1, 2, 3 … in order.
+	dropped  int
+	numbered bool
 }
 
 func readConv(path string) (conv, error) {
@@ -96,20 +99,24 @@ func readConv(path string) (conv, error) {
 	defer f.Close()
 	idx := map[int]int{}
 	cur := 0
+	c.numbered = true
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 1<<20), 1<<26)
 	for sc.Scan() {
 		var ev proto.Event
 		if json.Unmarshal(sc.Bytes(), &ev) != nil {
+			c.dropped++
 			continue
 		}
 		v, err := ev.Decode()
 		if err != nil {
+			c.dropped++
 			continue
 		}
 		switch p := v.(type) {
 		case proto.RequestSent:
 			if p.Request != 0 {
+				c.numbered = c.numbered && p.Request == len(c.prompt)+1
 				c.prompt, c.output = append(c.prompt, 0), append(c.output, 0)
 				cur = len(c.prompt)
 				idx[p.Request] = cur
@@ -159,7 +166,8 @@ func run(args []string, stdout io.Writer) int {
 		return 2
 	}
 	var minRateErr, ownRateErr, output, freeAtNote, reserve dist
-	runs, skipped := 0, 0
+	runs, skipped, droppedRecords, droppedEvents := 0, 0, 0, 0
+	var scanErr error
 	for _, res := range fs.Args() {
 		f, err := os.Open(res)
 		if err != nil {
@@ -170,7 +178,11 @@ func run(args []string, stdout io.Writer) int {
 		sc.Buffer(make([]byte, 1<<20), 1<<26)
 		for sc.Scan() {
 			var rec pilot.Record
-			if json.Unmarshal(sc.Bytes(), &rec) != nil || rec.Run.Void != "" {
+			if json.Unmarshal(sc.Bytes(), &rec) != nil {
+				droppedRecords++
+				continue
+			}
+			if rec.Run.Void != "" {
 				continue
 			}
 			name := rec.Run.Arm
@@ -189,7 +201,16 @@ func run(args []string, stdout io.Writer) int {
 				skipped++
 				fmt.Fprintf(stdout, "SKIP %s: %d dumps, %d requests\n", dir, len(s), len(c.prompt))
 				continue
+			case !c.numbered:
+				skipped++
+				fmt.Fprintf(stdout, "SKIP %s: its requests are not numbered 1, 2, 3 … in order\n", dir)
+				continue
+			case !plausible(s, c):
+				skipped++
+				fmt.Fprintf(stdout, "SKIP %s: a paired request has an implausible bytes-a-token rate\n", dir)
+				continue
 			}
+			droppedEvents += c.dropped
 			runs++
 			for i := range s {
 				if c.prompt[i] > 0 {
@@ -202,7 +223,7 @@ func run(args []string, stdout io.Writer) int {
 				added := s[i].bytes - s[i-1].bytes
 				p0, p1 := float64(c.prompt[i-1]), float64(c.prompt[i])
 				minRateErr = append(minRateErr, p0+float64(max(0, added))/fitMinRate-p1)
-				ownRateErr = append(ownRateErr, p0+float64(added)*p0/float64(s[i-1].bytes)-p1)
+				ownRateErr = append(ownRateErr, p0+float64(max(0, added))*p0/float64(s[i-1].bytes)-p1)
 			}
 			for _, r := range c.nearlyFull {
 				if r < len(c.prompt) && c.prompt[r] > 0 {
@@ -210,9 +231,13 @@ func run(args []string, stdout io.Writer) int {
 				}
 			}
 		}
+		if err := sc.Err(); err != nil && scanErr == nil {
+			scanErr = fmt.Errorf("%s: %w", res, err)
+		}
 		f.Close()
 	}
-	fmt.Fprintf(stdout, "runs read: %d; skipped (dumps and events not paired): %d\n\n", runs, skipped)
+	fmt.Fprintf(stdout, "runs read: %d; skipped (dumps and events not paired): %d; undecodable result records: %d, event lines in runs read: %d\n\n",
+		runs, skipped, droppedRecords, droppedEvents)
 	fmt.Fprintln(stdout, "estimate minus measured prompt, tokens, per request (positive: tack thinks the prompt larger than it is)")
 	fmt.Fprintln(stdout, minRateErr.line("  added bytes at 2.0 bytes a token (overWindow, the handoff's room)"))
 	fmt.Fprintln(stdout, ownRateErr.line("  added bytes at the last request's own rate"))
@@ -220,10 +245,27 @@ func run(args []string, stdout io.Writer) int {
 	fmt.Fprintln(stdout, output.line("reply output tokens"))
 	fmt.Fprintln(stdout, reserve.line("fit_window's reply reserve left unused (max_tokens + 512 - output)"))
 	fmt.Fprintln(stdout, freeAtNote.line("window free at the request after a nearly-full note (window - its prompt)"))
+	if scanErr != nil {
+		fmt.Fprintln(stdout, gate.Verdict(gate.Inconclusive, "replayestimate: "+scanErr.Error()))
+		return 2
+	}
 	if runs == 0 {
 		fmt.Fprintln(stdout, gate.Verdict(gate.Inconclusive, "replayestimate: no run read"))
 		return 2
 	}
 	fmt.Fprintln(stdout, gate.Verdict(gate.OK, fmt.Sprintf("replayestimate: %d runs, %d request pairs", runs, len(minRateErr))))
 	return 0
+}
+
+// plausible reports whether each paired request's wire bytes per measured prompt token lies in [1, 8]: a request paired
+// with another's prompt, the sign of a dump and an event out of step, falls outside.
+func plausible(s []sent, c conv) bool {
+	for i := range s {
+		if c.prompt[i] > 0 {
+			if r := float64(s[i].bytes) / float64(c.prompt[i]); r < 1 || r > 8 {
+				return false
+			}
+		}
+	}
+	return true
 }
