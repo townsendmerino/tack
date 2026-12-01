@@ -509,6 +509,12 @@ func (s *Session) Run(ctx context.Context) (string, error) {
 			return proto.StopError, err
 		}
 		resp, err := s.stream(ctx, srv, reqEv.Seq)
+		if err == nil && ctx.Err() != nil {
+			// Cancelled while the response was on its way and it arrived whole anyway (the client returned it as the
+			// cancel landed): the user asked to stop, so the turn ends cancelled, not with a reply that would read as
+			// a normal end and start a queued follow-up.
+			err = ctx.Err()
+		}
 		if err != nil {
 			if ctx.Err() != nil {
 				return stopped()
