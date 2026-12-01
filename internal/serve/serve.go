@@ -90,6 +90,7 @@ type Front struct {
 	active    time.Time // the last request, or the start
 	proxy     http.Handler
 	stopping  context.CancelFunc // cancels a load in progress
+	loadGen   uint64             // the latest load's number, counted by Start; a load acts only while it is the latest
 	release   func() error       // ends the shared hold of the timing lock; nil when none is held
 	lockFault string             // the last fault reading the timing lock, logged once; "" while it reads
 }
@@ -147,7 +148,8 @@ func (f *Front) Start() Status {
 	fmt.Fprintln(f.o.Log, "tack serve:", f.st.Message)
 	ctx, cancel := context.WithTimeout(context.Background(), f.o.LoadTimeout)
 	f.stopping = cancel
-	go f.load(ctx, cancel)
+	f.loadGen++
+	go f.load(ctx, cancel, f.loadGen)
 	return f.st
 }
 
@@ -173,7 +175,7 @@ func busyMessage(err error) string {
 	return "busy: goinfer's timing lock cannot be read, so nothing of tack's runs (" + err.Error() + ")"
 }
 
-func (f *Front) load(ctx context.Context, cancel context.CancelFunc) {
+func (f *Front) load(ctx context.Context, cancel context.CancelFunc, gen uint64) {
 	defer cancel()
 	_, err := f.sup.Ensure(ctx)
 	// The supervisor is read before f.mu is taken: its lock can be held for minutes (a load, an unload), and f.mu is
@@ -181,12 +183,19 @@ func (f *Front) load(ctx context.Context, cancel context.CancelFunc) {
 	child, _ := f.sup.Running()
 	plan, _ := f.sup.Plan()
 	base, key := f.sup.Endpoint()
+	f.finishLoad(gen, err, child, plan, base, key)
+}
+
+// finishLoad records how load gen ended: failed, or ready behind a proxy to base under key. It acts only if gen is
+// still the front's latest load. A load overtaken by a stop, a yield or a newer start returns without touching the
+// state, the stopping function, the proxy or the hold, which belong to whatever came after it.
+func (f *Front) finishLoad(gen uint64, err error, child bool, plan models.Plan, base, key string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.stopping = nil
-	if f.st.State != Loading { // Stop came first
+	if gen != f.loadGen || f.st.State != Loading {
 		return
 	}
+	f.stopping = nil
 	if err != nil {
 		f.st = Status{State: Failed, Message: err.Error(), Model: f.o.Child.Model}
 		fmt.Fprintln(f.o.Log, "tack serve: the load failed:", err)
@@ -272,7 +281,7 @@ func (f *Front) Handler() http.Handler {
 func (f *Front) serveAPI(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	f.active = f.now()
-	p := f.proxy
+	p, gen := f.proxy, f.loadGen
 	f.mu.Unlock()
 	if p != nil {
 		if child, _ := f.sup.Running(); child {
@@ -288,20 +297,20 @@ func (f *Front) serveAPI(w http.ResponseWriter, r *http.Request) {
 			p.ServeHTTP(w, r)
 			return
 		}
-		f.crashed(p) // the child went away: start again
+		f.crashed(p, gen) // the child went away: start again
 	}
 	st := f.Start()
 	w.Header().Set("Retry-After", "2")
 	writeError(w, http.StatusServiceUnavailable, "overloaded_error", fmt.Sprintf("tack serve: %s: %s", st.State, st.Message))
 }
 
-// crashed resets the front after a request found the child gone while p was its proxy, and ends the hold. It acts only
-// if p is still the proxy: by the time it runs, another request may have seen the same crash and started a new load,
-// whose state and hold must stay.
-func (f *Front) crashed(p http.Handler) {
+// crashed resets the front after a request found the child gone while p, from load gen, was its proxy, and ends the
+// hold. It acts only if that load is still the latest and p still the proxy: by the time it runs, another request may
+// have seen the same crash and started a new load, whose state and hold must stay.
+func (f *Front) crashed(p http.Handler, gen uint64) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.proxy != p {
+	if gen != f.loadGen || f.proxy != p {
 		return
 	}
 	f.st, f.proxy = Status{State: Idle}, nil

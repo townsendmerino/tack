@@ -913,12 +913,12 @@ func TestAStaleCrashLeavesANewLoadHeld(t *testing.T) {
 	get(t, ts, "POST", "/tack/start", key)
 	waitState(t, f, Ready)
 	f.mu.Lock()
-	p := f.proxy // what both requests read before finding the child gone
+	p, gen := f.proxy, f.loadGen // what both requests read before finding the child gone
 	f.mu.Unlock()
 	if err := f.sup.Stop(); err != nil { // the child goes away
 		t.Fatal(err)
 	}
-	f.crashed(p) // the first request
+	f.crashed(p, gen) // the first request
 	if st := f.Status(); st.State != Idle || len(l.loaders()) != 0 {
 		t.Fatalf("after the first request's reset: %+v, loaders %d; want idle and released", st, len(l.loaders()))
 	}
@@ -926,7 +926,7 @@ func TestAStaleCrashLeavesANewLoadHeld(t *testing.T) {
 	if st := f.Start(); st.State != Loading || len(l.loaders()) != 1 {
 		t.Fatalf("the new start: %+v, loaders %d; want loading and held", st, len(l.loaders()))
 	}
-	f.crashed(p) // the second request, late
+	f.crashed(p, gen) // the second request, late
 	if st := f.Status(); st.State != Loading {
 		t.Fatalf("after the late reset: %+v; want the new load left loading", st)
 	}
@@ -936,4 +936,59 @@ func TestAStaleCrashLeavesANewLoadHeld(t *testing.T) {
 	if _, err := l.tryTimed(); err == nil {
 		t.Fatal("a timed run took the lock during the new load")
 	}
+}
+
+// TestAStaleLoadLeavesANewerLoadAlone: a load whose Ensure returns after a yield stopped the model and a newer start
+// began another load must not record itself. The newer load stays loading, keeps its stopping function, gets no proxy
+// from the old load's endpoint, and keeps the hold. The old load's finish is driven after the newer start.
+func TestAStaleLoadLeavesANewerLoadAlone(t *testing.T) {
+	l := timingLock(t)
+	var run atomic.Bool
+	s := l.setup(nil)
+	s.check = timedRunCheck(l, &run)
+	f, ts := newFront(t, time.Hour, s)
+	get(t, ts, "POST", "/tack/start", key)
+	waitState(t, f, Ready)
+	f.mu.Lock()
+	old := f.loadGen // the load whose Ensure is about to return
+	f.mu.Unlock()
+	base, childKey := f.sup.Endpoint()
+	run.Store(true) // a yield stops the model
+	f.Tick(context.Background())
+	run.Store(false)
+	t.Setenv("TACK_FAKE_GOINFER_LOAD_SLEEP", "3s") // the newer load stays under way
+	if st := f.Start(); st.State != Loading || len(l.loaders()) != 1 {
+		t.Fatalf("the newer start: %+v, loaders %d; want loading and held", st, len(l.loaders()))
+	}
+	f.finishLoad(old, nil, true, models.Plan{ContextWindow: 16384}, base, childKey) // the old load, late
+	f.mu.Lock()
+	st, stopping, proxy := f.st, f.stopping, f.proxy
+	f.mu.Unlock()
+	if st.State != Loading || stopping == nil || proxy != nil {
+		t.Fatalf("after the stale finish: state %+v, stopping set %v, proxy %v; want the newer load untouched", st, stopping != nil, proxy)
+	}
+	if n := len(l.loaders()); n != 1 {
+		t.Fatalf("loaders after the stale finish: %d; want the newer load's hold kept", n)
+	}
+	f.finishLoad(old, errors.New("the old load failed"), false, models.Plan{}, "", "") // nor may a stale failure
+	if st := f.Status(); st.State != Loading || len(l.loaders()) != 1 {
+		t.Fatalf("after a stale failure: %+v, loaders %d; want the newer load untouched", st, len(l.loaders()))
+	}
+}
+
+// TestAChildThatDiesWhileReadyIsReleasedByTheTick: with no request coming to find it, a child that went away while the
+// model was ready is found by the idle tick, which says idle and ends the hold.
+func TestAChildThatDiesWhileReadyIsReleasedByTheTick(t *testing.T) {
+	l := timingLock(t)
+	f, ts := newFront(t, time.Hour, l.setup(nil))
+	get(t, ts, "POST", "/tack/start", key)
+	waitState(t, f, Ready)
+	if err := f.sup.Stop(); err != nil { // the child goes away
+		t.Fatal(err)
+	}
+	f.Tick(context.Background())
+	if st := f.Status(); st.State != Idle || len(l.loaders()) != 0 {
+		t.Fatalf("after the tick: %+v, loaders %d; want idle and released", st, len(l.loaders()))
+	}
+	l.timed()()
 }
