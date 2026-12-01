@@ -87,7 +87,7 @@ func readSession(path string) (*recSession, error) {
 	s := &recSession{id: filepath.Base(filepath.Dir(path))}
 	calls := map[string][2]int{} // tool call id -> request index in its turn, call order
 	var cur *recTurn
-	for _, line := range bytes.Split(b, []byte("\n")) {
+	for line := range bytes.SplitSeq(b, []byte("\n")) {
 		if len(bytes.TrimSpace(line)) == 0 {
 			continue
 		}
@@ -469,7 +469,7 @@ func fitFor(ctx context.Context, rs *recSession, root string, window int) (fitPr
 		}
 	}
 	used := 0
-	for pass := 0; pass < 4; pass++ {
+	for range 4 {
 		r, err := replay(ctx, rs, root, armA, window, f, pad)
 		if err != nil {
 			return f, used, pad, err
