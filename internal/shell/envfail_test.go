@@ -30,6 +30,7 @@ func TestEnvironmentFailure(t *testing.T) {
 		{"compile error", Result{Exit: 1, Output: "# example.com/w\n./x.go:3:30: undefined: c"}, false},
 		{"failing test", Result{Exit: 1, Output: "--- FAIL: TestAdd (0.00s)\nFAIL"}, false},
 		{"passed", Result{Exit: 0}, false},
+		{"passed, with a go: line about the cache", Result{Exit: 0, Output: "go: failed to trim cache: open /Users/o/Library/Caches/go-build/trim.txt: operation not permitted"}, false},
 	}
 	for _, c := range cases {
 		if got := EnvironmentFailure(c.r); (got != "") != c.env {

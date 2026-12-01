@@ -2,10 +2,11 @@ package shell
 
 import "strings"
 
-// EnvironmentFailure says why a failed build check is the environment's and not the code's, or "" when nothing shows it.
-// A build check is a workspace's verification command run as a session would run it, and a failure this names is not
-// charged to the model (`tack doctor`, [run] preflight), so it names one only on evidence that cannot come from the
-// code. It reads only lines at the start of a line (never indented), as the tools that print them write them:
+// EnvironmentFailure says why a failed build check is the environment's and not the code's, or "" when nothing shows
+// it. A build check is a workspace's verification command run as a session would run it, and a failure this names is
+// not charged to the model (`tack doctor`, [run] preflight), so it names one only on evidence that cannot come from the
+// code, and never for a command that exited 0. It reads only lines at the start of a line (never indented), as the
+// tools that print them write them:
 //   - tack's own shell could not find the command's program: `"name": executable file not found in $PATH` with exit
 //     127. A wrapper script that exits 127 because something it runs is missing is the code's: its shell says so in
 //     its own words ("command not found"), and tack's shell found the script;
@@ -20,6 +21,9 @@ import "strings"
 // The same words inside a test's own output (indented, or after a file:line) are the code's. So is a command killed at
 // its cap (r.Stopped): a hang is the code's unless something above says otherwise.
 func EnvironmentFailure(r Result) string {
+	if r.Exit == 0 && r.Stopped == "" {
+		return "" // it passed: a "go:" line it printed (a cache note under the sandbox) is not a failure at all
+	}
 	for line := range strings.SplitSeq(r.Output, "\n") {
 		low := strings.ToLower(line)
 		switch {
