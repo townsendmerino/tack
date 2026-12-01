@@ -193,6 +193,9 @@ var tackLayers = map[string]allow{
 		Imports: []string{"internal/eval/mine", "internal/eval/pilot", "tools/gate"},
 		Tests:   []string{"internal/proto"},
 	},
+	"tools/historycheck": {
+		Imports: []string{"internal/daemon", "internal/proto", "tools/gate"},
+	},
 	"tools/replayhistory": {
 		Imports: []string{"internal/proto", "internal/tools", "tools/gate"},
 	},
