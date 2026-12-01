@@ -93,7 +93,7 @@ func (c *Core) status() proto.DaemonStatusResult {
 		}
 		s.mu.Unlock()
 	}
-	r.ConfigStale = stale
+	r.ConfigStale, r.Profile = stale, c.opt.Profile
 	return r
 }
 

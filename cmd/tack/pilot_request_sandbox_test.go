@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/townsendmerino/tack/internal/eval/pilot"
+	"github.com/townsendmerino/tack/internal/loop"
 	"github.com/townsendmerino/tack/internal/server/goinfer/goinfertest"
 )
 
@@ -181,4 +182,41 @@ func gitRepoWith(t *testing.T, files map[string]string) string {
 		}
 	}
 	return ws
+}
+
+// TestPilotC18ArmEndsItsSystemPromptWithTheHint: C18's B (calibration pre-registration §24), run as the pilot runs it,
+// sends a first request whose system prompt ends with loop.CodeModeHint, after everything else the run puts there.
+func TestPilotC18ArmEndsItsSystemPromptWithTheHint(t *testing.T) {
+	settings := []string{"fit_window", "stop_repeats", "result_notes", "instructions_head", "refuse_duplicate_edits", "verify_done",
+		"edit_tolerances", "code_mode", "code_mode_hint"}
+	ws := gitRepoWith(t, map[string]string{"go.mod": "module example.com/w\n\ngo 1.22\n", "w.go": "package w\n",
+		"CLAUDE.md": "# notes\n\n## Rules\n\nStage explicit paths.\n"})
+	script := goinfertest.NewScripted("m", 16384, goinfertest.Calls("", "d", "done", `{"reason":"x"}`),
+		goinfertest.Calls("", "d2", "done", `{"reason":"x"}`))
+	ts := httptest.NewServer(script)
+	own, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := filepath.Join(own, "config.toml")
+	if err := errors.Join(os.WriteFile(filepath.Join(own, "token"), []byte("k\n"), 0o600),
+		os.WriteFile(cfg, []byte(pilot.TackConfig(pilot.Server{BaseURL: ts.URL, Model: "m"}, own, settings...)), 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	dispatch([]string{"run", "--config", cfg, "--workspace", ws, "--edit", "--preflight", pilot.PreflightCommand,
+		"--instructions", "whole", "--json", "Make it."}, &stdout, &stderr)
+	ts.Close()
+	if len(script.Requests) == 0 {
+		t.Fatalf("no request; stderr: %s", stderr.String())
+	}
+	var req struct {
+		System string `json:"system"`
+	}
+	if err := json.Unmarshal(script.Requests[0], &req); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(req.System, "\n"+loop.CodeModeHint) {
+		t.Errorf("the system prompt does not end with the hint:\n%s", req.System)
+	}
 }

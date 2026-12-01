@@ -140,11 +140,8 @@ func daemonRun(cfg *config.Config, cfgPath, stateDir string, stderr io.Writer) i
 			if err != nil {
 				return nil, err
 			}
-			opts := coreOptions(cfg, cfg.Main, stateDir, st, nil, stderr)
-			sessionInstructions(&opts, &cfg.Run)
+			opts := daemonCoreOptions(cfg, cfgPath, stateDir, st, stderr)
 			opts.ClientToken, opts.Shutdown = token, shutdown
-			opts.ConfigStale = configStale(cfgPath, cfg.Digest)
-			opts.Edit = editKit(stateDir, filepath.Dir(cfgPath), cfg.Sandbox.Read)
 			// The usage table from index.db; without it (a file it cannot open), usage/summary reads the logs.
 			if uc, err := usagetable.OpenCache(stateDir, st); err == nil {
 				opts.Usage = uc
@@ -376,4 +373,16 @@ func configStale(path, digest string) func() string {
 		}
 		return ""
 	}
+}
+
+// daemonCoreOptions is the daemon's core options from its config: tack run's (coreOptions), with the instruction files
+// as sessions load them, the config check, the applied profile for daemon/status, and the edit kit. The caller adds the
+// client token, the shutdown and the usage table.
+func daemonCoreOptions(cfg *config.Config, cfgPath, stateDir string, st *store.Store, stderr io.Writer) core.Options {
+	opts := coreOptions(cfg, cfg.Main, stateDir, st, nil, stderr)
+	sessionInstructions(&opts, &cfg.Run)
+	opts.ConfigStale = configStale(cfgPath, cfg.Digest)
+	opts.Profile = cfg.Run.AppliedProfile()
+	opts.Edit = editKit(stateDir, filepath.Dir(cfgPath), cfg.Sandbox.Read)
+	return opts
 }
