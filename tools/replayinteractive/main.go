@@ -30,6 +30,8 @@
 //   - When a turn asks for more requests than the script holds, the scripted server answers "done" as end_turn
 //     (scripted.ServeHTTP). That is not a model's reply: the turn's ending, and an arm B's "ended normally" at the end of a
 //     script, are the script running out and not a finding.
+//   - checkValidity compares the turns' endings only, not how many requests each turn took, so a turn that runs past its script
+//     (answered by the synthetic end_turn above) can pass the check.
 //   - The usage line above names a -summary-bytes flag that does not exist; the summary's size is the constant
 //     summaryBodyBytes.
 package main
