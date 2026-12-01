@@ -585,3 +585,42 @@ func TestAMaskedStubsRequestFindsItThroughHistory(t *testing.T) {
 	}
 	t.Fatal("history never ran")
 }
+
+// TestHistoryNeverReturnsWhatRedactionCaught: a tool result holding a credential and a control character is redacted
+// and escaped before it is recorded, so the log, and history reading it back, never hold either; history's own result
+// passes the same redaction again on its way to the model.
+func TestHistoryNeverReturnsWhatRedactionCaught(t *testing.T) {
+	token := "ghp_" + strings.Repeat("a1B2", 9)
+	h := newHarness(t, Budget{},
+		goinfertest.Calls("", "r1", "read", `{"path":"creds.txt"}`),
+		goinfertest.Calls("", "h1", "history", `{"words":"deploy"}`), goinfertest.Says("ok"))
+	if err := os.WriteFile(filepath.Join(h.ws.Root(), "creds.txt"), []byte("deploy token: "+token+"\n\x1b[31mred\x1b[0m\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg := h.sess.cfg
+	cfg.History, cfg.Tools = true, tools.New(tools.Options{History: h.log.Events})
+	h.sess = New(cfg)
+	if _, err := h.sess.Turn(context.Background(), "read the creds"); err != nil {
+		t.Fatal(err)
+	}
+	evs, err := h.log.Events()
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, ev := range evs {
+		if strings.Contains(string(ev.Payload), token) || strings.Contains(string(ev.Payload), `\u001b`) {
+			t.Errorf("the log holds what redaction or escaping should have caught: %s %.200s", ev.Type, ev.Payload)
+		}
+		if v, _ := ev.Decode(); ev.Type == proto.EvToolFinished && v.(proto.ToolFinished).ID == "h1" {
+			r := v.(proto.ToolFinished).Result
+			found = strings.Contains(r, "deploy token")
+			if strings.Contains(r, token) || strings.ContainsRune(r, 0x1b) {
+				t.Errorf("history returned a credential or a control character:\n%s", r)
+			}
+		}
+	}
+	if !found {
+		t.Error("history did not find the read")
+	}
+}
