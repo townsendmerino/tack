@@ -1,6 +1,6 @@
 # The fits-the-window ceiling on the 12 calibration tasks, with no model, 2026-11-30
 
-<!-- citations-at: 76f39bf -->
+<!-- citations-at: 907773c -->
 
 Design-review proposal §3 item 1 (`docs/design/proposal-design-review-2026-11-09.md`): a task whose least possible
 context does not fit in half a 16k window cannot pass under any loop. This record is ordinary engineering: it applies no
