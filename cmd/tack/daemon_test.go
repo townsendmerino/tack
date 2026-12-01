@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/townsendmerino/tack/internal/config"
+	"github.com/townsendmerino/tack/internal/core"
 	"github.com/townsendmerino/tack/internal/daemon"
 	"github.com/townsendmerino/tack/internal/proto"
 	"github.com/townsendmerino/tack/internal/server/goinfer/goinfertest"
@@ -644,5 +646,29 @@ func TestDaemonSessionsLoadTheInstructionFile(t *testing.T) {
 	}
 	if l, _ := run("[run]\nno_instructions = true\n"); !strings.Contains(l, `"text":"hi"`) || strings.Contains(l, "Stage explicit paths.") || strings.Contains(l, "## Tests") {
 		t.Errorf("no_instructions: want the task alone: %s", l)
+	}
+}
+
+// TestSessionInstructionsDecidesEverything: whatever the options held before (every instruction option on, as if set
+// upstream), sessionInstructions leaves exactly one way of loading, never whole and sections together, and under
+// no_instructions nothing at all, the head and knowledge pages included.
+func TestSessionInstructionsDecidesEverything(t *testing.T) {
+	for _, c := range []struct {
+		name            string
+		run             config.Run
+		whole, sections bool
+	}{
+		{"head", config.Run{InstructionsHead: true}, true, false},
+		{"sections", config.Run{}, false, true},
+		{"none", config.Run{NoInstructions: true, InstructionsHead: true}, false, false},
+	} {
+		opts := core.Options{WholeInstructions: true, SectionInstructions: true, InstructionsHead: true, Knowledge: true}
+		sessionInstructions(&opts, &c.run)
+		if opts.WholeInstructions != c.whole || opts.SectionInstructions != c.sections {
+			t.Errorf("%s: whole %v, sections %v; want %v, %v", c.name, opts.WholeInstructions, opts.SectionInstructions, c.whole, c.sections)
+		}
+		if c.name == "none" && (opts.InstructionsHead || opts.Knowledge) {
+			t.Errorf("none: the head or knowledge pages are still on: %+v", opts)
+		}
 	}
 }

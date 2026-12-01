@@ -5,6 +5,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/townsendmerino/tack/internal/proto"
 	"github.com/townsendmerino/tack/internal/server/goinfer/goinfertest"
@@ -94,5 +95,23 @@ func TestPreflightCancelledIsACancel(t *testing.T) {
 	}
 	if n := len(h.payloads(proto.EvPreflight)); n != 0 || len(h.script.Requests) != 0 {
 		t.Fatalf("%d preflight events, %d requests", n, len(h.script.Requests))
+	}
+}
+
+// TestPreflightTimeIsNotChargedToTheTurn: the time preflight's check takes does not count against the turn's wall budget.
+// A check that takes an hour by the session's clock, against a one-minute budget, leaves the turn to run and end
+// normally; without the shift it would trip wall_ms at once.
+func TestPreflightTimeIsNotChargedToTheTurn(t *testing.T) {
+	b := testBudget
+	b.MaxWall = time.Minute
+	h := newHarness(t, b, goinfertest.Says("done"))
+	now := time.Date(2026, 11, 30, 18, 0, 0, 0, time.UTC)
+	h.sess.cfg.Now = func() time.Time { return now }
+	h.sess.cfg.Preflight = func(context.Context) proto.Preflight {
+		now = now.Add(time.Hour) // a slow build
+		return proto.Preflight{Command: "go build ./...", Outcome: proto.PreflightPassed}
+	}
+	if stop, err := h.sess.Turn(context.Background(), "hi"); err != nil || stop != proto.StopEndTurn {
+		t.Fatalf("stop %q, %v; budgets tripped: %v", stop, err, h.payloads(proto.EvBudgetExceeded))
 	}
 }

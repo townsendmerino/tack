@@ -330,12 +330,18 @@ var tuiClient = proto.ClientInfo{Name: "tack-tui", Version: version, Attended: t
 
 // sessionInstructions sets how the daemon's sessions (the TUI's, tack run --daemon's) load the workspace's instruction
 // file, the first of AGENTS.md, CLAUDE.md and CONTEXT.md at its root (DESIGN §6.7). tack run decides that from its own
-// --instructions flag instead (instructionsMode), so a measured arm's requests do not depend on this. Under
-// no_instructions, none; with instructions_head on, as bundle-v1 has it, the file's budgeted head; otherwise the file by
-// section (§2.3), its other sections arriving with the tool calls they bear on.
+// --instructions flag instead (instructionsMode), so a measured arm's requests do not depend on this. It decides every
+// instruction option itself, whatever coreOptions set, so exactly one way of loading holds:
+//   - no_instructions: none, and no head or knowledge pages either;
+//   - instructions_head on, as bundle-v1 has it: the file's budgeted head, the loading the measured runs used;
+//   - otherwise the file by section (§2.3), not whole. With the head off there is no measured choice to follow, and a
+//     whole file can take much of a 16k window on every turn; section mode loads a file that fits its budget whole
+//     anyway, and brings a long file's other sections in with the tool calls they bear on.
 func sessionInstructions(opts *core.Options, run *config.Run) {
+	opts.WholeInstructions, opts.SectionInstructions = false, false
 	switch {
 	case run.NoInstructions:
+		opts.InstructionsHead, opts.Knowledge = false, false
 	case run.InstructionsHead:
 		opts.WholeInstructions = true
 	default:

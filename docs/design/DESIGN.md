@@ -491,7 +491,8 @@ Around the turn:
   setting. A failure the environment caused (`internal/shell/envfail.go:EnvironmentFailure`: a missing program, or
   the Go toolchain's own report of a sandbox refusal or a network fetch) ends the turn `environment` before any
   request, so it is never charged to the model, and `tack run` exits 8. A failure the code caused, a hang to the cap
-  included, is recorded and the turn goes on.
+  included, is recorded and the turn goes on. The check's time is not counted against the turn's wall budget: the
+  turn's clock is moved past it (`internal/loop/loop.go:Run`).
 - **Profiles.** `[run] profile` names a measured combination of the loop's on-or-off settings
   (`internal/config/config.go:Profiles`). `bundle-v1` is the bundle as calibration §12.25 adopted it: `fit_window`,
   `stop_repeats`, `result_notes`, `instructions_head`, `refuse_duplicate_edits`, `verify_done` and `edit_tolerances`.
