@@ -25,26 +25,31 @@ Two interactive sessions, both in plan mode on a checkout of ken, are in the Mac
 (`~/Library/Application Support/tack/sessions/`). Times are local (the logs are UTC). Counts are from each session's
 `events.jsonl`: `usage` events for tokens and wall time, `tool.finished` results for what was cut.
 
+**Counting:** a request is one model request. Requests are numbered as the log numbers them, across the whole session
+(request 22 is the 22nd the session sent), and "N requests" counts requests. A tool result is counted separately: one
+request can carry several tool calls, so a turn can have more tool results than requests.
+
 | | session `s_01M8QVM5RJTFMWQ6F6GJSF4F0D` | session `s_01M8QXJ04V86H4P63CJF7YZYPG` |
 |---|---|---|
 | started | 2026-11-30 19:50, window 16,384 | 2026-11-30 20:24, window 32,768 |
-| turn 1 | 2 requests; three file reads (about 40 KB) took the prompt from 845 to 13,562 tokens; ended normally | 21 requests, 20 tool calls; prompt 857 to a peak of 25,442; ended normally with a 922-token report |
+| turn 1 | requests 1–2 (2 requests) with 3 tool results, three file reads of about 40 KB, took the prompt from 845 to 13,562 tokens; ended normally | requests 1–21 (21 requests) with 20 tool results; prompt 857 to a peak of 25,442 at request 21, its last, a 922-token report that took **88 s**; ended normally |
 | turn 2 starts at | **14,206 of 16,384** (87%) | **26,304 of 32,768** (80%) |
-| turn 2, first request | 14,206 tokens prefilled, none reused: **121 s** | 26,304 tokens prefilled, none reused: **345 s** |
-| turn 2, the rest | 14 more requests, prompt to 16,098; 19 of its 23 tool results were "not shown" notes; stopped `window_full` | 27 more requests, prompt 27,599 to 32,715; from request 26 (30,191, 92%) 18 of 24 tool results were "not shown"; stopped `window_full` |
+| turn 2, first request | request 3: 14,206 tokens prefilled, none reused: **121 s** | request 22: 26,304 tokens prefilled, none reused: **345 s** |
+| turn 2, the rest | requests 4–17 (14 more), prompt to 16,098; the turn's 15 requests carried 23 tool results, 19 of them "not shown" notes; stopped `window_full` | requests 23–49 (27 more), prompt 27,599 to 32,715; requests 26–49 (24, from 30,191 tokens, 92%) each carried one tool result, and 18 of those 24 results were "not shown"; stopped `window_full` |
 | turn 3 | the word "exit" went to the model as a message (fixed in #255): 16,339 tokens, 45 s | none |
 
 - **A "not shown" result** is `fit_window` doing its job near the end of the window: "window nearly full: this output
   (4173 bytes, 95 lines) is not shown. Finish up". After the first one, the model kept asking for reads it was not
-  given. The second session's turn 2 spent its last 24 requests, from 30k to the end, mostly on results it was never shown (18 of 24).
+  given. In the second session's turn 2, requests 26–49 each carried one tool result, and 18 of those 24 results were not shown.
 - **Neither turn 2 could have edited.** Both sessions were in plan mode (`[session] mode` unset means plan), and the
   second turn was a request to fix something.
 - **The settings the owner meant to have on were not on.** At 20:20 the owner's config gained `lean_results`,
   `mask_observations` and `summarize`, but the daemon had started at 19:50 and kept the config it read then. Neither
   session had a `compaction` event. So these two logs show `bundle-v1` alone, not the extras (the daemon was restarted
   at about 20:58; the notes of that evening record it).
-- **Per-request time grew with the prompt:** the slowest request after the cold prefill was 88 s, at 25.4k with 3,001
-  tokens prefilled and 922 written. Most later requests reused the cache and took 3 to 8 s.
+- **Per-request time:** in the second session's turn 1 the slowest request was its last, request 21: 88 s, at 25.4k with
+  3,001 tokens prefilled and 922 written. Turn 2's first request, the cold prefill, took 345 s, slower than any request
+  before it. After a cold start, requests that reused the cache took 3 to 8 s.
 - **Why turn 2's first request reused nothing is not read here.** Both turns began after a gap of about 6 and 9 minutes.
   goinfer's log on nobara would show whether the cache slot was replaced or the server restarted.
 
