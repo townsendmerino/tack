@@ -146,7 +146,7 @@ func (s *Session) run(ctx context.Context, command string, timeout time.Duration
 		s.state.Dir = s.Engine.Root
 	}
 	req := request{Command: command, State: s.state, Root: s.Engine.Root, Path: s.Engine.Path, Sandboxed: s.Engine.Sandboxed, Snapshotted: s.Engine.Snapshotted, Staged: s.Engine.Staged,
-		ApprovedBy: approvedBy(ctx)}
+		ApprovedBy: ApprovedBy(ctx)}
 	for _, c := range s.Engine.Analyze(command) {
 		if c.Program == "" {
 			continue
@@ -599,7 +599,8 @@ func WithApproval(ctx context.Context, by string) context.Context {
 	return context.WithValue(ctx, approvalKey{}, by)
 }
 
-func approvedBy(ctx context.Context) string {
+// ApprovedBy is who allowed the call ctx carries (WithApproval): perms.ByRule when it says nothing, the strictest.
+func ApprovedBy(ctx context.Context) string {
 	if by, ok := ctx.Value(approvalKey{}).(string); ok && by != "" {
 		return by
 	}

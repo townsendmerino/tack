@@ -492,6 +492,31 @@ Around the turn:
   the Go toolchain's own report of a sandbox refusal or a network fetch) ends the turn `environment` before any
   request, so it is never charged to the model, and `tack run` exits 8. A failure the code caused, a hang to the cap
   included, is recorded and the turn goes on.
+- **Profiles.** `[run] profile` names a measured combination of the loop's on-or-off settings
+  (`internal/config/config.go:Profiles`). `bundle-v1` is the bundle as calibration §12.25 adopted it: `fit_window`,
+  `stop_repeats`, `result_notes`, `instructions_head`, `refuse_duplicate_edits`, `verify_done` and `edit_tolerances`.
+  A config with no profile gets `bundle-v1`, measured only under the E1 calibration conditions (Qwen3-8B at 16k, Go
+  edit tasks in auto mode, the pilot's budgets and sampling); `none` turns all seven off. A setting the file gives
+  overrides its profile's value. `snapshots` is its own setting, on by default; every other switch stays off unless
+  set. A measured profile is never edited; a changed combination gets a new name. The E1 runners pin `none` and name
+  each arm's settings, so a re-run of a registered arm builds the request it did (design review §5.6; Francis,
+  2026-11-30).
+  - **Instructions.** With no `--instructions`, a `tack run` under `instructions_head`, from the profile or the file,
+    loads the instruction file's budgeted head, as the measured runs did (they passed `--instructions whole` with it
+    on; `internal/eval/pilot/tack.go:RunTack` always passes it, so the arms' requests are unchanged:
+    `cmd/tack/pilot_request_sandbox_test.go`). An explicit `--instructions whole` beats a head the profile turned on and
+    loads the whole file; a head the file sets still wins. `--instructions sections` reads the file by section whether
+    or not `instructions_head` is on: the head applies only to a whole-file load. `no_instructions` keeps the file out
+    in every case. Daemon and TUI sessions load no instruction file yet, so `instructions_head` has no effect there.
+  - **Tolerances.** `edit_tolerances` applies only to an edit the session's mode allowed (auto or edits mode, where no
+    one is shown the call). It fails closed on everything else: an edit the user approved at a question (once, for the
+    session, or by a rule added from it) applies exactly the `old_string` it showed or nothing, and so does a call whose
+    approval is not named (`internal/tools/edit.go:tolerate`).
+  - **Verification.** `verify_done` refuses an edit task's `done` until a verification has run since the last change
+    (`internal/loop/verify.go:IsVerification`): Go's build, vet and test; in a workspace with no `go.mod` at its root
+    `pytest`, `npm test` or `pnpm test`, `cargo build` or `cargo test`, and `make test`; and anywhere, a command the
+    owner declares for the workspace in `[[verify]]`. A workspace with none of those cannot satisfy it: `done` is
+    refused three times and then recorded unverified. Such a workspace should declare its check in `[[verify]]`.
 - **No request past the window.** Before each request, its prompt is estimated from the last reported prompt and
   the bytes added since, taken at 2 bytes a token so dense output errs toward counting; a resumed session restores
   that mark from its log. Past 90% of the served window it is counted with the server's `count_tokens`, and a request
@@ -2164,7 +2189,7 @@ and not adopted by a screen unless the row says so. `docs/design/p1-notes.md` ha
 | protocol, store (§6.2, §9) | event log, blobs, JSON-RPC types, Swift generator, fixtures; `session/new`, `session/subscribe`, `session/prompt`, `session/cancel`, `session/fork`, `session/setMode`, `session/release`, `session/rewind`, `session/list`, `permission/respond`, `workspace/complete`, `workspace/trust`, `daemon/status`, `daemon/shutdown`, `usage/summary` | — | the rest of §9.2's methods |
 | daemon (§6.1) | lock, socket, peer check, client token, auto-spawn, crash recovery, drain | — | LaunchAgent install; `tack doctor` (planned, with a session-start probe: `docs/tasks/task-design-review-build-2026-11.md`, Track P) |
 | model servers (§6.4, §8) | goinfer client and supervised child, admission by `fit` (G2) and a memory-pressure check before a load, the run-time memory guard (the model unloads at *critical* pressure), the OpenAI-compatible adapter, nobara on demand (shape awaiting the owner) | — | the model registry; roles beyond `main` and the summarizer's alias |
-| loop (§6.3) | turns, the four modes, budgets, halt, the `done` report on tests, the pre-send window check (on whenever the server reports the window and a prompt size; no setting gates it, `fit_window` included: a request the server counts as over the window is not sent) | the bundle (adopted, §12.25 of the calibration pre-registration): `fit_window`, `stop_repeats`, `result_notes`, `instructions_head`, `refuse_duplicate_edits`, `verify_done`, `edit_tolerances`; also `subagents`, `best_of`, `build_after_edit`, `restate_task`, `edit_messages`, `no_instructions` | mid-turn steering (a message into a running turn; `session/cancel`, which ends a running turn, is built); named profiles and `tack fix` (planned in the build task above, not built); `[run] handoff`: gate 0 missed on 2026-11-30 and the build stopped there (`docs/measurements/e1-handoff-gate0-2026-11-30.md`); it is now on a new trigger (R3), building toward tier 1, and the direction is the owner's |
+| loop (§6.3) | turns, the four modes, budgets, halt, the `done` report on tests, the pre-send window check (on whenever the server reports the window and a prompt size; no setting gates it, `fit_window` included: a request the server counts as over the window is not sent) | the bundle (adopted, §12.25 of the calibration pre-registration): `fit_window`, `stop_repeats`, `result_notes`, `instructions_head`, `refuse_duplicate_edits`, `verify_done`, `edit_tolerances`; also `subagents`, `best_of`, `build_after_edit`, `restate_task`, `edit_messages`, `no_instructions` | mid-turn steering (a message into a running turn; `session/cancel`, which ends a running turn, is built); named profiles and `tack fix` (planned in the build task above, not built); `[run] handoff` (the explore-then-edit handoff): gate 0 missed on 2026-11-30 (`docs/measurements/e1-handoff-gate0-2026-11-30.md`); a new trigger (R3) was built and failed tier 1, 0 of 3 (`docs/measurements/e1-handoff-tier1-2026-11-30.md`); the owner stopped the handoff on 2026-11-30, so it is not built on main |
 | tools (§6.5) | `read`, `glob`, `grep`, `edit`, `write`, `bash`, `read_output`, `search`, `symbol`, `todo`, `ask_user`, `done`; `task` with `subagents` | `edit_lines`, `current_symbol`, `recently_changed`, `find_related`, `lean_results` | `web_fetch`, MCP tools (P5); a verification command that is not Go's (planned) |
 | permissions and sandbox (§6.6) | modes, rules on parsed commands, `tackd shell` with its run-time check, the Seatbelt profile with escape tests, the read allowlist, the always-ask guard, redaction, the control-character escape, the short environment for commands, the prompt-text scan, the tripwire (`[guard] tripwire_threshold`, on at 3 unless the owner sets another; eval runs leave it off), repo trust for `.tack/config.toml` | — | one-spawn grants and the network proxy (P5); trusted hooks and MCP servers (P5) |
 | checkpoints (§6.8) | shadow-repository snapshots before `bash`, edit and write pre-images, `tack rewind` restoring files and forking the conversation | `snapshots` (on by default) | — |
@@ -2237,17 +2262,33 @@ calibration pre-registration (C9) before it runs.
   which searches with that message. `tack fix` turns that injection on whatever `[run]` says, so a fix run is not the
   same arm as a `tack run` with the same config.
 - **`done`'s check** (`loop.Config.FixTest`). After a change, `done` is refused until a call has run the named test since
-  (`loop.RunsTest`: the same program with the test's arguments in order, with no flag added that changes what runs, such
-  as a second `-run`, `-skip`, `-list`, `-exec`, `-count=0`, pytest's `-k`, `--deselect` or `--collect-only`). `done`
-  then says whether that run passed. The check does not follow a `cd`, so it is a report.
+  (`loop.RunsTest`). A call counts when it runs the same program with the test's arguments in order and adds no flag
+  that changes what runs:
+  - for go test, a second `-run`, `-skip`, `-list`, `-exec`, `-c`, `-tags`, `-args` or `-count=0`;
+  - for pytest, `-k`, `-m`, `-o`/`--override-ini`, `-p`, `--deselect`, `--collect-only`, `--lf`, `--sw`/`--stepwise`,
+    `--ignore`, `--noconftest` or `--confcutdir`, in attached short (`-kEXPR`) and abbreviated long (`--desel`)
+    spellings too.
+
+  `done` then says whether that run passed. The check does not follow a `cd`, so it is a report.
 - **The verdict.** After the session tack runs the test again. A pass needs exit 0, some test run (go test's
-  `[no tests to run]` counts only when no package ran one) and not only skips. tack also reads the workspace's test
-  files against what they were before the session (`loop.SnapshotTests`). A named test that was removed, renamed (even
-  to a name the pattern still matches), skipped or changed in its body makes the run no pass. Other edits to test
-  files are listed beside the verdict. The exit code is 0 for a pass; otherwise it is the session's own code when that
-  was not 0, else 10.
-- **With `best_of`**, an attempt counts only by its changes to files that are not tests. The first attempt whose
-  non-test change makes the named test pass, unchanged, is kept.
+  `[no tests to run]` counts only when no package ran one) and not only skips. Go test reports skips only with `-v`, so
+  without it a skip-only run reads as a pass; the snapshot below still refuses a skip the change added. A test that only
+  skips before the session stops `tack fix` as one that runs nothing does.
+  - tack also compares the workspace's test files with what they were before the session (`loop.SnapshotTests`), along
+    with pytest's `conftest.py` and settings files (`pytest.ini`, `pyproject.toml`, `setup.cfg`, `tox.ini`).
+  - Any of these makes the run no pass:
+    - a named test removed, renamed (even to a name the pattern still matches), skipped or changed in its body;
+    - any test file added, deleted or edited in a directory that held a named test, or held a test file too large to
+      read, which may hold one (a new `TestMain` can pass the package without running it);
+    - any change to `conftest.py` or a pytest settings file;
+    - any change to a test file too large to read (over 1 MiB, or past 64 MiB read in all), which is compared by its
+      digest.
+  - The named tests come from go test's `-run` and from pytest node ids that name a test function, by pytest's default
+    naming. A file path, a class node id, `-k`, or any other runner names every test.
+  - Other edits to test files are listed beside the verdict.
+  - The exit code is 0 for a pass; otherwise it is the session's own code when that was not 0, else 10.
+- **With `best_of`**, an attempt counts only by its changes to files that are neither tests nor pytest's `conftest.py`
+  and settings files. The first attempt whose such change makes the named test pass, unchanged, is kept.
 
 It is not an eval arm. It does not yet hand off to `[run] handoff`.
 
@@ -2264,9 +2305,10 @@ block.
 - If the model had instead weakened `TestA`'s assertion or added `t.Skip()`, the verdict would be `the change touched
   the named test (changed TestA in pkg/a_test.go)`, and the exit code 10.
 
-For pytest the named test is a node id: `tack fix "pytest tests/test_m.py::test_x"` names `test_x` alone. Editing
-`test_y` in the same file is reported beside the verdict, while a `@pytest.mark.skip` on `test_x` makes the run no
-pass. A summary of only skips (`1 skipped`) is no pass either.
+For pytest the named test is a node id: `tack fix "pytest tests/test_m.py::test_x"` names `test_x`. A
+`@pytest.mark.skip` on `test_x` makes the run no pass, and so does an edit to `test_y` in the same file or to a test
+file beside it in `tests/`, or a change to a `conftest.py` or `pytest.ini`. An edit to a test file in another directory is reported beside the
+verdict. A summary of only skips (`1 skipped`) is no pass either.
 
 Costs: S is about a day of product code with tier-0 tests; M is several days. A candidate's screen states its own
 wall time.

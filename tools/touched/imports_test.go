@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/townsendmerino/tack/tools/gate"
@@ -185,5 +187,24 @@ func TestCheckImportsNotTouched(t *testing.T) {
 	}
 	if r := gate.Reconcile(cells); r.Outcome != gate.Inconclusive {
 		t.Errorf("outcome %s, want INCONCLUSIVE", r.Outcome)
+	}
+}
+
+// TestReplaysResolveNoConfig: no replay tool imports internal/config, so none resolves a [run] table, and a profile cannot
+// change what a replay reads: each reads an arm's settings as its run recorded them (pilot.Result's Settings). A replay
+// that came to load a config would need this row edit and would have to pin a profile as the pilot does.
+func TestReplaysResolveNoConfig(t *testing.T) {
+	n := 0
+	for pkg, a := range tackLayers {
+		if !strings.HasPrefix(pkg, "tools/replay") {
+			continue
+		}
+		n++
+		if slices.Contains(a.Imports, "internal/config") || slices.Contains(a.Tests, "internal/config") {
+			t.Errorf("%s imports internal/config", pkg)
+		}
+	}
+	if n == 0 {
+		t.Fatal("no tools/replay* rows: the check has nothing to read")
 	}
 }

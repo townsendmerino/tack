@@ -164,6 +164,10 @@ var tackLayers = map[string]allow{
 		Imports: []string{"internal/models", "internal/server/cassette", "internal/server/goinfer",
 			"internal/server/goinfer/goinfertest"},
 	},
+	"tools/fitceiling": {
+		Imports: []string{"internal/eval/pilot", "internal/server/cassette", "tools/gate"},
+		Tests:   []string{"internal/eval/mine"},
+	},
 	"tools/gate": {},
 	"tools/injectceiling": {
 		Imports: []string{"internal/eval/pilot", "internal/kensearch", "internal/window", "tools/gate"},
@@ -180,6 +184,7 @@ var tackLayers = map[string]allow{
 	},
 	"tools/recordrun": {
 		Imports: []string{"internal/kenrun", "internal/models"},
+		Tests:   []string{"internal/config"},
 	},
 	"tools/relbuild": {
 		Imports: []string{"tools/gate"},

@@ -99,9 +99,10 @@ func TestFixRun(t *testing.T) {
 	})
 	t.Run("a pass made by changing the named test is no pass", func(t *testing.T) {
 		for name, edit := range map[string]string{
-			"a weakened assertion":        strings.Replace(fixTestFile, "A() != 1", "false", 1),
-			"a skip":                      strings.Replace(fixTestFile, "\tif A() != 1", "\tt.Skip()\n\tif A() != 1", 1),
-			"a rename -run still matches": strings.Replace(fixTestFile, "func TestA(", "func TestAB(", 1),
+			"a weakened assertion":            strings.Replace(fixTestFile, "A() != 1", "false", 1),
+			"a skip":                          strings.Replace(fixTestFile, "\tif A() != 1", "\tt.Skip()\n\tif A() != 1", 1),
+			"a rename -run still matches":     strings.Replace(fixTestFile, "func TestA(", "func TestAB(", 1),
+			"another test in its file edited": strings.Replace(fixTestFile, "B() != 2", "B() != 3", 1),
 		} {
 			ws := fixRepo(t)
 			var cmds []string
@@ -111,15 +112,17 @@ func TestFixRun(t *testing.T) {
 			}
 		}
 	})
-	t.Run("another edit to a test file is reported beside the verdict", func(t *testing.T) {
+	t.Run("an edit to a test file in another package is reported beside the verdict", func(t *testing.T) {
 		ws := fixRepo(t)
 		var cmds []string
 		code, _, msg := fix(ws, &cmds, 1, func(int, string) int {
 			setA(ws, "good")
-			writeTestFile(t, ws, strings.Replace(fixTestFile, "B() != 2", "B() != 3", 1))
+			if err := os.WriteFile(filepath.Join(ws, "pkg2", "b_test.go"), []byte("package pkg2\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
 			return exitOK
 		})
-		if code != exitOK || !strings.Contains(msg, "other changes to test files: edited pkg/a_test.go") {
+		if code != exitOK || !strings.Contains(msg, "other changes to test files: added pkg2/b_test.go") {
 			t.Errorf("code %d, said %q", code, msg)
 		}
 	})
@@ -221,6 +224,9 @@ func TestNamedTests(t *testing.T) {
 		{test: "go test ./pkg", allNamed: true},
 		{test: "pytest tests/test_a.py::test_x[1] tests/test_a.py::TestC::test_y", yes: []string{"test_x", "test_y"}, no: []string{"test_z"}},
 		{test: "pytest -k fast tests", allNamed: true},
+		{test: "pytest tests/test_a.py tests/test_b.py::test_x", allNamed: true},
+		{test: "pytest tests/test_a.py::TestC", allNamed: true},
+		{test: "pytest tests/test_a.py::TestC::test_y", yes: []string{"test_y"}, no: []string{"test_x"}},
 	} {
 		named := namedTests(eng.Analyze(c.test)[0])
 		if c.allNamed {
@@ -290,5 +296,32 @@ func TestFixUsage(t *testing.T) {
 		if code := fixCmd(args, io.Discard, io.Discard); code != exitUsage {
 			t.Errorf("%q: exit %d", args, code)
 		}
+	}
+}
+
+// TestFixStopsOnOnlySkips: a test that only skips before the session stops tack fix: un-skipping it would change the
+// named test, which no verdict accepts.
+func TestFixStopsOnOnlySkips(t *testing.T) {
+	ws := fixRepo(t)
+	var cmds []string
+	f := fixRun{ws: ws, test: fixTest, edit: func(root string, tg sandbox.Target) (core.EditKit, error) {
+		k, _ := fixKit(ws, &cmds)(root, tg)
+		k.Shell = resultShell{shell.Result{Output: "=== RUN   TestA\n--- SKIP: TestA (0.00s)\nPASS\nok  \tm/pkg\t0.1s\n"}}
+		return k, nil
+	}, attempt: func(string, io.Writer) int { t.Fatal("a session started"); return 0 }}
+	var stderr bytes.Buffer
+	if code := f.run(context.Background(), io.Discard, &stderr); code != exitUsage || !strings.Contains(stderr.String(), "only skips") {
+		t.Errorf("code %d, said %q", code, stderr.String())
+	}
+}
+
+// TestFixVerifierSkipsConftest: under best_of, a conftest.py or a pytest settings file is not a change that qualifies an
+// attempt, as a test file is not.
+func TestFixVerifierSkipsConftest(t *testing.T) {
+	var cmds []string
+	v := testVerifier(fixKit(t.TempDir(), &cmds), fixTest, testGuard{})
+	got := v.counted([]change{{path: "conftest.py"}, {path: "tests/conftest.py"}, {path: "pytest.ini"}, {path: "sub/pyproject.toml"}, {path: "pkg/a_test.go"}, {path: "pkg/a.go"}})
+	if len(got) != 1 || got[0].path != "pkg/a.go" {
+		t.Errorf("counted %v", got)
 	}
 }

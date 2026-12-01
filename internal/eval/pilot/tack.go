@@ -22,13 +22,14 @@ import (
 
 // A1 is tack's own arm (pilot pre-registration, amendment 9): `tack run --edit` in the repository instead of opencode.
 
-// tackConfig is the config.toml an A1 run gets: the pilot's server through the capture and the registered Sampling.
+// TackConfig is the config.toml an A1 run gets: the pilot's server through the capture and the registered Sampling.
 // tack's consecutive-failure budget is its design's, 8 (owner, after the task-7 smoke); every other budget is out of
 // reach, so the cap otherwise limits the run, as it does opencode's. max_tokens is opencode's reply limit. settings are
-// [run] settings switched on for the arm, each one of RunSettings.
+// [run] settings switched on for the arm, each one of RunSettings. It pins profile "none", so an arm turns on exactly the
+// settings it names, as when it was registered, and not the profile a config with none gets (config.DefaultProfile).
 // Sandboxed commands may also read ModelsDir, so a test that loads a checkpoint runs as it would for the owner; the
 // rest of the home directory, the mirrors and other runs' records stay out of their reach (DESIGN §6.6).
-func tackConfig(s Server, out string, settings ...string) string {
+func TackConfig(s Server, out string, settings ...string) string {
 	f := func(k string) any { return Sampling[k] }
 	return fmt.Sprintf(`main = "pilot"
 state_dir = %q
@@ -46,6 +47,7 @@ top_k = %v
 read = [%q]
 
 [run]
+profile = "none"
 max_wall = "24h"
 max_requests = 1000000
 max_tool_calls = 1000000
@@ -86,7 +88,7 @@ var RunSettings = map[string]bool{
 	"summary_retrieve":       true, // §18, C12's re-retrieval after a summary (needs summarize)
 }
 
-// runLines is the config lines that switch settings on, under the [run] table tackConfig ends with.
+// runLines is the config lines that switch settings on, under the [run] table TackConfig ends with.
 // runValues are the arm settings that set a [run] key to a value other than true.
 var runValues = map[string]string{"best_of_3": "best_of = 3"}
 
@@ -134,7 +136,7 @@ func RunTack(ctx context.Context, tack string, s Server, repo, statement, out st
 		err = os.WriteFile(filepath.Join(own, "token"), []byte(s.APIKey+"\n"), 0o600)
 	}
 	if err == nil {
-		err = os.WriteFile(filepath.Join(own, "config.toml"), []byte(tackConfig(s, own, settings...)), 0o600)
+		err = os.WriteFile(filepath.Join(own, "config.toml"), []byte(TackConfig(s, own, settings...)), 0o600)
 	}
 	if err != nil {
 		r.Err = err.Error()

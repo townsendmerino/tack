@@ -2934,3 +2934,87 @@ section; the coordinator then gets the run as a recipe.** It screens two setting
   - **Decided (Francis, 2026-11-18): C13 stops here.** No E0 re-run and no first set; the 35B stays E1's model. goinfer's
     session on nobara is investigating the swap-guard trip (an 8k cold prefill on this model, with the serve log kept).
     No guard is changed.
+
+## 21. Amendment C15: the explore-then-edit handoff — registered 2026-11-30, before any run
+
+Label: this section was committed as "§20, Amendment C14" (5f2ce61) and renamed to §21, C15 on 2026-11-30, after its tier 1
+began, because C14 and §20 were already reserved for the Inkling 2 Mini screen
+(`docs/tasks/task-e1-c14-inkling-2-mini-2026-11.md`). The registered content is unchanged. Tier 1's run directory keeps
+its first name, `~/tack-runs/e1/c14-tier1-2026-11-30/`.
+
+The setting is `[run] handoff` (`loop.Config.Handoff`; proposal-design-review-2026-11-09.md §2). Its trigger is gate
+0b's R3 (`e1-handoff-gate0-2026-11-30.md`): while the turn has changed no file, the 4th identical call with an unchanged
+result (`RepeatGuard`'s count reaching 3) makes tack ask for a forced `findings` call. Every message is then replaced by
+one: the task, the findings, and the current code of the named symbols, re-read through a bm25 ken index within 30% of
+the window, or the anchor list when there are no findings or none resolves. This happens at most once a turn. The
+system prompt and the tool list do not change across it.
+
+### 21.1 Arms
+
+- **A, by its explicit list, fixed here:** `fit_window`, `stop_repeats`, `result_notes`, `instructions_head`,
+  `refuse_duplicate_edits`, `verify_done`, `edit_tolerances`. Everything else is off, including `lean_results`,
+  `mask_observations`, `compact_at_cliff`, `widen_repeats`, `summarize` and `summary_retrieve`. This is §14.4's bundle,
+  and C12's A (§18.1).
+- **B is A plus `handoff`.**
+- If a `profile` setting (Track P's `bundle-v1`) is on main when a run starts, the launcher reads each run's resolved
+  `[run]` before counting it. A must equal the list above, and B must equal it plus `handoff`; otherwise the run stops.
+  The list is the registration. The profile's name is not.
+
+### 21.2 Tier 1 (by day, about 30 minutes)
+
+- **Runs:** B only, tasks 1, 3 and 5, one run each, in that order, each after the cell check. Gate 0b's failing runs
+  where R3 fired include all three tasks.
+- **Pass:** in at least 2 of the 3 runs, both of these hold:
+  - the findings name gold: a symbol in the handoff's "Current code" section whose span overlaps the task's FixGold span
+    (`pilot.FixGold`, as gate 0 scored it);
+  - after the handoff, the run applies an edit whose changed lines overlap gold (`pilot.ScoreContext`'s used spans).
+
+  A run where the handoff does not fire, or falls back to the anchors, does not meet the criterion. No run is added to
+  replace it.
+- **A fail stops the candidate,** as §12.18 and §12.19 stopped theirs. The record is written and the owner is told.
+  Whether the tier-1 runs pass their tests is reported, not judged.
+- **Also reported:** the prompt when the handoff fired; the findings request's prompt, its reply tokens and whether it
+  was cut at `max_tokens`; the prompt of the request after the handoff; and the stop reason.
+
+### 21.3 The screen (night, only on the owner's approval of the night)
+
+- **72 runs:** the 12 calibration tasks, 3 per arm, A B B A A B per task, each after the cell check.
+- **Metric: passes,** out of 36 per arm, sd 2.0 as §15.2 drew it. Ties go to A.
+
+| d = B − A | verdict |
+|---|---|
+| +4 or more | adopted: `handoff` goes on |
+| +2 to +3 | parked: report, and the owner decides on a second night |
+| −1 to +1 | not shown: stays off |
+| −2 or less | parked low: reported, stays off |
+
+- **What proposal §3 means for this read.** On the 35B, tasks 10, 11 and 12 pass 3 of 3 in every arm, and tasks 2, 6, 7
+  and 9 pass 0 of 3. Passes have moved on about five tasks, so 36 runs an arm carry roughly 15 runs of information, and
+  five screens in a row have ended parked or not shown. A true effect of +2 to +3 is likely to read as parked. The
+  table stands as registered. A parked or not-shown result is not evidence that the handoff does nothing on a set with
+  more room.
+- **Mechanism metrics, reported and never used for adoption:**
+  - B runs where the handoff fired, and the prompt at the fire;
+  - findings that named gold, and the fallback rate;
+  - runs ending with no applied edit;
+  - `repeat_loop` and window-full stops;
+  - passes among B runs that handed off, against those that did not;
+  - tokens, with the findings requests (request 0) counted apart.
+- **Predictions (this session, before any run):**
+  - the handoff fires in 12 to 22 of B's 36 runs (gate 0b: 66% of failing runs, and about 24 of 36 runs fail);
+  - B's runs ending with no edit are at most two thirds of A's;
+  - B − A is between −1 and +4.
+- **Build:** tack at the commit that merges the handoff to main, built clean from a pinned clone, as §18.2. Tier 1 runs
+  at this section's commit on the `handoff-build` branch, built the same way. goinfer is v0.24.1, whose Messages
+  endpoint constrains a named `tool_choice` by grammar (`anthropic.go`'s `mode == "tool"`). The server is §18.2's:
+  Qwen3.6-35B-A3B `q4_k_m` on nobara at `-ctx 16384`, with `-moe-cache-experts` and thinking off. The 30-minute cap,
+  snapshots on.
+- **Time:** about 72 × 3.1 minutes, plus one findings request and one re-prefill per handoff: about 4 hours. That is a
+  night run under the run budget. It is prepared, then put to the owner. It is not queued.
+
+### 21.4 Outcome: stopped at tier 1
+
+- **Tier 1 (2026-11-30, 15:52–16:10 PST): 0 of 3 runs met §21.2's criterion; 2 were needed.** The record is
+  `e1-handoff-tier1-2026-11-30.md`.
+- **Decided (Francis, 2026-11-30 16:54): the handoff stops.** No screen runs. The build is not merged to main and stays on
+  the `handoff-build` branch.
