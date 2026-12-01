@@ -76,16 +76,7 @@ func coreOptions(cfg *config.Config, name, stateDir string, st *store.Store, hc 
 		}
 	}
 	if cfg.Run.InjectContext {
-		// The injection's own index: bm25 needs no model, adds no tool, and no snapshot leaves the workspace as it was.
-		opts.OpenInject = func(ctx context.Context, root string) (window.InjectIndex, error) {
-			start := time.Now()
-			s, err := kensearch.Open(ctx, root, kensearch.Options{Mode: "bm25", Log: stderr})
-			if err != nil {
-				return nil, err
-			}
-			fmt.Fprintf(stderr, "tack: inject_context: opened ken (bm25) over %s in %s\n", root, time.Since(start).Round(time.Millisecond))
-			return s, nil
-		}
+		opts.OpenInject = injectOpener(stderr)
 	}
 	if cfg.Run.RepoMap {
 		// The map's own index, as inject_context's: bm25, no tool, no snapshot.
@@ -127,4 +118,18 @@ func coreOptions(cfg *config.Config, name, stateDir string, st *store.Store, hc 
 			MaxErrors: cfg.Run.SubagentErrors, SessionTokens: cfg.Run.SubagentTokens, SessionToolCalls: cfg.Run.SubagentToolCalls}
 	}
 	return opts
+}
+
+// injectOpener opens the index inject_context asks, over a workspace root: its own, in bm25 mode, which needs no model,
+// adds no tool, and takes no snapshot, so the workspace stays as it was.
+func injectOpener(stderr io.Writer) func(ctx context.Context, root string) (window.InjectIndex, error) {
+	return func(ctx context.Context, root string) (window.InjectIndex, error) {
+		start := time.Now()
+		s, err := kensearch.Open(ctx, root, kensearch.Options{Mode: "bm25", Log: stderr})
+		if err != nil {
+			return nil, err
+		}
+		fmt.Fprintf(stderr, "tack: inject_context: opened ken (bm25) over %s in %s\n", root, time.Since(start).Round(time.Millisecond))
+		return s, nil
+	}
 }
