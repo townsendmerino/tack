@@ -319,7 +319,7 @@ func TestWireBytesIsTheBodyStreamPosts(t *testing.T) {
 	if err != nil || n == 0 {
 		t.Fatalf("WireBytes = %d, %v", n, err)
 	}
-	if _, err := c.Stream(context.Background(), req, nil); err != nil {
+	if _, err := c.Stream(context.Background(), req, func(server.Delta) {}); err != nil {
 		t.Fatal(err)
 	}
 	if len(got) != 1 || got[0] != n {
