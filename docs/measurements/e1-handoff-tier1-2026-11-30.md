@@ -16,25 +16,38 @@ here. No screen is prepared.
 - **Time:** 2026-11-30 15:52 to 16:10 PST, under the Mac's timing lock. The cell check was clean: nobara's load 1.22 of
   16 cores, and the Mac on AC.
 - **Files:** `~/tack-runs/e1/c14-tier1-2026-11-30/`, holding `launch.sh`, `launch.log` and `s1/`. The directory keeps the
-  label the section had when the run began. The read is `tier1-read.txt`, from
-  `go run ./tools/replayhandoff -mirrors ~/tack-runs/e1/mirrors -tier1 s1/runs/results.jsonl` (the scorer is 084c7e5,
-  committed before any tier-1 result).
+  label the section had when the run began. The read is `tier1-read.txt`.
+- **To reproduce the read:** `go run ./tools/replayhandoff -mirrors ~/tack-runs/e1/mirrors -tier1
+  s1/runs/results.jsonl` at commit 084c7e5. The `-tier1` mode and its scorer (`tools/replayhandoff/tier1.go`) are only
+  on the kept `handoff-build` branch, committed before any tier-1 result. Main has `tools/replayhandoff` without them
+  (#228). The findings request and its reply are in the pilot's request dumps, at
+  `s1/runs/task-01/A1/requests/0040.req.json` and `0040.resp`.
 
 ## The read
 
-| task | tests | handoff fired | at prompt | findings request: prompt, reply tokens | after the handoff | fallback | named gold | edited gold | meets |
-|---|---|---|---|---|---|---|---|---|---|
-| 1 | fail (`window_full`) | yes, before request 28 | 15,591 | 15,772, 196 | 2,543 | **yes (anchors)** | no | no | no |
-| 3 | **pass** | no | | | | | | yes | no |
-| 5 | **pass** | no | | | | | | yes | no |
+| task | tests | stop | handoff fired | at prompt | findings request: measured prompt, reply | after the handoff | fallback | named gold | edited gold | meets |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | fail | `window_full` (request 46) | yes, before request 28 | 15,591 | 15,772; 196 tokens, stopped at `max_tokens` | 2,543 | **yes (anchors)** | no | no | no |
+| 3 | **pass** | `window_full` (request 26) | no | | | | | | yes | no |
+| 5 | **pass** | `window_full` (request 19) | no | | | | | | yes | no |
+
+All three runs ended `window_full`. Tasks 3 and 5 had made their edits before then, and the oracle passed them.
 
 ## What it says
 
-- **Where it fired, the cliff left no room for findings.** In task 1, R3 fired before request 28, at a 15,591-token
-  prompt. With the ask added, the findings request's estimate left about 196 tokens for the reply. That is above the
-  128-token floor, so tack asked. The reply used all 196 tokens and gave no usable findings call, so the handoff fell
-  back to the anchors, with no findings and no re-read code. Gate 0b's caveat predicted this: R3 fires at a median of
-  88% of the window.
+- **Where it fired, the cliff and tack's estimate together left no room for findings.** In task 1, R3 fired before
+  request 28, at a 15,591-token prompt. Two numbers matter for the findings request, which was the conversation plus
+  the ask:
+  - **measured by the server: 15,772 tokens,** so 612 of 16,384 were free;
+  - **estimated by tack: about 16,060 tokens,** 288 too many. tack estimates the bytes added since the last measured
+    prompt at 2.0 bytes a token, as the pre-send window check does. After the 128-token margin, that left 196 tokens for
+    the reply, and tack set `max_tokens` to 196.
+
+  The reply was real findings: a forced call naming `decoder/model.go`, a problem statement, and a plan. It was cut at
+  196 tokens, mid-plan (`stop_reason` `max_tokens`). goinfer returned the cut call as text, with no tool call, so the
+  handoff fell back to the anchors, with no findings and no re-read code. The trigger's timing is part of the failure:
+  gate 0b's caveat said R3 fires at a median of 88% of the window. The estimator's overcount is the other part. With the
+  measured prompt, the reply would have had about 484 tokens.
 - **After the fallback, the run did what failing runs do.** The prompt dropped to 2,543 tokens. The model then read
   `internal/loadflags/loadflags.go` in pieces again until the window filled (`window_full` at 16,069, request 46). The
   anchors alone did not carry it to an edit.
