@@ -244,6 +244,7 @@ func TestArmsResolveAsRegistered(t *testing.T) {
 		arms[name] = []string{name}
 	}
 	arms["summary_retrieve"] = []string{"summarize", "summary_retrieve"} // it needs summarize
+	arms["code_mode_hint"] = []string{"code_mode", "code_mode_hint"}     // it needs code_mode
 	if !RunSettings["fit_reply_1024"] {
 		t.Error("fit_reply_1024 is not an arm setting")
 	}
@@ -252,6 +253,10 @@ func TestArmsResolveAsRegistered(t *testing.T) {
 		t.Error("code_mode is not an arm setting")
 	}
 	arms["C17 B"] = append(slices.Clone(bundle), "code_mode")
+	if !RunSettings["code_mode_hint"] {
+		t.Error("code_mode_hint is not an arm setting")
+	}
+	arms["C18 B"] = append(slices.Clone(bundle), "code_mode", "code_mode_hint")
 	for name, settings := range arms {
 		out := t.TempDir()
 		p := filepath.Join(out, "config.toml")
