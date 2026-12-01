@@ -1615,12 +1615,16 @@ that led to this doc, where re-prefilling "only the stale spans" was floated.)
     child is stopped, or tack serve's exit. The kernel drops the flock if tack serve dies, and goinfer-serve never has
     the descriptor, so a crash leaves no hold; the record it leaves is removed by the next reader
     (`internal/eval/timinglock.go:sharedHolders`).
-  - The yield stays as a safety net. With the hold, a timed run cannot take the lock under a loaded model through
-    `timing_lock.py`, which never removes or replaces the lock file; it truncates it. On every request and every
-    tick tack serve still checks the lock, and stops a loaded or loading model while a timed run holds it
-    (`internal/serve/serve.go:Front.yield`).
-  - Only a timed run holding the lock makes tack serve busy. A lock it cannot read or take (no path, a record it
-    cannot write) fails the start with that error, and the next request tries again.
+  - **The hold keeps a timed run out only while `timing_lock.py` never removes or replaces the lock file.** A flock
+    belongs to the file, so a run that took a new file at the same path would not see tack serve's hold. As read at
+    goinfer d4e288def (`scripts/timing_lock.py` last changed in 124919306), it only opens the file, creating it if
+    missing, and truncates it; its deletes and renames touch only loaders' records. A change there would void this,
+    so the yield stays: on every request and every tick tack serve checks the lock, and stops a loaded or loading
+    model while a timed run holds it (`internal/serve/serve.go:Front.yield`).
+  - **The yield fails closed.** A lock tack serve cannot read cannot show that no timed run holds it, so the model is
+    stopped and the front is busy, naming the fault, not a timed run. The fault is logged once each time it changes.
+    A hold that cannot be taken while the lock reads (a record it cannot write) fails the start instead, and the next
+    request tries again.
   - As a safety net, goinfer's night queue stops a tack-facing server that is still running when the queue starts
     (§13 G6).
 - tack does not manage the remote server's memory; goinfer's own guards on that box do (CUDA checks the KV against free

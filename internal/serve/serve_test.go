@@ -135,6 +135,7 @@ type setup struct {
 	hold     func() (func() error, error)
 	pressure func() (models.Pressure, error)
 	now      func() time.Time
+	log      io.Writer
 }
 
 // newFront is front with its setup given.
@@ -149,7 +150,7 @@ func newFront(t *testing.T, idle time.Duration, s setup) (*Front, *httptest.Serv
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(dir) })
-	f, err := New(Options{Key: key, CheckLock: s.check, HoldLock: s.hold, Child: models.ChildConfig{Binary: os.Args[0], ModelPath: "/m/q.gguf", Model: "q",
+	f, err := New(Options{Key: key, CheckLock: s.check, HoldLock: s.hold, Log: s.log, Child: models.ChildConfig{Binary: os.Args[0], ModelPath: "/m/q.gguf", Model: "q",
 		Ctx: 16384, Args: []string{"-backend", "cuda"}, Dir: dir, IdleUnload: idle, IdleExit: idle, Admission: true,
 		Pressure: s.pressure, Now: s.now}})
 	if err != nil {
@@ -460,21 +461,21 @@ func TestAFailedLoadReleasesTheTimingLock(t *testing.T) {
 	l.timed()()
 }
 
-// TestALockFaultFailsTheStartNotBusy: a lock that cannot be taken (its loaders' directory is a file, so the record
-// cannot be written) or is not named at all (an empty path) is not a timed run. The start fails, saying so, and a model
-// request is answered with that, not busy; once the fault is gone, the next start loads.
-func TestALockFaultFailsTheStartNotBusy(t *testing.T) {
+// TestAHoldFaultFailsTheStart: a lock that is readable but cannot be held (its loaders' directory is a file, so the
+// record cannot be written) is not a timed run. The start fails, saying so, a model request is answered with that,
+// and no hold is left behind; once the fault is gone, the next start loads.
+func TestAHoldFaultFailsTheStart(t *testing.T) {
 	l := timingLock(t)
 	if err := os.WriteFile(l.path+".shared", nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	f, ts := newFront(t, time.Hour, l.setup(nil))
 	st := f.Start()
-	if st.State != Failed || !strings.Contains(st.Message, "writing the loader's record") || strings.Contains(st.Message, "busy") {
+	if st.State != Failed || !strings.Contains(st.Message, "writing the loader's record") || strings.Contains(st.Message, "timed run") {
 		t.Fatalf("a start that cannot write its record: %+v; want failed, naming the fault", st)
 	}
-	if code, body := get(t, ts, "GET", "/v1/models", key); code != http.StatusServiceUnavailable || strings.Contains(body, "busy") || !strings.Contains(body, "failed") {
-		t.Fatalf("a model request: %d %s; want 503 failed, not busy", code, body)
+	if code, body := get(t, ts, "GET", "/v1/models", key); code != http.StatusServiceUnavailable || !strings.Contains(body, "failed") || !strings.Contains(body, "writing the loader's record") {
+		t.Fatalf("a model request: %d %s; want 503 failed, naming the fault", code, body)
 	}
 	if n := len(l.loaders()); n != 0 {
 		t.Fatalf("loaders after the fault: %d; want none", n)
@@ -483,17 +484,95 @@ func TestALockFaultFailsTheStartNotBusy(t *testing.T) {
 	os.Remove(l.path + ".shared")
 	get(t, ts, "POST", "/tack/start", key)
 	waitState(t, f, Ready)
+}
 
+// syncBuffer is a log the front writes from several goroutines.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
+
+// TestAnUnreadableLockStopsTheModel: the yield does not fail open. A check that cannot read the lock cannot say that no
+// timed run holds it, so a loaded model is stopped, its hold ends, and the front says busy with the fault's own reason,
+// never that a timed run holds the lock. The fault is logged once each time it changes, not on every request and
+// tick. Once the lock reads again, a start loads.
+func TestAnUnreadableLockStopsTheModel(t *testing.T) {
+	l := timingLock(t)
+	var fault atomic.Pointer[string]
+	s := l.setup(nil)
+	s.check = func() error {
+		if e := fault.Load(); e != nil {
+			return errors.New(*e)
+		}
+		return l.check()
+	}
+	log := &syncBuffer{}
+	s.log = log
+	f, ts := newFront(t, time.Hour, s)
+	get(t, ts, "POST", "/tack/start", key)
+	waitState(t, f, Ready)
+	fault.Store(new("timing lock: permission denied"))
+	for range 3 {
+		code, body := get(t, ts, "POST", "/v1/messages", key)
+		if code != http.StatusServiceUnavailable || !strings.Contains(body, "cannot be read") || !strings.Contains(body, "permission denied") || strings.Contains(body, "timed run holds") {
+			t.Fatalf("a request with the lock unreadable: %d %s; want 503 busy, naming the fault", code, body)
+		}
+		f.Tick(context.Background())
+	}
+	if child, _ := f.sup.Running(); child || f.Status().State != Busy {
+		t.Fatalf("child %v, state %+v; want the child stopped and busy", child, f.Status())
+	}
+	if n := len(l.loaders()); n != 0 {
+		t.Fatalf("loaders with the lock unreadable: %d; want the hold ended", n)
+	}
+	if st := f.Start(); st.State != Busy || !strings.Contains(st.Message, "permission denied") {
+		t.Fatalf("a start with the lock unreadable: %+v; want busy, naming the fault", st)
+	}
+	if n := strings.Count(log.String(), "permission denied"); n < 1 || strings.Count(log.String(), "checking goinfer's timing lock") != 1 {
+		t.Fatalf("the log:\n%s\nwant the fault logged once by the check", log)
+	}
+	fault.Store(new("timing lock: input/output error")) // a new fault is logged again
+	get(t, ts, "GET", "/tack/status", key)
+	if n := strings.Count(log.String(), "checking goinfer's timing lock"); n != 2 {
+		t.Fatalf("the log:\n%s\nwant a changed fault logged once more", log)
+	}
+	fault.Store(nil)
+	get(t, ts, "POST", "/tack/start", key)
+	waitState(t, f, Ready)
+	if n := len(l.loaders()); n != 1 {
+		t.Fatalf("loaders once the lock reads again: %d; want tack serve's", n)
+	}
+	fault.Store(new("timing lock: input/output error")) // the last fault again, after a clean read, is a change
+	get(t, ts, "GET", "/tack/status", key)
+	if n := strings.Count(log.String(), "checking goinfer's timing lock"); n != 3 {
+		t.Fatalf("the log:\n%s\nwant the fault logged again after the lock had read", log)
+	}
+}
+
+// TestNoLockNamedIsBusyNamingIt: a front given an empty lock path (config always names one, so this is a fault) is busy
+// with that reason on every try, never as a timed run.
+func TestNoLockNamedIsBusyNamingIt(t *testing.T) {
 	empty := lockFile{t, ""}
-	g, ts2 := newFront(t, time.Hour, empty.setup(nil))
-	for range 3 { // every try says what is wrong, and none says busy
-		if code, body := get(t, ts2, "GET", "/v1/models", key); code != http.StatusServiceUnavailable || strings.Contains(body, "busy") || !strings.Contains(body, "no lock file is named") {
-			t.Fatalf("a model request with no lock named: %d %s; want 503 naming the fault, not busy", code, body)
+	g, ts := newFront(t, time.Hour, empty.setup(nil))
+	for range 3 {
+		if code, body := get(t, ts, "GET", "/v1/models", key); code != http.StatusServiceUnavailable || !strings.Contains(body, "no lock file is named") || strings.Contains(body, "timed run holds") {
+			t.Fatalf("a model request with no lock named: %d %s; want 503 naming the fault", code, body)
 		}
 	}
-	g.Tick(context.Background())
-	if st := g.Status(); st.State == Busy {
-		t.Fatalf("after a tick with no lock named: %+v; want not busy", st)
+	if child, _ := g.sup.Running(); child {
+		t.Fatal("a child was started with no lock named")
 	}
 }
 

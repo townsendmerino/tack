@@ -71,9 +71,9 @@ type Options struct {
 	Log io.Writer
 }
 
-// LockHeldError is CheckLock's and HoldLock's error when a timed run holds goinfer's timing lock. Only it makes the
-// front busy. Any other error from them is a fault in reading or taking the lock: it fails the start, which the next
-// request tries again.
+// LockHeldError is CheckLock's and HoldLock's error when a timed run holds goinfer's timing lock; only it is reported
+// as one. Any other error is a fault: from CheckLock, the front is busy naming it (a lock it cannot read cannot show
+// that no timed run holds it); from HoldLock, the start fails, and the next request tries again.
 type LockHeldError struct{ Err error }
 
 func (e *LockHeldError) Error() string { return e.Err.Error() }
@@ -85,12 +85,13 @@ type Front struct {
 	sup *models.Supervisor
 	now func() time.Time
 
-	mu       sync.Mutex
-	st       Status
-	active   time.Time // the last request, or the start
-	proxy    http.Handler
-	stopping context.CancelFunc // cancels a load in progress
-	release  func() error       // ends the shared hold of the timing lock; nil when none is held
+	mu        sync.Mutex
+	st        Status
+	active    time.Time // the last request, or the start
+	proxy     http.Handler
+	stopping  context.CancelFunc // cancels a load in progress
+	release   func() error       // ends the shared hold of the timing lock; nil when none is held
+	lockFault string             // the last fault reading the timing lock, logged once; "" while it reads
 }
 
 // New returns a front with nothing started.
@@ -132,12 +133,12 @@ func (f *Front) Start() Status {
 		return f.st
 	}
 	if err := f.o.CheckLock(); err != nil {
-		return f.refuseLocked(err)
+		return f.refuseLocked(err, true)
 	}
 	if f.release == nil {
 		release, err := f.o.HoldLock()
 		if err != nil {
-			return f.refuseLocked(err)
+			return f.refuseLocked(err, false)
 		}
 		f.release = release
 		fmt.Fprintln(f.o.Log, "tack serve: holding the timing lock shared")
@@ -150,10 +151,11 @@ func (f *Front) Start() Status {
 	return f.st
 }
 
-// refuseLocked is a start the timing lock stopped: busy when a timed run holds it, failed when the lock could not be
-// read or taken. f.mu is held.
-func (f *Front) refuseLocked(err error) Status {
-	if _, held := errors.AsType[*LockHeldError](err); held {
+// refuseLocked is a start the timing lock stopped. A check that fails, a timed run holding the lock or a fault reading
+// it, is busy (busyMessage); a hold that fails is busy for a timed run and failed for a fault, such as a record it
+// cannot write, which the next request tries again. f.mu is held.
+func (f *Front) refuseLocked(err error, checking bool) Status {
+	if _, held := errors.AsType[*LockHeldError](err); held || checking {
 		f.st = Status{State: Busy, Message: busyMessage(err)}
 	} else {
 		f.st = Status{State: Failed, Message: "goinfer's timing lock: " + err.Error(), Model: f.o.Child.Model}
@@ -162,8 +164,13 @@ func (f *Front) refuseLocked(err error) Status {
 	return f.st
 }
 
+// busyMessage says why the timing lock keeps the front busy: a timed run holds it, or it cannot be read, and then
+// nothing of tack's runs, since nothing says no timed run holds it.
 func busyMessage(err error) string {
-	return "busy: a timed run holds goinfer's timing lock (" + err.Error() + ")"
+	if _, held := errors.AsType[*LockHeldError](err); held {
+		return "busy: a timed run holds goinfer's timing lock (" + err.Error() + ")"
+	}
+	return "busy: goinfer's timing lock cannot be read, so nothing of tack's runs (" + err.Error() + ")"
 }
 
 func (f *Front) load(ctx context.Context, cancel context.CancelFunc) {
@@ -345,17 +352,22 @@ loop:
 // yield checks goinfer's timing lock, as a start does (DESIGN §8.2, G6): while a timed run holds it, nothing of tack's
 // may run beside it on the box. So a loaded or loading model is stopped, child and all, and the front says busy. It
 // reports whether the lock is held. Every request and every tick calls it; a later start re-checks the lock, and
-// loads again once it is free. A lock that cannot be read names no timed run: that is logged, and yields nothing.
+// loads again once it is free. A lock that cannot be read is yielded to as well, since it cannot say no timed run
+// holds it: the front says busy with the fault's own reason, and logs the fault once each time it changes.
 func (f *Front) yield() bool {
 	err := f.o.CheckLock()
+	f.mu.Lock()
 	if err == nil {
+		f.lockFault = ""
+		f.mu.Unlock()
 		return false
 	}
 	if _, held := errors.AsType[*LockHeldError](err); !held {
-		fmt.Fprintln(f.o.Log, "tack serve: checking goinfer's timing lock:", err)
-		return false
+		if f.lockFault != err.Error() {
+			f.lockFault = err.Error()
+			fmt.Fprintln(f.o.Log, "tack serve: checking goinfer's timing lock:", err)
+		}
 	}
-	f.mu.Lock()
 	if f.stopping != nil {
 		f.stopping()
 	}

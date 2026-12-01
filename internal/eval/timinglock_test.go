@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 )
@@ -169,4 +170,64 @@ func TestALockFaultIsNotAHeldLock(t *testing.T) {
 		t.Fatalf("a timed run after the failed loader: %v; want the lock (no hold left)", err)
 	}
 	run.Release()
+}
+
+// TestReleaseTwiceTouchesNothing: a second Release returns nil and leaves alone what is no longer its lock's: another
+// loader's record, hold and exported token, and another timed run's lock. Released from several goroutines at once,
+// a lock is released once (run with -race).
+func TestReleaseTwiceTouchesNothing(t *testing.T) {
+	t.Setenv(tokenEnv, "")
+	path := filepath.Join(t.TempDir(), "lock")
+	a, err := AcquireSharedTimingLock(path, "loader a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Release(); err != nil {
+		t.Fatalf("the first release: %v", err)
+	}
+	b, err := AcquireSharedTimingLock(path, "loader b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokB := os.Getenv(tokenEnv)
+	if err := a.Release(); err != nil {
+		t.Fatalf("a second release: %v; want nil", err)
+	}
+	if h := sharedHolders(path); len(h) != 1 || h[0].Label != "loader b" || os.Getenv(tokenEnv) != tokB {
+		t.Fatalf("after a's second release: loaders %+v, token %q; want b's record and token untouched", h, os.Getenv(tokenEnv))
+	}
+	os.Unsetenv(tokenEnv)
+	var held *HeldError
+	if _, err := AcquireTimingLock(path, "a timed run"); !errors.As(err, &held) {
+		t.Fatalf("a timed run after a's second release: %v; want refused, b still holding", err)
+	}
+	var wg sync.WaitGroup
+	errs := make(chan error, 8)
+	for range 8 {
+		wg.Go(func() { errs <- b.Release() })
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("a concurrent release: %v; want nil", err)
+		}
+	}
+	r, err := AcquireTimingLock(path, "run r")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Release()
+	r2, err := AcquireTimingLock(path, "run r2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r2.Release()
+	if err := r.Release(); err != nil {
+		t.Fatalf("a timed run's second release: %v; want nil", err)
+	}
+	os.Setenv(tokenEnv, "someone-else")
+	if _, err := AcquireTimingLock(path, "a third run"); !errors.As(err, &held) || !strings.Contains(held.Holder, "run r2") {
+		t.Fatalf("after r's second release: %v; want r2 still holding", err)
+	}
 }

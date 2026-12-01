@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -44,16 +45,23 @@ func sharedDir(path string) string { return path + ".shared" }
 
 // TimingLock is a held (or inherited) lock.
 type TimingLock struct {
-	f         *os.File
+	mu        sync.Mutex // serializes Release
+	f         *os.File   // nil once released, and for an inherited lock
 	token     string
 	record    string // a loader's record file, removed on release; "" for a timed run
 	Inherited bool
 }
 
-// Release drops the lock, removing a loader's record first. An inherited lock is the parent's to drop. It is safe to
-// call more than once.
+// Release drops the lock, removing a loader's record first. An inherited lock is the parent's to drop. Only the first
+// call does anything, even from several goroutines at once; later calls return nil and touch nothing, so they cannot
+// remove a record, unlock a file or unset a token that is no longer this lock's.
 func (l *TimingLock) Release() error {
-	if l == nil || l.f == nil {
+	if l == nil {
+		return nil
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.f == nil {
 		return nil
 	}
 	if l.record != "" {
