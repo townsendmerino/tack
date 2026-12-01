@@ -248,6 +248,10 @@ func TestArmsResolveAsRegistered(t *testing.T) {
 		t.Error("fit_reply_1024 is not an arm setting")
 	}
 	arms["C16 B"] = append(slices.Clone(bundle), "fit_reply_1024")
+	if !RunSettings["code_mode"] {
+		t.Error("code_mode is not an arm setting")
+	}
+	arms["C17 B"] = append(slices.Clone(bundle), "code_mode")
 	for name, settings := range arms {
 		out := t.TempDir()
 		p := filepath.Join(out, "config.toml")
