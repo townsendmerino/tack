@@ -6,4 +6,5 @@ require github.com/townsendmerino/goinfer v0.0.0
 
 require golang.org/x/text v0.40.0 // indirect
 
-replace github.com/townsendmerino/goinfer => /home/francist/tmcode/goinfer
+// A goinfer checkout beside this module.
+replace github.com/townsendmerino/goinfer => ../goinfer
