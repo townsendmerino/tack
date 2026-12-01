@@ -767,8 +767,8 @@ func run(args []string, w io.Writer) int {
 			return 1
 		}
 		v := checkValidity(rs, base, recs[i], *edge)
-		fmt.Fprintf(w, "\n### Validity: arm A at %d against the log\n\n- stop reasons: log %v, replay %v (same: %v; turns left out as within %d%% of the window: %v)\n- prompt fit residuals, in-sample (the map is fitted to these recorded prompts, so they are not an accuracy), %d paired requests: median %d tokens, largest %d\n- tool-result byte sizes against the recorded ones: %d paired, %d differ, %d recorded with no replay counterpart\n",
-			recs[i], v.stopsLog, v.stopsRepl, v.sameStops, *edge, v.edgeTurns, v.paired, v.medErr, v.maxErr, v.resultsPaired, v.resultsDiffer, v.resultsMissing)
+		fmt.Fprintf(w, "\n### Validity: arm A at %d against the log\n\n- stop reasons: log %v, replay %v (same: %v; turns left out as within %d%% of the window: %v)\n- prompt fit residuals against the recorded prompts, %d paired requests, of which only the %d the map was fitted on are in-sample and the rest are out-of-sample: median %d tokens, largest %d\n- tool-result byte sizes against the recorded ones: %d paired, %d differ, %d recorded with no replay counterpart\n",
+			recs[i], v.stopsLog, v.stopsRepl, v.sameStops, *edge, v.edgeTurns, v.paired, nfit, v.medErr, v.maxErr, v.resultsPaired, v.resultsDiffer, v.resultsMissing)
 		for _, d := range v.differing {
 			fmt.Fprintf(w, "  - %s\n", d)
 		}

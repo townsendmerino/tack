@@ -45,15 +45,6 @@ check are the product's code, not a copy.
   smallest on a tie). The log's tool results are the only trace of the state `fit_window` was in, and this uses them to
   recover one number the log lacks; the validity lines then report how many results still differ.
 
-**The registered check, on the final instrument (read before any arm B row):** the second session's turn endings are
-reproduced. **The first session's are not**: its turn 3 is the one-word message sent to the model (16,339 tokens of 16,384 in
-the log, `end_turn`), and the replay's estimate put it over, `window_full`. Under the registration, **no arm B row is read for
-the first session.** That is the rule, and it stands as written.
-
-**An amendment made after that read, not registered in advance, so it is labelled wherever it is used:** `-knife-edge 3`
-leaves out of the comparison of endings a turn that ended `end_turn` with a recorded prompt within 3% of the window (a turn that ended `window_full` is always compared), because an estimate of
-the prompt cannot call such a turn either way (the replay's median prompt fit residual is a few hundred tokens, 2% of 16,384). The
-first session's arm B rows were to be shown under it and marked so; after the review round no session reaches that point (see Result).
 - **The summarizer** is answered with a summary of 3,270 bytes carrying the seven headings: the median body of C12's 295
   summaries (`e1-calibration-c12-2026-11-30.md`'s runs). Its content is not a real summary.
 - **No cache model:** time and re-prefill cost are not replayed, only prompt size.
@@ -69,11 +60,35 @@ For each of the 8 replays, per turn:
 
 **Validity check, reported first:** arm A at the recorded window (16,384 for the first session, 32,768 for the second)
 against the log: the same stop reason for each turn; the estimated prompt at each request against the recorded one
-(largest and median residual; in-sample, since the line is fitted to those prompts, so they are residuals and not an accuracy); the tool-result sizes against the recorded ones (how many differ). If A does not reproduce
+(largest and median residual against the recorded prompts, in-sample only for the rows the line was fitted on); the tool-result sizes against the recorded ones (how many differ). If A does not reproduce
 the log's turn endings, no B row is read, and the record says so.
 
 **Not reported as a finding:** any pass rate, any claim that B's answers would have been as good or better, and any time
 figure.
+
+## The registered check, as first read, and the amendment that followed
+
+**As first read (superseded; see Result):** before the review round the second session's turn endings were reproduced and
+the first session's were not (its turn 3, the one-word message at 16,339 of 16,384 tokens, ended `window_full` in the
+replay). **That was read with a defect and no longer stands: after the fix, both sessions fail the registered check on turn
+2** (the log ended it `window_full`; the replay ends it `end_turn`), and no arm B row is read for either.
+
+**An amendment made after that first read, not registered in advance, and not justified:** `-knife-edge 3` leaves out of the
+comparison of endings a turn that ended `end_turn` with a recorded prompt within 3% of the window (a turn that ended
+`window_full` is always compared). Its premise was that an estimate of the prompt cannot call such a turn either way, because
+the replay's median prompt fit residual was a few hundred tokens, 2% of 16,384. **After the fix that premise does not hold:**
+the medians are 668 and 1,110 tokens (4% of 16,384 and 3% of 32,768), mostly out-of-sample (below), so the flag excuses less
+than it claims to. It stays in the tool so the earlier run can be reproduced, and **no result is read under it.**
+
+**About the instrument's padding and map, stated plainly:**
+- **The first session's map is the one-point fallback** (slope 0.25, intercept through its first prompt), because the fit had
+  one matching request and a line needs two distinct points (`fitOLS`). It is not a fitted line.
+- **The padding (250 bytes for the first session) was chosen under the 0.30 tokens-a-byte seed and not rechecked** against the
+  final map, whose slope is 0.25 for the first session and 0.2673 for the second.
+- **The padding search optimizes the same count the validity check reports** (the log's tool-result sizes the replay
+  reproduces), so the validity check's result-size line is flattered by it.
+- **The residuals are mostly out-of-sample:** the map is fitted on 1 of the first session's 18 paired requests and 5 of the
+  second's 49, so only those are in-sample; the rest are residuals against prompts the map never saw.
 
 ## Result
 
@@ -100,7 +115,7 @@ numbers in the withdrawn reading), so the platform changed nothing and the chang
    now limited to replies with fewer output tokens than the cap. `-cut-replies-as-recorded` gives the earlier behavior.
 3. **Arm B is skipped, and said so,** for a session whose arm A does not reproduce the log; the verdict with `-knife-edge`
    is INCONCLUSIVE and names the amendment, never PASS.
-4. The arms are read from `config.Profiles`; the prompt figures are in-sample fit residuals, not an accuracy; the count and
+4. The arms are read from a copy of the two profiles in `config.Profiles`, tied to it by a test; the prompt figures are fit residuals, mostly out-of-sample; the count and
    token budgets are lifted (the wall limit and the error budget keep the product's defaults).
 
 ### Arm A at the recorded window against the log (registered check), both ways
@@ -109,12 +124,12 @@ numbers in the withdrawn reading), so the platform changed nothing and the chang
 |---|---|---|
 | fitted on | 1 request, map 178 + 0.25 bytes | 5 requests, map 162 + 0.2673 bytes |
 | **rewrite on** (default): turn endings | end_turn, end_turn, end_turn: **fails** | end_turn, end_turn: **fails** |
-| **rewrite off** (`-cut-replies-as-recorded`): turn endings | end_turn, window_full, end_turn: reproduced, with turn 3 left out by `-knife-edge 3` (it is not reproduced under the registered rule: window_full there) | end_turn, end_turn: **fails** |
-| prompt fit residual, in-sample | 18 paired: median 668, largest 3,327 | 49 paired: median 1,110, largest 3,468 |
+| **rewrite off** (`-cut-replies-as-recorded`): turn endings | end_turn, window_full, end_turn: reproduced only with turn 3 left out by `-knife-edge 3`, which is not justified (above); under the registered rule turn 3 ends `window_full` and the check fails | end_turn, end_turn: **fails** |
+| prompt fit residual (1 of 18 and 5 of 49 rows in-sample, the rest out-of-sample) | 18 paired: median 668, largest 3,327 | 49 paired: median 1,110, largest 3,468 |
 | tool-result sizes against the log | 26 paired, 5 differ | 48 paired, 7 differ |
 
 - **Under the registered rule both sessions fail** with the rewrite on, and the second fails with it off. The first session
-  passes only with the rewrite off and `-knife-edge 3`, which is an amendment, so its verdict is INCONCLUSIVE, and its
+  passes only with the rewrite off and `-knife-edge 3`, an unjustified amendment, so its verdict is INCONCLUSIVE, and its
   arm B rows under those flags end every turn the way the script does (`window_full` on the log's last cut reply), which is
   the artifact the rewrite was added for. They are not a reading either.
 - The differing results are mostly the log's "not shown" notes (103 bytes) against full results in the replay: the replay's
