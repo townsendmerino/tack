@@ -1,5 +1,5 @@
 {
-  "note": "goinfer-serve count_tokens, qwen2.5-coder-0.5b-instruct-q4_k_m on CPU (Qwen2.5 tokenizer and chat template, as the default qwen2.5-7b-instruct); recorded 2026-11-09",
+  "note": "goinfer-serve count_tokens, qwen2.5-coder-0.5b-instruct-q4_k_m on CPU (Qwen2.5 tokenizer and chat template, as the default qwen2.5-7b-instruct); recorded 2026-12-01",
   "interactions": [
     {
       "request": {
@@ -234,6 +234,28 @@
               }
             },
             {
+              "name": "history",
+              "description": "Look back at this session's earlier messages and tool output, including what was masked or summarized: words finds the best matches; request returns that request's items (offset and limit page them).",
+              "input_schema": {
+                "type": "object",
+                "properties": {
+                  "words": {
+                    "type": "string"
+                  },
+                  "request": {
+                    "type": "integer"
+                  },
+                  "offset": {
+                    "type": "integer",
+                    "description": "first line, from 1"
+                  },
+                  "limit": {
+                    "type": "integer"
+                  }
+                }
+              }
+            },
+            {
               "name": "read_output",
               "description": "Page a truncated tool output by the handle its result gave.",
               "input_schema": {
@@ -330,7 +352,7 @@
       "response": {
         "status": 200,
         "content_type": "application/json",
-        "body": "{\"input_tokens\":1316}\n"
+        "body": "{\"input_tokens\":1421}\n"
       }
     }
   ]
