@@ -1024,10 +1024,10 @@ tool-use smoke set compares this merged set against the split one before it is f
     - Denied: everything else, the owner's other repositories included. Any path's metadata can still be read,
       since paths are resolved through their parents.
     - **A consequence:** a `go.work` that uses a checkout outside the workspace does not build in the sandbox unless
-      that checkout is in `[sandbox] read`. So tack decides `GOWORK` for each command by Go's own rule, from the
-      directory the command starts in and the `GOWORK` it would start with (an earlier command's export, else the one
-      tack's commands inherit): an absolute `$GOWORK` names the file, `off` uses none, a relative one is left for Go to
-      refuse, and otherwise the first `go.work` walking up from that directory. When that file, or a directory it names,
+      that checkout is in `[sandbox] read`. So tack decides `GOWORK` for each command by Go's rule (minus `go env -w`,
+      below), from the directory the command starts in and the `GOWORK` it would start with (an earlier command's
+      export, else the one tack's commands inherit): an absolute `$GOWORK` names the file, `off` uses none, a relative one is left for Go to
+      refuse, and otherwise (unset or `auto`) the first `go.work` walking up from that directory. When that file, or a directory it names,
       is outside both, that one command runs with `GOWORK=off`: the module's `go.mod` and its pinned versions, as CI
       builds it. Other commands, and the saved exports, are unchanged (`cmd/tack/gowork.go:goWorkEnvAt`, through
       `internal/shell.Session.EnvFor`).
@@ -1035,6 +1035,8 @@ tool-use smoke set compares this merged set against the split one before it is f
       root) is decided where it started, and so can still hit a refused read. The shell is not parsed for it. A build
       check that fails this way is named as the environment's, with the advice to build with `GOWORK=off`
       (`internal/shell.EnvironmentFailure`).
+    - **A known limit:** a `GOWORK` set with `go env -w` (Go's `GOENV` file) is not read; tack decides as if it were
+      unset.
     - The owner gets a note at the session's first turn when the workspace root's own lookup is cut off, naming the
       directory and the `[sandbox] read` entry that would let builds use it (`cmd/tack/gowork.go:goWorkEnv`).
     - The sandbox is never widened for a `go.work`: it is a file in or above the workspace, and content grants nothing.

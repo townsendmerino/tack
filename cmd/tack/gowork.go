@@ -15,9 +15,10 @@ func goWorkEnv(root string, read []string, gowork string) (env, note string) {
 	return goWorkEnvAt(root, root, read, gowork)
 }
 
-// goWorkEnvAt decides the GOWORK a sandboxed command gets when it starts in dir, in the workspace at root, by Go's own
-// rule: Go uses $GOWORK when it is set (gowork, the value the command will see; "off" uses none, and a relative path is
-// an error Go reports itself, so it is left alone), and otherwise the first go.work it finds walking up from the
+// goWorkEnvAt decides the GOWORK a sandboxed command gets when it starts in dir, in the workspace at root, by Go's rule
+// minus `go env -w` (a GOWORK set in Go's GOENV file is not read, a known limit, DESIGN §6.6): Go uses $GOWORK when it
+// is set (gowork, the value the command will see; "off" uses none, "auto" is the default, and a relative path is an
+// error Go reports itself, so it is left alone), and otherwise the first go.work it finds walking up from the
 // command's directory. It reads that file and loads every module its use lines
 // name and every local directory its replace lines point at; a go.work outside the workspace, or naming a directory the
 // sandbox cannot read, would make the build fail on a refused read.
@@ -42,6 +43,9 @@ func goWorkEnvAt(dir, root string, read []string, gowork string) (env, note stri
 			}
 		}
 		return false
+	}
+	if gowork == "auto" { // Go's own spelling of the default: look up from the directory
+		gowork = ""
 	}
 	var path string
 	switch {

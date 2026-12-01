@@ -144,6 +144,8 @@ func TestGoWorkEnvAtFollowsGosOwnLookup(t *testing.T) {
 		{"the root, GOWORK naming examples' go.work", ws, filepath.Join(examples, "go.work"), "GOWORK=off"},
 		{"the root, GOWORK naming a file outside", ws, filepath.Join(top, "outside.work"), "GOWORK=off"},
 		{"examples, a relative GOWORK: Go refuses it itself", examples, "go.work", ""},
+		{"examples, GOWORK=auto: the default lookup", examples, "auto", "GOWORK=off"},
+		{"the root, GOWORK=auto: the default lookup", ws, "auto", ""},
 	}
 	write(filepath.Join(top, "outside.work"), "go 1.27\nuse ./repo\n")
 	for _, c := range cases {
