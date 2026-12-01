@@ -1008,7 +1008,11 @@ tool-use smoke set compares this merged set against the split one before it is f
     - Denied: everything else, the owner's other repositories included. Any path's metadata can still be read,
       since paths are resolved through their parents.
     - **A consequence:** a `go.work` that uses a checkout outside the workspace does not build in the sandbox
-      unless that checkout is in `[sandbox] read`.
+      unless that checkout is in `[sandbox] read`. So when the `go.work` Go would use (the workspace's, or the
+      nearest above it) names a directory outside both, tack's commands run with `GOWORK=off`: the workspace's
+      `go.mod` and its pinned versions, as CI builds it. The owner gets a note at the session's first turn naming
+      the directory and the `[sandbox] read` entry that would let builds use it (`cmd/tack/gowork.go:goWorkEnv`). The
+      sandbox is never widened for a `go.work`: it is a file in or above the workspace, and content grants nothing.
     - **Why:** an E1 run's `bash` could read the E1 mirrors (fix commits and oracle tests), the task file and other
       runs' records, which no measured run may see (coordinator's audit, 2026-10-31).
     - **The escape tests:** reading or listing another repository outside the workspace, and, through `RunPilot`,
