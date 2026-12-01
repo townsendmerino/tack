@@ -199,6 +199,10 @@ var tackLayers = map[string]allow{
 	"tools/replayhistory": {
 		Imports: []string{"internal/proto", "internal/tools", "tools/gate"},
 	},
+	"tools/replayinteractive": {
+		Imports: []string{"internal/loop", "internal/models", "internal/proto", "internal/server/goinfer/goinfertest",
+			"internal/store", "internal/tools", "tools/gate"},
+	},
 	"tools/replayparse": {
 		Imports: []string{"internal/eval/pilot", "internal/proto", "internal/tools"},
 	},
