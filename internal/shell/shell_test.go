@@ -967,3 +967,39 @@ func TestARuleApprovedGoWriteThroughASymlinkIsRefusedAsItRuns(t *testing.T) {
 		t.Error("the binary was written outside the tree")
 	}
 }
+
+// TestEnvForGetsEachCommandsDirectory: EnvFor is asked, for each command, with the directory the command starts in (the
+// session's current one, which a cd in an earlier command moved) and the environment it would see: an earlier command's
+// export over the inherited value. What it returns wins over both for that command alone and is never saved, so the
+// export comes back for the next command.
+func TestEnvForGetsEachCommandsDirectory(t *testing.T) {
+	t.Setenv("GOWORK", "/inherited/go.work")
+	s := session(t, false)
+	var dirs, seen []string
+	s.EnvFor = func(dir string, getenv func(string) string) []string {
+		dirs = append(dirs, dir)
+		seen = append(seen, getenv("GOWORK"))
+		if filepath.Base(dir) == "sub" {
+			return []string{"GOWORK=off"}
+		}
+		return nil
+	}
+	if r := runOK(t, s, "echo at-root:$GOWORK"); strings.TrimSpace(r.Output) != "at-root:/inherited/go.work" {
+		t.Fatalf("at the root: %q", r.Output)
+	}
+	runOK(t, s, "export GOWORK=/exported/go.work; cd sub")
+	if r := runOK(t, s, "echo in-sub:$GOWORK"); strings.TrimSpace(r.Output) != "in-sub:off" {
+		t.Fatalf("in sub, over the export: %q", r.Output)
+	}
+	runOK(t, s, "cd ..")
+	if r := runOK(t, s, "echo back:$GOWORK"); strings.TrimSpace(r.Output) != "back:/exported/go.work" {
+		t.Fatalf("the export after the override: %q; want it unchanged, the override not saved", r.Output)
+	}
+	root, sub := s.Engine.Root, filepath.Join(s.Engine.Root, "sub")
+	if !slices.Equal(dirs, []string{root, root, sub, sub, root}) {
+		t.Fatalf("EnvFor was asked with %q", dirs)
+	}
+	if !slices.Equal(seen, []string{"/inherited/go.work", "/inherited/go.work", "/exported/go.work", "/exported/go.work", "/exported/go.work"}) {
+		t.Fatalf("EnvFor saw GOWORK %q; want the inherited value, then the export", seen)
+	}
+}
