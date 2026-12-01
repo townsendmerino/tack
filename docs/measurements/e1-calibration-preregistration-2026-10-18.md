@@ -2935,7 +2935,12 @@ section; the coordinator then gets the run as a recipe.** It screens two setting
     session on nobara is investigating the swap-guard trip (an 8k cold prefill on this model, with the serve log kept).
     No guard is changed.
 
-## 20. Amendment C14: the explore-then-edit handoff — registered 2026-11-30, before any run
+## 21. Amendment C15: the explore-then-edit handoff — registered 2026-11-30, before any run
+
+Label: this section was committed as "§20, Amendment C14" (5f2ce61) and renamed to §21, C15 on 2026-11-30, after its tier 1
+began, because C14 and §20 were already reserved for the Inkling 2 Mini screen
+(`docs/tasks/task-e1-c14-inkling-2-mini-2026-11.md`). The registered content is unchanged. Tier 1's run directory keeps
+its first name, `~/tack-runs/e1/c14-tier1-2026-11-30/`.
 
 The setting is `[run] handoff` (`loop.Config.Handoff`; proposal-design-review-2026-11-09.md §2). Its trigger is gate
 0b's R3 (`e1-handoff-gate0-2026-11-30.md`): while the turn has changed no file, the 4th identical call with an unchanged
@@ -2944,7 +2949,7 @@ one: the task, the findings, and the current code of the named symbols, re-read 
 the window, or the anchor list when there are no findings or none resolves. This happens at most once a turn. The
 system prompt and the tool list do not change across it.
 
-### 20.1 Arms
+### 21.1 Arms
 
 - **A, by its explicit list, fixed here:** `fit_window`, `stop_repeats`, `result_notes`, `instructions_head`,
   `refuse_duplicate_edits`, `verify_done`, `edit_tolerances`. Everything else is off, including `lean_results`,
@@ -2955,7 +2960,7 @@ system prompt and the tool list do not change across it.
   `[run]` before counting it. A must equal the list above, and B must equal it plus `handoff`; otherwise the run stops.
   The list is the registration. The profile's name is not.
 
-### 20.2 Tier 1 (by day, about 30 minutes)
+### 21.2 Tier 1 (by day, about 30 minutes)
 
 - **Runs:** B only, tasks 1, 3 and 5, one run each, in that order, each after the cell check. Gate 0b's failing runs
   where R3 fired include all three tasks.
@@ -2971,7 +2976,7 @@ system prompt and the tool list do not change across it.
 - **Also reported:** the prompt when the handoff fired; the findings request's prompt, its reply tokens and whether it
   was cut at `max_tokens`; the prompt of the request after the handoff; and the stop reason.
 
-### 20.3 The screen (night, only on the owner's approval of the night)
+### 21.3 The screen (night, only on the owner's approval of the night)
 
 - **72 runs:** the 12 calibration tasks, 3 per arm, A B B A A B per task, each after the cell check.
 - **Metric: passes,** out of 36 per arm, sd 2.0 as §15.2 drew it. Ties go to A.

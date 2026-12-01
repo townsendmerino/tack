@@ -15,7 +15,7 @@ import (
 	"github.com/townsendmerino/tack/internal/proto"
 )
 
-// tier1Run is one run read against C14 §20.2's tier-1 criterion (e1-calibration-preregistration-2026-10-18.md §20):
+// tier1Run is one run read against C15 §21.2's tier-1 criterion (e1-calibration-preregistration-2026-10-18.md §21):
 // the handoff fired with findings and re-read code (not the anchors), a re-read symbol's span overlaps gold, and the
 // run then applied an edit whose changed lines overlap gold. The handoff fires only before any change, so every edit
 // the run applied comes after it.

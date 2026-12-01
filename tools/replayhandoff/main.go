@@ -233,7 +233,7 @@ func run(args []string, stdout io.Writer) int {
 	tasksFile := fs.String("tasks", "eval/e1/calibration.jsonl", "task JSONL whose test_files are left out of gold")
 	shellEdits := fs.Bool("shell-edits", true, "count a bash call that writes a file as an applied edit")
 	trigFlag := fs.String("trigger", "", "comma-separated stuck triggers (R<k>, G<k>) to read gate 0b for, in place of the budget")
-	tier1Flag := fs.Bool("tier1", false, "read C14 §20.2's tier-1 criterion for each run (the handoff fired with findings, re-read gold, then edited gold)")
+	tier1Flag := fs.Bool("tier1", false, "read C15 §21.2's tier-1 criterion for each run (the handoff fired with findings, re-read gold, then edited gold)")
 	var t1Names []string
 	var t1Runs []tier1Run
 	var t1Pass []bool
