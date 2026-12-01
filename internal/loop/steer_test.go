@@ -162,20 +162,22 @@ func steeredTurn(t *testing.T, h *harness, text, steer string) (string, error) {
 	return h.sess.Run(context.Background())
 }
 
-// TestATurnsSteeringNeverReachesTheNext: each turn has its own steering queue. Steering added to a turn's queue after
-// that turn has ended (as a late client call, or a turn.end landing between a take and a put-back, would leave it)
-// stays in that queue; the next turn starts with an empty one and records no user.steer.
+// TestATurnsSteeringNeverReachesTheNext: each turn runs on the steering queue its caller gave it (UseSteers). Steering
+// added to a turn's queue after that turn has ended (as a late client call, or a turn.end landing between a take and a
+// put-back, would leave it) stays in that queue; the next turn, given its own, records no user.steer.
 func TestATurnsSteeringNeverReachesTheNext(t *testing.T) {
 	h := newHarness(t, Budget{}, goinfertest.Says("one"),
 		goinfertest.Calls("", "t1", "grep", `{"pattern":"x"}`), goinfertest.Says("two"))
+	first := &SteerQueue{}
+	h.sess.UseSteers(first)
 	if _, err := h.sess.Start("first"); err != nil {
 		t.Fatal(err)
 	}
-	first := h.sess.Steers()
 	if stop, err := h.sess.Run(context.Background()); err != nil || stop != proto.StopEndTurn {
 		t.Fatalf("first: %q, %v", stop, err)
 	}
 	first.Add("meant for the first turn")
+	h.sess.UseSteers(&SteerQueue{})
 	if _, err := h.sess.Start("second"); err != nil {
 		t.Fatal(err)
 	}

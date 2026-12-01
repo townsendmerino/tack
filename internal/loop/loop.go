@@ -305,7 +305,6 @@ func (s *Session) Start(text string) (int64, error) {
 		return 0, err
 	}
 	s.pending, s.userSeq = text, ev.Seq
-	s.steers = &SteerQueue{} // this turn's own: steering sent to an earlier turn never reaches it
 	for _, n := range s.cfg.Notices {
 		if _, err := s.append(proto.EvError, ev.Seq, proto.ErrorEvent{Class: NoticeClass, Message: n}); err != nil {
 			return 0, err

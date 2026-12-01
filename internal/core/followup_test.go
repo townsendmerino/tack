@@ -432,3 +432,56 @@ func (f *fixture) noTurnStarts(t *testing.T, why string) {
 		}
 	}
 }
+
+// TestASteerRacingATurnsStartIsSafe: a session/steer sent while a turn is starting either is refused (no turn running
+// yet) or lands in that turn's own queue: the queue exists before running is set, under the same lock, so a steer never
+// meets a nil queue (a crash on the first turn) or the previous turn's spent one. Many starts, each raced by steers;
+// run under -race. A steer that lands, undelivered by a turn that only answers, comes back as a follow-up turn, so each
+// round waits for the session to go idle.
+func TestASteerRacingATurnsStartIsSafe(t *testing.T) {
+	replies := make([]goinfertest.Reply, 0, 60)
+	for range 60 {
+		replies = append(replies, goinfertest.Says("ok"))
+	}
+	f := newFixture(t, replies...)
+	sid := f.session(t)
+	s := f.sessionOf(t, sid)
+	idle := func(i int) {
+		t.Helper()
+		for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(2 * time.Millisecond) {
+			s.mu.Lock()
+			done := !s.running && s.ending == 0 && len(s.queue.items) == 0
+			s.mu.Unlock()
+			if done {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("round %d: the session did not go idle", i)
+			}
+		}
+	}
+	for i := range 20 {
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			for range 200 {
+				if _, perr := f.core.steer(proto.SessionSteerParams{Session: sid, Content: text("steer")}); perr == nil {
+					return
+				} else if perr.Code != proto.CodeNotRunning {
+					t.Errorf("round %d: a steer racing the start: %v", i, perr)
+					return
+				}
+			}
+		})
+		if _, perr := f.core.prompt(proto.SessionPromptParams{Session: sid, Content: text("go")}); perr != nil {
+			t.Fatalf("round %d: %v", i, perr)
+		}
+		wg.Wait()
+		idle(i)
+		s.mu.Lock()
+		q := s.steers
+		s.mu.Unlock()
+		if q == nil {
+			t.Fatalf("round %d: the session has no steering queue after a turn", i)
+		}
+	}
+}

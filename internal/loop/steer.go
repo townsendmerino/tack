@@ -8,8 +8,8 @@ import (
 )
 
 // SteerQueue holds the steering sent to one turn until it reaches a request boundary (DESIGN §6.3, "Steering"). Each
-// turn gets its own (Session.Start), so steering sent to a turn can never reach another: what the turn leaves
-// undelivered stays in its queue for whoever started the turn to take after Run returns. Safe for concurrent use: a
+// turn is given its own by its caller (Session.UseSteers, before Start), so steering sent to a turn can never reach
+// another: what the turn leaves undelivered stays in its queue for that caller to take after Run returns. Safe for concurrent use: a
 // client's call adds while the turn's goroutine takes.
 type SteerQueue struct {
 	mu    sync.Mutex
@@ -40,7 +40,11 @@ func (q *SteerQueue) putBack(texts []string) {
 	q.mu.Unlock()
 }
 
-// Steers is the running turn's steering queue, made by Start; nil before the first Start.
+// UseSteers makes q the steering queue of the turn about to start: the caller makes a new one for each turn, and adds to
+// and takes from it itself. Call it before Start, not while a turn runs.
+func (s *Session) UseSteers(q *SteerQueue) { s.steers = q }
+
+// Steers is the current turn's steering queue.
 func (s *Session) Steers() *SteerQueue { return s.steers }
 
 // Steer adds text to the current turn's queue (Steers().Add), for a caller holding only the session.

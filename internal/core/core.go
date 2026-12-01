@@ -1397,6 +1397,10 @@ func (c *Core) prompt(p proto.SessionPromptParams) (any, *proto.Error) {
 	ctx, cancel := context.WithCancelCause(c.ctx)
 	s.turn++
 	turn := s.turn
+	// The turn's own steering queue exists before running is set, under the same lock, so a session/steer that sees the
+	// turn running always has its queue (Core.steer) and never an earlier turn's.
+	steers := &loop.SteerQueue{}
+	s.steers = steers
 	s.running, s.cancel = true, cancel
 	// The instructions, the map and the injection join the first message itself, so the log holds exactly what the model
 	// was sent. Map and injection sit after the head and before the task, so the message still ends with the task.
@@ -1450,6 +1454,7 @@ func (c *Core) prompt(p proto.SessionPromptParams) (any, *proto.Error) {
 	}
 	var seq int64
 	if err == nil {
+		s.loop.UseSteers(steers)
 		seq, err = s.loop.Start(text.String())
 	}
 	s.mu.Lock()
@@ -1460,7 +1465,6 @@ func (c *Core) prompt(p proto.SessionPromptParams) (any, *proto.Error) {
 		// Only once the user.message is logged: a prompt refused here added nothing, so the next one is still the
 		// first. s.running kept any other prompt out until now.
 		s.prompted = true
-		s.steers = s.loop.Steers()
 	}
 	s.mu.Unlock()
 	s.wmu.Unlock()
@@ -1481,7 +1485,6 @@ func (c *Core) prompt(p proto.SessionPromptParams) (any, *proto.Error) {
 			s.emit(ev)
 		}
 	})
-	steers := s.loop.Steers() // this turn's: Start made it, and no later turn shares it
 	go func() {
 		stop, _ := s.loop.Run(tctx)
 		cancel(nil)
