@@ -88,6 +88,13 @@ func newFixture(t *testing.T, replies ...goinfertest.Reply) *fixture {
 // newFixtureOn is newFixture with h as the model server.
 func newFixtureOn(t *testing.T, h http.Handler) *fixture {
 	t.Helper()
+	return newFixtureSet(t, h, nil)
+}
+
+// newFixtureSet is newFixtureOn with set applied to the core's options before the core starts, so nothing a test sets
+// races the core's goroutines.
+func newFixtureSet(t *testing.T, h http.Handler, set func(*Options)) *fixture {
+	t.Helper()
 	st, err := store.Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -102,10 +109,14 @@ func newFixtureOn(t *testing.T, h http.Handler) *fixture {
 	t.Cleanup(ts.Close)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	c := New(ctx, Options{Store: st, Version: "test", ClientToken: "tok", Servers: []string{"goinfer@local"},
+	opts := Options{Store: st, Version: "test", ClientToken: "tok", Servers: []string{"goinfer@local"},
 		Budget: loop.Budget{MaxRequests: 4, MaxToolCalls: 4, MaxWall: time.Minute, MaxTokens: 64, TurnTokens: 1 << 20,
 			MaxErrors: 8, SessionTokens: 1 << 20, SessionToolCalls: 100},
-		Source: func(string) (models.Source, error) { return models.NewRemote("local", ts.URL, "", "", nil), nil }})
+		Source: func(string) (models.Source, error) { return models.NewRemote("local", ts.URL, "", "", nil), nil }}
+	if set != nil {
+		set(&opts)
+	}
+	c := New(ctx, opts)
 	a, b := net.Pipe()
 	t.Cleanup(func() { a.Close() })
 	go c.Serve(ctx, b)

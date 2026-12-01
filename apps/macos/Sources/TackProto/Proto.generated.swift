@@ -213,6 +213,7 @@ public struct DaemonStatusResult: Codable, Equatable, Sendable {
     public var halted: Bool
     public var draining: Bool
     public var configStale: Bool?
+    public var profile: String?
 
     enum CodingKeys: String, CodingKey {
         case version = "version"
@@ -224,6 +225,7 @@ public struct DaemonStatusResult: Codable, Equatable, Sendable {
         case halted = "halted"
         case draining = "draining"
         case configStale = "config_stale"
+        case profile = "profile"
     }
 }
 
