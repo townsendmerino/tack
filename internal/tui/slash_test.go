@@ -114,3 +114,33 @@ func TestAHeldSessionShowsItsCommandsAndOnlyReleaseLiftsIt(t *testing.T) {
 		t.Errorf("still held:\n%s", a.Frame())
 	}
 }
+
+// TestABareExitOrQuitLeaves: "exit" or "quit" alone in the composer, in any case and with spaces around it, and /exit
+// beside /quit, leave the screen as Ctrl-C does instead of going to the model; the words in a longer prompt still go.
+func TestABareExitOrQuitLeaves(t *testing.T) {
+	for _, text := range []string{"exit", "quit", "  Exit ", "QUIT", "/quit", "/exit"} {
+		fb := &fakeBackend{}
+		a := &App{Backend: fb}
+		a.Update(tea.WindowSizeMsg{Width: 40, Height: 10})
+		a.input = []rune(text)
+		_, cmd := a.Update(tea.KeyMsg{Type: tea.KeyEnter})
+		if !a.quit || cmd == nil || len(fb.sent) != 0 {
+			t.Errorf("%q: quit %v, cmd %v, sent %q", text, a.quit, cmd != nil, fb.sent)
+			continue
+		}
+		if _, ok := cmd().(tea.QuitMsg); !ok {
+			t.Errorf("%q: the command is not tea.Quit", text)
+		}
+	}
+	for _, text := range []string{"exit the loop early", "how do I quit vim?", "exit."} {
+		fb := &fakeBackend{}
+		a := &App{Backend: fb}
+		a.Update(tea.WindowSizeMsg{Width: 40, Height: 10})
+		a.input = []rune(text)
+		_, cmd := a.Update(tea.KeyMsg{Type: tea.KeyEnter})
+		run(a, cmd)
+		if a.quit || len(fb.sent) != 1 || fb.sent[0] != text {
+			t.Errorf("%q: quit %v, sent %q", text, a.quit, fb.sent)
+		}
+	}
+}

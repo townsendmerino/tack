@@ -32,10 +32,8 @@ func (a *App) commands() []command {
 			return func() tea.Msg { return ReleasedMsg{Err: b.Release()} }
 		}},
 		{"cancel", "end the running turn (also Esc)", func(a *App, _ string) tea.Cmd { return a.cancel() }},
-		{"quit", "leave the screen (also Ctrl-C)", func(a *App, _ string) tea.Cmd {
-			a.quit = true
-			return tea.Quit
-		}},
+		{"quit", "leave the screen (also /exit, a bare exit or quit, or Ctrl-C)", func(a *App, _ string) tea.Cmd { return a.leave() }},
+		{"exit", "leave the screen, as /quit does", func(a *App, _ string) tea.Cmd { return a.leave() }},
 	}, paneCommands()...)
 }
 
@@ -75,4 +73,17 @@ func (a *App) runSlash(text string) (cmd tea.Cmd, handled, known bool) {
 	}
 	a.Screen.note("! unknown command /" + name + "; /help lists them")
 	return nil, true, false
+}
+
+// leave quits the screen; the session runs on in the daemon, as after Ctrl-C.
+func (a *App) leave() tea.Cmd {
+	a.quit = true
+	return tea.Quit
+}
+
+// isLeaveWord reports whether text is "exit" or "quit" alone, in any case: someone leaving the screen, not a question for
+// the model. A longer prompt holding the word is sent as typed.
+func isLeaveWord(text string) bool {
+	w := strings.ToLower(strings.TrimSpace(text))
+	return w == "exit" || w == "quit"
 }
