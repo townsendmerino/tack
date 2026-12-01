@@ -359,11 +359,16 @@ const DefaultProfile = "bundle-v1"
 // Profiles are the named profiles, each the [run] settings it turns on; a setting it does not list stays as the file
 // sets it. bundle-v1 is the bundle as calibration §12.25 adopted it, on the evidence of
 // docs/measurements/e1-calibration-c6-powered-2026-10-31.md; a profile, once measured, is never edited: a changed
-// combination is a new name. none is the do-nothing arm, which the E1 runners pin (pilot.TackConfig).
+// combination is a new name. none is the do-nothing arm, which the E1 runners pin (pilot.TackConfig). interactive-v1 is
+// bundle-v1 plus lean_results, mask_observations and summarize, for the owner's TUI and daemon sessions
+// (docs/design/proposal-interactive-profile-2026-12.md, decided 2026-12-01): each of the three was screened on one-turn
+// tasks only, so it is chosen by name, never a default, and in no eval arm.
 var Profiles = map[string][]string{
 	"none": nil,
 	"bundle-v1": {"fit_window", "stop_repeats", "result_notes", "instructions_head", "refuse_duplicate_edits", "verify_done",
 		"edit_tolerances"},
+	"interactive-v1": {"fit_window", "stop_repeats", "result_notes", "instructions_head", "refuse_duplicate_edits", "verify_done",
+		"edit_tolerances", "lean_results", "mask_observations", "summarize"},
 }
 
 // profileFields are the settings a profile may name, by their [run] key.
@@ -372,6 +377,7 @@ func (r *Run) profileFields() map[string]*bool {
 		"fit_window": &r.FitWindow, "stop_repeats": &r.StopRepeats, "result_notes": &r.ResultNotes,
 		"instructions_head": &r.InstructionsHead, "refuse_duplicate_edits": &r.RefuseDuplicateEdits,
 		"verify_done": &r.VerifyDone, "edit_tolerances": &r.EditTolerances,
+		"lean_results": &r.LeanResults, "mask_observations": &r.MaskObservations, "summarize": &r.Summarize,
 	}
 }
 
