@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"go.starlark.net/starlark"
+
 	"github.com/townsendmerino/tack/internal/server"
 	"github.com/townsendmerino/tack/internal/shell"
 )
@@ -191,5 +193,28 @@ func TestCappedKeepsItsMax(t *testing.T) {
 func TestCodeModeOffListsNoScriptTool(t *testing.T) {
 	if _, ok := New(Options{Write: true}).Get(ScriptTool); ok {
 		t.Error("run_script listed with CodeMode off")
+	}
+}
+
+// TestToGoTakesListsTuplesDictsAndWholeFloats: the keyword values a model writes become JSON values: a tuple as a list,
+// a whole float as an integer, a dict with string keys as an object.
+func TestToGoTakesListsTuplesDictsAndWholeFloats(t *testing.T) {
+	d := starlark.NewDict(1)
+	d.SetKey(starlark.String("k"), starlark.MakeInt(2))
+	for _, c := range []struct {
+		v    starlark.Value
+		want string
+	}{
+		{starlark.Tuple{starlark.String("a"), starlark.MakeInt(1)}, `["a",1]`},
+		{starlark.NewList([]starlark.Value{starlark.Bool(true)}), `[true]`},
+		{starlark.Float(3), `3`},
+		{starlark.Float(2.5), `2.5`},
+		{d, `{"k":2}`},
+	} {
+		got, err := toGo(c.v)
+		b, _ := json.Marshal(got)
+		if err != nil || string(b) != c.want {
+			t.Errorf("toGo(%v) = %s, %v; want %s", c.v, b, err, c.want)
+		}
 	}
 }
