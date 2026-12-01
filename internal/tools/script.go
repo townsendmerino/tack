@@ -25,6 +25,10 @@ const ScriptTool = "run_script"
 // outputs already stored. A script gets those of them the session has, and nothing else.
 var scriptReadOnly = []string{"read", "glob", "grep", "search", "symbol", "recently_changed", "find_related", "read_output"}
 
+// ScriptBackstopMessage is in the error result of a script the memory backstop stopped (scriptAllocMax): a measured run
+// whose run_script result contains it is found by it, and voided.
+const ScriptBackstopMessage = "the memory backstop stopped the script"
+
 const (
 	// scriptWall bounds one script's run; scriptSteps bounds its Starlark steps, so a loop that calls nothing still ends.
 	scriptWall  = 60 * time.Second
@@ -40,9 +44,10 @@ const (
 	scriptArgBytes = 64 << 10
 	// scriptAllocMax is a backstop against a script exhausting the daemon's memory, not a limit a script's outcome
 	// should meet: it reads the process's cumulative heap allocations every scriptAllocEvery and at each call, so it
-	// counts other sessions' and the inner tools' allocations too, and depends on load. It is set high enough that a
-	// script within the usual work never meets it; one that does is told it was stopped by the backstop, and a measured
-	// run so stopped is void. One Starlark operation can allocate up to its own limit (1 GiB) before the next reading.
+	// counts garbage and other sessions' and the inner tools' allocations too, and depends on load: a busy daemon can meet
+	// it. A script it stops gets an error result whose text contains ScriptBackstopMessage, which is how a measured run so
+	// stopped is found, so that it is voided; this code voids nothing. It bounds memory loosely: one Starlark operation
+	// can allocate up to its own limit (1 GiB) before the next reading, so the peak is about twice the cap.
 	scriptAllocMax   = 1 << 30
 	scriptAllocEvery = 10 * time.Millisecond
 )
@@ -110,7 +115,7 @@ func (c *capped) write(s string) {
 	}
 	if !c.dropped {
 		cut := max(0, c.max-c.b.Len())
-		for cut > 0 && !utf8.RuneStart(s[cut]) { // never inside a character
+		for back := 0; back < utf8.UTFMax-1 && cut > 0 && !utf8.RuneStart(s[cut]); back++ { // never inside a character
 			cut--
 		}
 		c.b.WriteString(s[:cut])
@@ -150,14 +155,14 @@ func (t scriptTool) Run(ctx context.Context, ws *Workspace, input json.RawMessag
 	stop := context.AfterFunc(ctx, func() { thread.Cancel(stopped()) })
 	defer stop()
 	over := watchAllocs(ctx, t.allocMax, func() {
-		thread.Cancel(fmt.Sprintf("the memory backstop stopped the script: the daemon allocated more than %d MiB while it ran (process-wide, not this script alone)", t.allocMax>>20))
+		thread.Cancel(fmt.Sprintf(ScriptBackstopMessage+": the daemon allocated more than %d MiB while it ran (process-wide, not this script alone)", t.allocMax>>20))
 	})
 
 	predeclared := starlark.StringDict{}
 	for _, name := range t.names {
 		predeclared[name] = starlark.NewBuiltin(name, func(_ *starlark.Thread, _ *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (starlark.Value, error) {
 			if over() {
-				return nil, fmt.Errorf("the memory backstop stopped the script: the daemon allocated more than %d MiB while it ran (process-wide, not this script alone)", t.allocMax>>20)
+				return nil, fmt.Errorf(ScriptBackstopMessage+": the daemon allocated more than %d MiB while it ran (process-wide, not this script alone)", t.allocMax>>20)
 			}
 			if len(args) > 0 {
 				return nil, fmt.Errorf("%s: pass its inputs as keyword arguments, as %s(path=...)", name, name)
