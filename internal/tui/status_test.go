@@ -5,6 +5,8 @@ import (
 	"testing"
 	"time"
 
+	tea "github.com/charmbracelet/bubbletea"
+
 	"github.com/townsendmerino/tack/internal/proto"
 )
 
@@ -104,5 +106,20 @@ func TestAModeChangeUpdatesTheStatusLine(t *testing.T) {
 	v.Apply(ev(t, 3, proto.EvModeChanged, proto.ModeChanged{Mode: proto.ModePlan, By: "system"}))
 	if f := v.Render(100, 8); !strings.Contains(f, "stays as it was") {
 		t.Errorf("no note for an undone change:\n%s", f)
+	}
+}
+
+// TestStatusLineSaysTheDaemonRunsAnOlderConfig: a ConfigMsg saying the daemon's config is older than the file puts it on
+// the status line, and one saying it is current takes it off.
+func TestStatusLineSaysTheDaemonRunsAnOlderConfig(t *testing.T) {
+	a := &App{Backend: &fakeBackend{}}
+	a.Update(tea.WindowSizeMsg{Width: 100, Height: 6})
+	a.Update(ConfigMsg{Stale: true})
+	if f := a.Frame(); !strings.Contains(f, "daemon running with an older config") {
+		t.Errorf("stale:\n%s", f)
+	}
+	a.Update(ConfigMsg{Stale: false})
+	if f := a.Frame(); strings.Contains(f, "older config") {
+		t.Errorf("current:\n%s", f)
 	}
 }

@@ -5,6 +5,8 @@ package config
 
 import (
 	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"maps"
@@ -44,6 +46,9 @@ type Config struct {
 	Guard Guard `toml:"guard"`
 	// Verify is [[verify]]: each workspace's own verification commands, declared by the owner (Verify).
 	Verify []Verify `toml:"verify"`
+	// Digest is the SHA-256, in hex, of the file's bytes as Load decoded them: what a daemon compares the file with
+	// later (FileDigest) to tell that it runs with an older config. It is not a setting.
+	Digest string `toml:"-" json:"-"`
 }
 
 // Verify is one [[verify]] entry: command lines that verify a change in one workspace (make check, ./scripts/test.sh).
@@ -455,7 +460,12 @@ func StateDir() (string, error) {
 // Load reads and validates the file at path, applying defaults.
 func Load(path string) (*Config, error) {
 	var c Config
-	md, err := toml.DecodeFile(path, &c)
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("config %s: %w", path, err)
+	}
+	c.Digest = digest(b)
+	md, err := toml.Decode(string(b), &c)
 	if err != nil {
 		return nil, fmt.Errorf("config %s: %w", path, err)
 	}
@@ -749,4 +759,18 @@ func (c *Config) validateVerify() error {
 		c.Verify[i].Workspace = w
 	}
 	return nil
+}
+
+// FileDigest is the SHA-256, in hex, of the config file at path as it is now: Load's Digest for the same bytes.
+func FileDigest(path string) (string, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	return digest(b), nil
+}
+
+func digest(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
 }

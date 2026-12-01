@@ -14,6 +14,9 @@ import (
 // log and never opens it for writing, so a parent that is running or open elsewhere is untouched. The child is not opened
 // here: the first call that names it reopens it from its log, as it would after a restart.
 func (c *Core) fork(p proto.SessionForkParams) (any, *proto.Error) {
+	if perr := c.configRefusal(); perr != nil { // the child is opened with this core's config
+		return nil, perr
+	}
 	if !store.ValidSessionID(p.Session) {
 		return nil, &proto.Error{Code: proto.CodeUnknownSession, Message: "no session " + string(p.Session)}
 	}

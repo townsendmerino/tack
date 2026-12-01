@@ -81,6 +81,7 @@ func (c *Core) waitIdle(ss []*session, deadline time.Time) bool {
 
 // status is daemon/status's answer.
 func (c *Core) status() proto.DaemonStatusResult {
+	stale := c.opt.ConfigStale != nil && c.opt.ConfigStale() != "" // a file read: outside the lock
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	r := proto.DaemonStatusResult{Version: c.opt.Version, Protocol: proto.Version, PID: os.Getpid(),
@@ -92,6 +93,7 @@ func (c *Core) status() proto.DaemonStatusResult {
 		}
 		s.mu.Unlock()
 	}
+	r.ConfigStale = stale
 	return r
 }
 

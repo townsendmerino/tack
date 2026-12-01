@@ -123,6 +123,10 @@ type Options struct {
 	// FixTest makes every session a fix task's (tack fix): the named test's command line is done's check
 	// (loop.Config.FixTest). "" for none.
 	FixTest string
+	// ConfigStale says why the config this core was built from is no longer the config file's, "" while it is: a daemon
+	// refuses session/new then (CodeConfigChanged), and daemon/status says so. Running sessions keep the config they
+	// started with. Nil checks nothing, as tack run's own core does.
+	ConfigStale func() string
 	// BuildAfterEdit builds the package of each .go file an auto-mode session edits or writes, in its shell, and appends the
 	// errors to the result (loop.Config.BuildAfterEdit).
 	BuildAfterEdit bool
@@ -679,6 +683,9 @@ func (c *Core) dispatch(cn *conn, req proto.Request) (any, *proto.Error) {
 		if perr != nil {
 			return nil, perr
 		}
+		if perr := c.configRefusal(); perr != nil {
+			return nil, perr
+		}
 		id, err := c.newSession(p)
 		var pe *proto.Error
 		switch {
@@ -828,6 +835,9 @@ func (c *Core) session(id proto.SessionID) (*session, *proto.Error) {
 	}
 	if ok {
 		return s, nil // another connection reopened it while this one waited
+	}
+	if perr := c.configRefusal(); perr != nil { // a reopened session would run with this core's config
+		return nil, perr
 	}
 	s, perr := c.reopen(id)
 	if perr != nil {
@@ -1652,4 +1662,16 @@ func (c *Core) verifyBuild(root string) string {
 		return ""
 	}
 	return c.opt.VerifyBuild(root)
+}
+
+// configRefusal is the refusal of anything that would build a session with this core's options after the config file
+// changed (Options.ConfigStale): session/new, a reopen and a fork. nil while the config is current, or with no check.
+func (c *Core) configRefusal() *proto.Error {
+	if c.opt.ConfigStale == nil {
+		return nil
+	}
+	if why := c.opt.ConfigStale(); why != "" {
+		return &proto.Error{Code: proto.CodeConfigChanged, Message: why}
+	}
+	return nil
 }

@@ -221,9 +221,22 @@ func doctorDaemon(stateDir string) (string, error) {
 	if c.Warning != "" {
 		return "", errors.New(c.Warning)
 	}
+	return daemonStatusLine(st)
+}
+
+// daemonStatusLine is the doctor's daemon line from its status: a failure when it is halted, shutting down, or running
+// with an older config than the file's.
+func daemonStatusLine(st proto.DaemonStatusResult) (string, error) {
 	line := fmt.Sprintf("%s (protocol %d), pid %d, %d sessions", st.Version, st.Protocol, st.PID, st.Sessions)
+	var wrong []string
 	if st.Halted || st.Draining {
-		return "", fmt.Errorf("%s; halted %v, shutting down %v", line, st.Halted, st.Draining)
+		wrong = append(wrong, fmt.Sprintf("halted %v, shutting down %v", st.Halted, st.Draining))
+	}
+	if st.ConfigStale {
+		wrong = append(wrong, "daemon running with an older config: the config file changed since it started; restart it: tack daemon stop")
+	}
+	if len(wrong) > 0 {
+		return "", fmt.Errorf("%s; %s", line, strings.Join(wrong, "; "))
 	}
 	return line, nil
 }
