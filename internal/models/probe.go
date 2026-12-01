@@ -68,11 +68,15 @@ func Probe(ctx context.Context, cfg *config.Config, name, stateDir string, load 
 		case st.State == "ready":
 			return probeRemote(ctx, o.Remote)
 		case st.State == "idle" || st.State == "loading" || st.State == "busy":
-			line := "on demand, " + st.State + "; loads at first use"
+			// Idle loads at first use; loading and busy are on their way to ready. None reports a window until ready.
+			line, window := "on demand, "+st.State, "window unknown until it is ready"
+			if st.State == "idle" {
+				line, window = line+"; loads at first use", windowUnknown
+			}
 			if st.Message != "" {
 				line += " (" + st.Message + ")"
 			}
-			return line + "; " + windowUnknown, nil
+			return line + "; " + window, nil
 		default:
 			return "", fmt.Errorf("on demand, state %q: %s", st.State, st.Message)
 		}

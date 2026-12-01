@@ -83,8 +83,7 @@ func TestReopenAndForkAreRefusedWhenTheConfigChanged(t *testing.T) {
 
 // TestStatusNamesTheAppliedProfile: daemon/status names Options.Profile, the profile the daemon's config applied.
 func TestStatusNamesTheAppliedProfile(t *testing.T) {
-	f := newFixture(t)
-	f.core.opt.Profile = "interactive-v1"
+	f := newFixtureSet(t, goinfertest.NewScripted("m", 16384), func(o *Options) { o.Profile = "interactive-v1" })
 	var st proto.DaemonStatusResult
 	if err := f.client.Call(proto.MethodDaemonStatus, proto.DaemonStatusParams{}, &st); err != nil || st.Profile != "interactive-v1" {
 		t.Errorf("profile %q, %v", st.Profile, err)

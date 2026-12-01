@@ -1,11 +1,13 @@
 package main
 
 import (
+	"context"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/townsendmerino/tack/internal/config"
 	"github.com/townsendmerino/tack/internal/proto"
@@ -114,7 +116,7 @@ func TestDoctorSaysWhichProfileTheDaemonApplied(t *testing.T) {
 // which eval and pilot runs use, are unchanged.
 func TestTackRunSetsNoProfileReport(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "config.toml")
-	if err := os.WriteFile(p, []byte("[servers.a]\nkind = \"goinfer-remote\"\nurl = \"u\"\n"), 0o600); err != nil {
+	if err := os.WriteFile(p, []byte("[servers.a]\nkind = \"goinfer-remote\"\nurl = \"u\"\n[run]\nprofile = \"interactive-v1\"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	cfg, err := config.Load(p)
@@ -131,4 +133,44 @@ func TestNotRunningLineWithNoProfile(t *testing.T) {
 	if line := notRunningLine(""); strings.Contains(line, "profile") || !strings.Contains(line, "not running") {
 		t.Errorf("%q", line)
 	}
+}
+
+// TestTheDaemonReportsItsProfileAndChecksItsConfig: the daemon's core options name the profile its config applied and
+// carry the config check, which tack run's do not.
+func TestTheDaemonReportsItsProfileAndChecksItsConfig(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(p, []byte("[servers.a]\nkind = \"goinfer-remote\"\nurl = \"u\"\n[run]\nprofile = \"interactive-v1\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := daemonCoreOptions(cfg, p, t.TempDir(), nil, io.Discard)
+	if opts.Profile != "interactive-v1" || opts.ConfigStale == nil || opts.ConfigStale() != "" {
+		t.Errorf("profile %q, check %v", opts.Profile, opts.ConfigStale != nil)
+	}
+}
+
+// TestDoctorNamesTheConfigsProfileWithNoDaemon: the doctor's daemon check, with no daemon running, names the profile this
+// config applies.
+func TestDoctorNamesTheConfigsProfileWithNoDaemon(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(p, []byte("[servers.a]\nkind = \"goinfer-remote\"\nurl = \"u\"\n[run]\nprofile = \"interactive-v1\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range doctorChecks(cfg, t.TempDir(), t.TempDir(), t.TempDir(), false, time.Second) {
+		if c.name != "daemon" {
+			continue
+		}
+		if line, err := c.run(context.Background()); err != nil || !strings.Contains(line, "profile interactive-v1") {
+			t.Errorf("%q, %v", line, err)
+		}
+		return
+	}
+	t.Fatal("no daemon check")
 }

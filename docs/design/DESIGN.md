@@ -1723,7 +1723,8 @@ and small, because tack's session model was drawn close to ACP's.
 - `tack halt`, `tack resume`, `tack daemon start|stop|status|install|uninstall|logs`.
 - `tack doctor` — one line each, ok, FAIL or n/a: the config, the halt file, the daemon (with the `[run]` profile it
   applied, or, with none running, the one a daemon started now would apply), each configured server
-  (answering and serving its model, with its window as the server reports it, or "window unknown until it loads" for
+  (answering and serving its model, with its window as the server reports it, or "window unknown until it loads" (or,
+  for an on-demand server loading or busy, "until it is ready") for
   one not loaded; the window is the server's, never a profile's; an on-demand server counts as "not started yet" only when nothing listens; never
   started, and a child's model loaded only under `-load`, which prints goinfer's own fit line, runs the child from a
   directory of its own and refuses while a daemon is up), ken's index for the workspace, the sandbox, and the

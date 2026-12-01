@@ -33,6 +33,10 @@ func TestProbe(t *testing.T) {
 	idleTS := httptest.NewServer(idle)
 	defer idleTS.Close()
 	ready := &fakeServe{state: "ready", lockKey: "k"}
+	loading := httptest.NewServer(&fakeServe{state: "loading", loads: 100, lockKey: "k"})
+	defer loading.Close()
+	busy := httptest.NewServer(&fakeServe{state: "busy", lockKey: "k"})
+	defer busy.Close()
 	readyTS := httptest.NewServer(ready)
 	defer readyTS.Close()
 	down := httptest.NewServer(nil)
@@ -47,6 +51,8 @@ func TestProbe(t *testing.T) {
 		"remote-down":  {Kind: config.KindRemote, URL: downURL},
 		"idle":         {Kind: config.KindRemote, URL: idleTS.URL, TokenFile: tok, Model: "q", OnDemand: true},
 		"ready":        {Kind: config.KindRemote, URL: readyTS.URL, TokenFile: tok, Model: "q", OnDemand: true},
+		"loading":      {Kind: config.KindRemote, URL: loading.URL, TokenFile: tok, Model: "q", OnDemand: true},
+		"busy":         {Kind: config.KindRemote, URL: busy.URL, TokenFile: tok, Model: "q", OnDemand: true},
 		"down-start":   {Kind: config.KindRemote, URL: downURL, TokenFile: tok, OnDemand: true, Start: []string{"/nonexistent/start-it"}},
 		"down-nostart": {Kind: config.KindRemote, URL: downURL, TokenFile: tok, OnDemand: true},
 		"child-nomodel": {Kind: config.KindChild, Binary: "/nonexistent/goinfer-serve", ModelPath: filepath.Join(dir, "none.gguf"),
@@ -62,6 +68,8 @@ func TestProbe(t *testing.T) {
 		{"remote-down", "goinfer@remote-down", false},
 		{"idle", "on demand, idle; loads at first use; window unknown until it loads", true},
 		{"ready", "serves q, window 16384 tokens", true},
+		{"loading", "on demand, loading; window unknown until it is ready", true},
+		{"busy", "on demand, busy; window unknown until it is ready", true},
 		{"down-start", "on demand, not running; starts at first use (/nonexistent/start-it); window unknown until it loads", true},
 		{"down-nostart", "on demand with no start command", false},
 		{"child-nomodel", "model file", false},
