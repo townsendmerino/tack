@@ -115,7 +115,7 @@ numbers in the withdrawn reading), so the platform changed nothing and the chang
    now limited to replies with fewer output tokens than the cap. `-cut-replies-as-recorded` gives the earlier behavior.
 3. **Arm B is skipped, and said so,** for a session whose arm A does not reproduce the log; the verdict with `-knife-edge`
    is INCONCLUSIVE and names the amendment, never PASS.
-4. The arms are read from a copy of the two profiles in `config.Profiles`, tied to it by a test; the prompt figures are fit residuals, mostly out-of-sample; the count and
+4. The arms are read from a copy of the two profiles in `config.Profiles`, tied to it by a test (which caught a drift while this round was in review: `interactive-v1` gained `history` on main, a tool and stub text the replay does not model, so arm B here is `interactive-v1` without it); the prompt figures are fit residuals, mostly out-of-sample; the count and
    token budgets are lifted (the wall limit and the error budget keep the product's defaults).
 
 ### Arm A at the recorded window against the log (registered check), both ways
