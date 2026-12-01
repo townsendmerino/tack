@@ -3,6 +3,7 @@ package server
 import (
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/townsendmerino/tack/internal/proto"
 )
@@ -138,6 +139,42 @@ func (c *Conversation) Nudge(text string) error {
 		return errors.New("conversation: a nudge must follow a user message, in a turn")
 	}
 	c.msgs[len(c.msgs)-1].Content = append(c.msgs[len(c.msgs)-1].Content, TextBlock(text))
+	return nil
+}
+
+// EndsWithAnswer reports whether the last message is the user message that answered the last response's tool calls,
+// with nothing pending: where AddToAnswer may add.
+func (c *Conversation) EndsWithAnswer() bool {
+	return len(c.msgs) > 0 && c.last().Role == User && len(c.pending) == 0 &&
+		slices.ContainsFunc(c.last().Content, func(b Block) bool { return b.Type == "tool_result" })
+}
+
+// AddToAnswer appends text to the user message that answered the last response's tool calls, after its results: steering
+// recorded apart from the answer (loop.Rebuild). It is an error unless the conversation's last message is such an answer.
+func (c *Conversation) AddToAnswer(text string) error {
+	if !c.EndsWithAnswer() {
+		return errors.New("conversation: steering must follow a tool answer")
+	}
+	c.msgs[len(c.msgs)-1].Content = append(c.msgs[len(c.msgs)-1].Content, TextBlock(text))
+	return nil
+}
+
+// DropFromAnswer removes the last n text blocks AddToAnswer appended, when the request they joined is not sent after all.
+// It is an error unless the answer ends with n text blocks.
+func (c *Conversation) DropFromAnswer(n int) error {
+	if !c.EndsWithAnswer() {
+		return errors.New("conversation: no tool answer to take steering back from")
+	}
+	m := &c.msgs[len(c.msgs)-1]
+	if n > len(m.Content) {
+		return errors.New("conversation: the answer holds less steering than is taken back")
+	}
+	for _, b := range m.Content[len(m.Content)-n:] {
+		if b.Type != "text" {
+			return errors.New("conversation: the answer does not end with that steering")
+		}
+	}
+	m.Content = m.Content[:len(m.Content)-n]
 	return nil
 }
 

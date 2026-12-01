@@ -3,6 +3,7 @@ package tui
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -38,6 +39,7 @@ type View struct {
 	todos     todoState                // the session's task list, from the model's todo calls (todos.go)
 	changes   changeState              // the files its edits and writes changed (changes.go)
 	inspect   inspectState             // requests, window fill and composition (inspector.go)
+	queued    []string                 // follow-ups queued and not yet sent or dropped, in order
 }
 
 // Question is an open permission question: the tool call's id and the seq of the permission.requested event, which
@@ -210,6 +212,22 @@ func (v *View) Apply(ev proto.Event) {
 			s += " (retrying)"
 		}
 		v.note(s)
+	case proto.UserSteer:
+		v.note("↳ steered: " + contentText(e.Content))
+	case proto.FollowupQueued:
+		if !slices.Contains(v.queued, e.ID) {
+			v.queued = append(v.queued, e.ID)
+		}
+		if e.Waiting {
+			v.note("⧗ waiting " + e.ID + ": " + contentText(e.Content) + " (it starts only when you send it: /send " + e.ID + ", or /drop " + e.ID + ")")
+		} else {
+			v.note("⧗ queued " + e.ID + ": " + contentText(e.Content) + " (starts after this turn if it ends normally; otherwise it waits for /send " + e.ID + ")")
+		}
+	case proto.FollowupResolved:
+		v.queued = slices.DeleteFunc(v.queued, func(id string) bool { return id == e.ID })
+		if e.Action == proto.FollowupDrop {
+			v.note("· dropped " + e.ID)
+		}
 	case proto.Preflight:
 		switch e.Outcome {
 		case proto.PreflightEnvironment:
@@ -234,6 +252,9 @@ func (v *View) Apply(ev proto.Event) {
 		case proto.StopEndTurn, proto.StopDone, proto.StopHalted: // a halt said so already, in daemon.halted
 		default:
 			v.note("· the turn ended: " + strings.ReplaceAll(e.StopReason, "_", " "))
+		}
+		if e.StopReason != proto.StopEndTurn && e.StopReason != proto.StopDone && len(v.queued) > 0 {
+			v.note("⧗ waiting: " + strings.Join(v.queued, ", ") + " (they start only when you send them: /send <id>, or /drop <id>)")
 		}
 	}
 }
@@ -489,6 +510,15 @@ func visible(s string) string {
 // (U+200B–200F, U+FEFF): each can reorder or hide text on screen, so visible draws it as U+FFFD.
 func hiddenRune(r rune) bool {
 	return r >= 0x202A && r <= 0x202E || r >= 0x2066 && r <= 0x2069 || r >= 0x200B && r <= 0x200F || r == 0xFEFF
+}
+
+// contentText is the text of content blocks, joined.
+func contentText(c []proto.ContentBlock) string {
+	var b strings.Builder
+	for _, x := range c {
+		b.WriteString(x.Text)
+	}
+	return b.String()
 }
 
 // ranFor writes how long a tool ran: to a tenth of a second under 10 s, then as the status line's clock does.

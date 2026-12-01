@@ -14,6 +14,9 @@ import (
 type fakeBackend struct {
 	sent       []string
 	err        error
+	steered    []string
+	steerErr   error
+	followups  []string // "send f1", "drop f2"
 	answers    []answer
 	respondErr error
 	cancels    int
@@ -56,6 +59,16 @@ type answer struct {
 }
 
 func (f *fakeBackend) Prompt(text string) error { f.sent = append(f.sent, text); return f.err }
+
+func (f *fakeBackend) Steer(text string) error {
+	f.steered = append(f.steered, text)
+	return f.steerErr
+}
+
+func (f *fakeBackend) Followup(id, action string) error {
+	f.followups = append(f.followups, action+" "+id)
+	return nil
+}
 
 func (f *fakeBackend) Respond(id string, seq int64, decision, scope, rule string) error {
 	f.answers = append(f.answers, answer{id, seq, decision, scope, rule})

@@ -56,4 +56,6 @@ const (
 	CodeNotPending     = -32006 // permission/respond to a question that is not waiting: resolved already, or never asked
 	CodeHeld           = -32007 // the session is held for the owner's review; session/release lifts it
 	CodeConfigChanged  = -32008 // session/new after the daemon's config file changed: restart the daemon to use it
+	CodeNotRunning     = -32009 // session/steer with no turn running: send a prompt instead
+	CodeNoFollowup     = -32010 // session/followup names no queued follow-up
 )

@@ -16,7 +16,7 @@
 <!-- ledger -->
 | id | state | next | evidence |
 |---|---|---|---|
-| HA-1 | open | steering (`session/steer`, DESIGN §6.3) and a follow-up queue in the daemon, red-first tier-0 tests, regenerated Swift types and fixtures, a PR (§2) | — |
+| HA-1 | in review (tack-product, branch ha1-steering, 2026-11-30) | steering (`session/steer`, DESIGN §6.3) and a follow-up queue in the daemon, red-first tier-0 tests, regenerated Swift types and fixtures, a PR (§2) | — |
 | HA-2 | done | built and merged: `[run] code_mode`, `run_script` in Starlark over the read-only tools; the open point decided (no cap inside a script, the usual cap on what it prints); follow-ups merged (#252: cancel label, UTF-8 cut, store failure, memory backstop; #259: the store error class, the note within the room). Decided 2026-11-30 (coordinator): no deterministic per-script memory account for now; Starlark's step limit is deterministic and only a pathological script reaches the 1 GiB backstop. a run the backstop stops should be voided: HA-3's registration is to count and report such runs, found by tools.ScriptBackstopMessage in the result, and if any occur, a Starlark fork with allocation accounting goes to Francis | #243, #252, #259 |
 | HA-3 | stopped for good | C17 (§23): tier 1 0 of 3, run_script offered and never called; C18 (§24, a system-prompt line naming it): tier 1 0 of 3 again. Code mode stops for good (Francis, 2026-12-01 08:17); its settings stay off by default | e1-calibration-c17-tier1-2026-12-01.md, e1-calibration-c18-tier1-2026-12-01.md |
 | HA-4 | done | Francis decided both (chat, 2026-11-30 16:24 PST: "yes on those decisions both sound great"): Starlark for HA-2's scripts (§1), and a follow-up waits after a turn that did not end normally (§2) | this doc |
