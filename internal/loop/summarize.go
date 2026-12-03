@@ -22,8 +22,9 @@ const (
 	// summaryBytesPerToken sizes chunks without a tokenizer call: chunking bounds what one call reads, so an estimate
 	// is enough.
 	summaryBytesPerToken = 4
-	// summaryMaxTokens caps the summarizer's reply.
-	summaryMaxTokens = 1024
+	// summaryMaxTokens caps the summarizer's reply, a whole body each time. A reply it cuts off loses its end
+	// (wholeLines), so it leaves room above what a body takes.
+	summaryMaxTokens = 2048
 	// summaryItemBytes is how much of one message or tool result a chunk carries.
 	summaryItemBytes = summaryChunkTokens * summaryBytesPerToken / 4
 )
@@ -84,12 +85,25 @@ func Summarize(ctx context.Context, send SummarySend, model string, prior, stret
 			}
 		}
 		next := strings.TrimSpace(b.String())
+		if resp.StopReason == "max_tokens" {
+			next = wholeLines(next)
+		}
 		if !HasSummaryHeadings(next) {
 			return keep(fmt.Sprintf("chunk %d: the reply lacks the summary's headings", i+1))
 		}
 		body = next
 	}
 	return Summary{Text: summaryText(all, body), Body: body}
+}
+
+// wholeLines is body, a reply cut off by its token limit, without the line it was cut in: half a command or path would
+// read as a whole one. A heading stays, since Summarize checks for it.
+func wholeLines(body string) string {
+	i := strings.LastIndexByte(body, '\n')
+	if i < 0 || strings.HasPrefix(body[i+1:], "## ") {
+		return body
+	}
+	return strings.TrimSpace(body[:i])
 }
 
 // summaryRequest asks model to update body with chunk. The required headings close the message as well as the system
