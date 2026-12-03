@@ -252,7 +252,8 @@ const (
 
 // SessionInfo is one session in session/list, read from its log: Workspace, Created (session.created's time), Model and
 // Parent as session.created has them, Mode the mode it has now (the last mode.changed's), LastTurnAt when its last turn
-// began (absent before its first), and Status one of the Status* values.
+// began (absent before its first), and Status one of the Status* values. Pending is how many questions wait for an answer
+// (permission/respond) now: the daemon's own count, not the log's, so a question a crash left open is not one. Absent means none.
 type SessionInfo struct {
 	ID         SessionID  `json:"id"`
 	Workspace  string     `json:"workspace"`
@@ -262,6 +263,7 @@ type SessionInfo struct {
 	Parent     SessionID  `json:"parent,omitempty"`
 	LastTurnAt *time.Time `json:"last_turn_at,omitempty"`
 	Status     string     `json:"status"`
+	Pending    int        `json:"pending,omitempty"`
 }
 
 // SessionListResult lists the sessions, newest first. A subagent's session is listed too, with its Parent.

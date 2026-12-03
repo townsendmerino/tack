@@ -76,7 +76,7 @@ Decided by Francis, 2026-12-03 (§10 of the proposal):
 - **Recorded** in the proposal and as ADR-009.
 - **K1 (S), next:** the 1 s wait, in the TUI.
 - **K0 (S), built:** the command table, `/help` from it, `/keys`, the `/` popup.
-- **K2 (S):** `pending` on `session/list`; a protocol change, so its own pull request with Swift types and a fixture.
+- **K2 (S), built:** `pending` on `session/list`; a protocol change, so its own pull request with Swift types and a fixture.
 - **K3 (M):** transcript focus and keys. It waits for the folding transcript, so it cannot start beside K0 to K2.
 
 K0 and K1 both change `internal/tui`, so they go one after the other.
