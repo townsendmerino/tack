@@ -323,3 +323,6 @@ not chosen.
 
 **Consequences.** M0's rule gates an experiment, not a setting, so it has no registration. A page can't hold a conclusion
 that no single source states.
+
+**M0's result (owner, 2026-12-03).** 3 of 30 were lost, 2 of them to the summarizer's reply cap, which is since fixed. S1 is
+held until M0 is repeated on logs made with the fix (`docs/measurements/m0-summary-lines-2026-12-03.md`).
