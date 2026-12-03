@@ -68,6 +68,7 @@ type entry struct {
 
 	// a tool call's state
 	asking   *proto.PermissionRequested
+	early    bool   // the question is too new to take its keys; only App, which has the clock, sets it
 	resolved string // the decision, for a call that asked, or that was denied without asking
 	started  bool
 	ran      time.Time // its tool.started event's time, zero before it
@@ -336,6 +337,9 @@ func (e *entry) paragraphs() [][2]string {
 		hint := "[a]llow once  [s] for the session  [d]eny"
 		if len(q.Rules) > 0 {
 			hint += "  [e]dit rule"
+		}
+		if e.early {
+			hint = "(the answer keys work in a moment)"
 		}
 		add("  ", hint)
 	}

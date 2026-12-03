@@ -19,6 +19,7 @@ func askedWithRules(t *testing.T, rules ...string) (*App, *fakeBackend) {
 	a.Update(EventMsg(ev(t, 6, proto.EvToolCall, proto.ToolCall{ID: "c1", Name: "bash", Input: json.RawMessage(`{"command":"go vet ./..."}`)})))
 	a.Update(EventMsg(ev(t, 7, proto.EvPermissionRequested, proto.PermissionRequested{ID: "c1", Tool: "bash", Mode: proto.ModeAsk,
 		Command: "go vet ./...", Reasons: []string{"no rule covers it"}, Rules: rules})))
+	waited(a)
 	return a, fb
 }
 
