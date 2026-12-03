@@ -11,6 +11,10 @@
 // bytes). The registered rule, read on the share of sessions whose summary kept its headings: at least 4 in 5 is
 // VERDICT: PASS (C12 may proceed), 1 in 5 or fewer is FAIL (C12 is held), and anything between is INCONCLUSIVE
 // (parked for Francis). Fewer sessions than -n, or no alias, is INCONCLUSIVE.
+//
+// With -lines first, it calls no server and counts what logged summaries lose from one to the next (runLines):
+//
+//	go run ./tools/summarycheck -lines -logs DIR -out FILE [-sample 30] [-seed 1]
 package main
 
 import (
@@ -44,6 +48,9 @@ type session struct {
 }
 
 func run(args []string, w io.Writer) int {
+	if len(args) > 0 && args[0] == "-lines" {
+		return runLines(args[1:], w)
+	}
 	fl := flag.NewFlagSet("summarycheck", flag.ContinueOnError)
 	fl.SetOutput(io.Discard)
 	url := fl.String("server", "", "the goinfer server's base URL")
