@@ -132,6 +132,42 @@ func TestTimeoutKillsTheProcessGroup(t *testing.T) {
 	}
 }
 
+// TestProgramsRunningAtOnce: background jobs and pipeline stages reach the run-time check from goroutines of their own,
+// so what it keeps is shared. Many programs at once neither crash the child nor race, and neither do many stopped at
+// once. The child is this binary, so under -race its report is in the command's output.
+func TestProgramsRunningAtOnce(t *testing.T) {
+	for _, tc := range []struct{ name, cmd, stopped string }{
+		{"let through", strings.Repeat("sleep 0 & ", 40) + "sleep 0; wait", ""},
+		{"stopped", "P=/bin/echo; " + strings.Repeat("$P leaked & ", 40) + "wait", "was not approved"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for range 10 {
+				r, err := session(t, false).Run(context.Background(), tc.cmd, 30*time.Second)
+				if err != nil || strings.Contains(r.Output, "DATA RACE") {
+					t.Fatalf("%v; output:\n%.3000s", err, r.Output)
+				}
+				if (r.Stopped == "") != (tc.stopped == "") || !strings.Contains(r.Stopped, tc.stopped) {
+					t.Fatalf("Stopped %q, want %q", r.Stopped, tc.stopped)
+				}
+			}
+		})
+	}
+}
+
+// TestAChildThatDiesSaysWhy: the error for a child that ended without a reply carries what it last said.
+func TestAChildThatDiesSaysWhy(t *testing.T) {
+	s := session(t, true)
+	s.Wrap = func(c *exec.Cmd, _, _ string) *exec.Cmd {
+		d := exec.Command("/bin/sh", "-c", "echo before; echo 'fatal error: concurrent map writes' >&2; echo; echo 'goroutine 9 [running]:'; exit 2")
+		d.Stdout, d.Stderr, d.ExtraFiles, d.SysProcAttr = c.Stdout, c.Stderr, c.ExtraFiles, c.SysProcAttr
+		return d
+	}
+	_, err := s.Run(context.Background(), "true", 10*time.Second)
+	if err == nil || !strings.Contains(err.Error(), "exit status 2") || !strings.Contains(err.Error(), "fatal error: concurrent map writes") {
+		t.Fatalf("%v; want the exit status and the fatal error", err)
+	}
+}
+
 // TestLeavingTheRepositoryResetsTheDirectory: the next command starts at the root again.
 func TestLeavingTheRepositoryResetsTheDirectory(t *testing.T) {
 	s := session(t, false)
