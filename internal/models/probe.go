@@ -24,7 +24,10 @@ import (
 // A load takes the machine's memory for as long as it lasts: it is the owner's choice, never the default, and the caller
 // must first make sure no daemon is running, whose own child would hold the model too (`tack doctor -load` refuses then).
 // The load's child runs from a directory of its own. Each probe is bounded by ProbeTimeout.
-func Probe(ctx context.Context, cfg *config.Config, name, stateDir string, load bool, hc *http.Client) (string, error) {
+//
+// pressure is the memory-pressure reading that refuses a load at warning or worse; nil means MemoryPressure.
+func Probe(ctx context.Context, cfg *config.Config, name, stateDir string, load bool, hc *http.Client,
+	pressure func() (Pressure, error)) (string, error) {
 	s, ok := cfg.Servers[name]
 	if !ok {
 		return "", fmt.Errorf("no server %q", name)
@@ -38,7 +41,7 @@ func Probe(ctx context.Context, cfg *config.Config, name, stateDir string, load 
 		if load {
 			dir += "-doctor"
 		}
-		return probeChild(ctx, s, dir, load, hc)
+		return probeChild(ctx, s, dir, load, hc, pressure)
 	case config.KindRemote, config.KindOpenAI:
 		tok := ""
 		if s.TokenFile != "" {
@@ -103,13 +106,14 @@ func probeRemote(ctx context.Context, r *Remote) (string, error) {
 	return fmt.Sprintf("serves %s; window unknown: it does not report one", r.Model()), nil
 }
 
-func probeChild(ctx context.Context, s config.Server, dir string, load bool, hc *http.Client) (string, error) {
+func probeChild(ctx context.Context, s config.Server, dir string, load bool, hc *http.Client,
+	pressure func() (Pressure, error)) (string, error) {
 	if _, err := os.Stat(s.ModelPath); err != nil {
 		return "", fmt.Errorf("model file: %w", err)
 	}
 	sup, err := NewSupervisor(ChildConfig{Binary: s.Binary, ModelPath: s.ModelPath, Model: s.Model, Ctx: s.Ctx, Args: s.Args,
 		Dir: dir, IdleUnload: s.IdleUnload.Duration, IdleExit: s.IdleExit.Duration, HTTPClient: hc, Admission: true,
-		AllowDevel: s.AllowDevel})
+		AllowDevel: s.AllowDevel, Pressure: pressure})
 	if err != nil {
 		return "", err
 	}
