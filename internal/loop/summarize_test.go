@@ -13,6 +13,7 @@ import (
 // fakeSummarizer answers each Stream with its next reply, or err, and records what it was sent.
 type fakeSummarizer struct {
 	replies []string
+	stop    string // every reply's stop reason
 	err     error
 	sent    []server.Request
 }
@@ -25,7 +26,7 @@ func (f *fakeSummarizer) Stream(_ context.Context, req server.Request, _ func(se
 	}
 	r := f.replies[0]
 	f.replies = f.replies[1:]
-	return &server.Response{Content: []proto.ModelBlock{{Type: "thinking", Thinking: "x"}, {Type: "text", Text: r}}}, nil
+	return &server.Response{Content: []proto.ModelBlock{{Type: "thinking", Thinking: "x"}, {Type: "text", Text: r}}, StopReason: f.stop}, nil
 }
 func (f *fakeSummarizer) CountTokens(context.Context, server.Request) (int, error) { return 0, nil }
 func (f *fakeSummarizer) Models(context.Context) ([]server.ModelInfo, error)       { return nil, nil }
@@ -111,6 +112,27 @@ func TestASummarizerFailureKeepsThePreviousBody(t *testing.T) {
 			!strings.Contains(s.Text, "Keep the fix inside renameFile.") || !strings.Contains(s.Text, body("before")) ||
 			!strings.Contains(s.Text, "## Anchors (exact)") {
 			t.Errorf("%s: %d calls, summary %+v", name, len(c.srv.sent), s)
+		}
+	}
+}
+
+// TestACutOffSummaryLosesItsUnfinishedLine: a reply stopped by its token limit is used without the line it was cut in, so
+// half a command is never a next step; a reply that ended by itself keeps its last line; one cut just after its last
+// heading keeps the heading; and one cut inside it lacks that heading, so the previous body is kept.
+func TestACutOffSummaryLosesItsUnfinishedLine(t *testing.T) {
+	whole := strings.TrimSuffix(body("read edit.go"), "(none)") + "1. Fix renameFile.\n2. Run `go test ./"
+	for name, c := range map[string]struct {
+		reply, stop, want string
+		fellBack          bool
+	}{
+		"cut off":             {whole, "max_tokens", strings.TrimSuffix(whole, "\n2. Run `go test ./"), false},
+		"ended by itself":     {whole, "end_turn", whole, false},
+		"cut after a heading": {strings.TrimSuffix(body("x"), "\n\n(none)"), "max_tokens", strings.TrimSuffix(body("x"), "\n\n(none)"), false},
+		"cut in a heading":    {strings.TrimSuffix(body("x"), "eps\n\n(none)"), "max_tokens", body("before"), true},
+	} {
+		s := Summarize(context.Background(), StreamTo(&fakeSummarizer{replies: []string{c.reply}, stop: c.stop}), "m-fast", nil, session(t), body("before"))
+		if s.Body != c.want || s.FellBack != c.fellBack || !strings.Contains(s.Text, c.want) {
+			t.Errorf("%s: fell back %v (%s), body:\n%s\nwant:\n%s", name, s.FellBack, s.Reason, s.Body, c.want)
 		}
 	}
 }

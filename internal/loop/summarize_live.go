@@ -20,7 +20,7 @@ const summaryKeepRequests = 3
 
 // summaryCallTimeout bounds one summarizer request, so a hung call cannot hold a turn, or a drain waiting on it, past
 // it; a call that runs out is a summarizer failure, and the previous body is kept.
-var summaryCallTimeout = 3 * time.Minute
+var summaryCallTimeout = 5 * time.Minute
 
 // summarizeDue summarizes before request next when masking, which ran first, did not bring the prompt under maskShare
 // of the window. What masking freed is counted at summaryBytesPerToken. After an attempt that changed nothing it waits,

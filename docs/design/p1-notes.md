@@ -47,7 +47,8 @@ The order the owner approved, each step with its exit check:
        it; the system prompt stays byte-identical.
      - **Built so far:** the anchor list, the fallback summary and the headings check (`internal/loop/summary.go`); the
        summarizer call (`loop.Summarize`): the thinking-off alias the server lists, in chunks of about 4,000 tokens, each
-       updating the last body, any failure keeping the previous body; the record and its replay
+       updating the last body, any failure keeping the previous body and a reply cut off by its token limit losing only its
+       unfinished line; the record and its replay
        (`proto.Compaction`'s `Summary` and `Summarized`, `server.Conversation.Summarize`, `loop.Rebuild`); and the live
        step behind `[run] summarize` (`loop.Session.summarize`). The summarizer's requests are logged as request 0
        (`request.sent` and `usage`), and their tokens count toward the budgets and the usage table. Re-retrieval behind
