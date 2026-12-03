@@ -196,7 +196,7 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return a, nil
 }
 
-// key handles the popup's keys when paths are offered, and otherwise the composer's; a key that changes the composer starts a
+// key handles the popup's keys when paths or commands are offered, and otherwise the composer's; a key that changes the composer starts a
 // new completion request.
 func (a *App) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if len(a.complete.items) > 0 {
@@ -210,7 +210,7 @@ func (a *App) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case tea.KeyTab:
 			return a, a.accept()
 		case tea.KeyEnter:
-			if !k.Alt { // Alt+Enter is a new line, whether or not paths are offered
+			if !k.Alt && !a.typedWhole() { // Alt+Enter is a new line, whatever is offered
 				return a, a.accept()
 			}
 		case tea.KeyEsc:

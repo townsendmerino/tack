@@ -1,47 +1,79 @@
 package tui
 
 import (
+	"slices"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/townsendmerino/tack/internal/commands"
 	"github.com/townsendmerino/tack/internal/proto"
 )
 
-// command is one `/` command of the composer (DESIGN §10). run gets what follows the name, trimmed, and returns what the
-// program should run next.
-type command struct {
-	name, help string
-	run        func(a *App, args string) tea.Cmd
-}
-
-// commands are the screen's own commands, in the order /help lists them. They act on the screen and the session through the
-// Backend; user-defined prompt templates (DESIGN §6.7) are not here.
-func (a *App) commands() []command {
-	return append([]command{
-		{"help", "list these commands", func(a *App, _ string) tea.Cmd {
-			for _, c := range a.commands() {
-				a.Screen.note("/" + c.name + "  " + c.help)
+// slashRuns is what each `/` command of the table (commands.All) does on this screen, by name. A run gets what follows the
+// name, trimmed, and returns what the program should run next. They act on the screen and the session through the Backend;
+// user-defined prompt templates (DESIGN §6.7) are not here.
+func slashRuns() map[string]func(a *App, args string) tea.Cmd {
+	runs := map[string]func(a *App, args string) tea.Cmd{
+		"help": func(a *App, _ string) tea.Cmd {
+			for _, c := range slashCommands() {
+				a.Screen.note(slashLine(c))
 			}
 			return nil
-		}},
-		{"release", "lift the hold the guard put on this session (it shows the commands that caused it)", func(a *App, _ string) tea.Cmd {
+		},
+		"keys": func(a *App, _ string) tea.Cmd {
+			for _, c := range commands.All() {
+				if len(c.Keys) > 0 {
+					a.Screen.note(keyLine(c))
+				}
+			}
+			return nil
+		},
+		"release": func(a *App, _ string) tea.Cmd {
 			if !a.Screen.held {
 				a.Screen.note("· this session is not held")
 				return nil
 			}
 			b := a.Backend
 			return func() tea.Msg { return ReleasedMsg{Err: b.Release()} }
-		}},
-		{"cancel", "end the running turn (also Esc)", func(a *App, _ string) tea.Cmd { return a.cancel() }},
-		{"steer", "send text to the running turn, taken at its next step (also Ctrl-S)", func(a *App, args string) tea.Cmd {
-			return a.steer(strings.TrimSpace(args))
-		}},
-		{"send", "start a waiting follow-up now: /send f1", func(a *App, args string) tea.Cmd { return a.followup(args, proto.FollowupSend) }},
-		{"drop", "drop a waiting follow-up: /drop f1", func(a *App, args string) tea.Cmd { return a.followup(args, proto.FollowupDrop) }},
-		{"quit", "leave the screen (also /exit, a bare exit or quit, or Ctrl-C)", func(a *App, _ string) tea.Cmd { return a.leave() }},
-		{"exit", "leave the screen, as /quit does", func(a *App, _ string) tea.Cmd { return a.leave() }},
-	}, paneCommands()...)
+		},
+		"cancel": func(a *App, _ string) tea.Cmd { return a.cancel() },
+		"steer":  func(a *App, args string) tea.Cmd { return a.steer(strings.TrimSpace(args)) },
+		"send":   func(a *App, args string) tea.Cmd { return a.followup(args, proto.FollowupSend) },
+		"drop":   func(a *App, args string) tea.Cmd { return a.followup(args, proto.FollowupDrop) },
+		"quit":   func(a *App, _ string) tea.Cmd { return a.leave() },
+		"exit":   func(a *App, _ string) tea.Cmd { return a.leave() },
+	}
+	for _, p := range panes() {
+		runs[p.name] = func(a *App, _ string) tea.Cmd {
+			a.togglePane(p.name)
+			return nil
+		}
+	}
+	return runs
+}
+
+// slashCommands are the table's `/` commands, in its order.
+func slashCommands() []commands.Command {
+	return slices.DeleteFunc(commands.All(), func(c commands.Command) bool { return !c.Slash })
+}
+
+// slashLine is a `/` command as /help and the popup show it.
+func slashLine(c commands.Command) string {
+	line := "/" + c.Name + " — " + c.Help
+	if len(c.Keys) > 0 {
+		line += " (" + strings.Join(c.Keys, ", ") + ")"
+	}
+	return line
+}
+
+// keyLine is a command's keys as /keys shows them.
+func keyLine(c commands.Command) string {
+	line := strings.Join(c.Keys, ", ") + " — " + c.Help
+	if c.Scope == commands.Question {
+		line += " (while a question is open)"
+	}
+	return line
 }
 
 // slashCommand reads text as a command: a "/" and a name of lowercase letters, digits and hyphens, then nothing or a space or
@@ -73,10 +105,8 @@ func (a *App) runSlash(text string) (cmd tea.Cmd, handled, known bool) {
 	if !ok {
 		return nil, false, false
 	}
-	for _, c := range a.commands() {
-		if c.name == name {
-			return c.run(a, args), true, true
-		}
+	if run, ok := slashRuns()[name]; ok {
+		return run(a, args), true, true
 	}
 	a.Screen.note("! unknown command /" + name + "; /help lists them")
 	return nil, true, false
