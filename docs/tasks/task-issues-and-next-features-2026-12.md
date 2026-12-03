@@ -84,8 +84,8 @@ K0 and K1 both change `internal/tui`, so they go one after the other.
 ## 3. Statements and sources, and what waits
 
 - **`proposal-statements-and-sources-2026-12-01.md`:** decided 2026-12-03 (ADR-010), and its wording is in DESIGN §6.7.
-  Next is **M0** (S): count what the summary's rewrites lose on C12's logs, then read 30 vanished lines. Fewer than 3 lost
-  stops it there; otherwise S1.
+  **M0** (S) ran: 3 of 30 vanished lines were lost, 2 of them to the summarizer's reply cap, since fixed
+  (`docs/measurements/m0-summary-lines-2026-12-03.md`). S1 waits for a repeat on logs made with the fix.
 - **Interactive replay (`proposal-interactive-profile-2026-12.md` item 2):** the old logs lacked exact wire bytes, which
   #277 now records. It needs one or two real interactive sessions on current main, then `tools/replayinteractive`.
 
@@ -93,4 +93,4 @@ K0 and K1 both change `internal/tui`, so they go one after the other.
 
 1. T-B (#214), because it can end a real command.
 2. T-A1, T-A2 and T-A3, in any order or at once.
-3. M0, then K1, then K0 and K2.
+3. M0 and K1 (both done), then K0 and K2.
