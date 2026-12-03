@@ -1,7 +1,7 @@
 # Proposal: statements, checked sources and evidence for what tack's models write down
 
-Status: **proposed**, 2026-12-01. Nothing here is built. Read at tack `6dc5c93`. It proposes wording for DESIGN §6.7
-(dreaming) and §7.6 (the compaction summary); DESIGN is unchanged until the owner answers §7.
+Status: **decided**, 2026-12-03 (§7; ADR-010). §3's text is in DESIGN §6.7. M0 is to be run; S1 waits for its result, and
+DESIGN §7.6 is unchanged until then. Nothing here is built. Read at tack `6dc5c93`.
 
 ## 0. The question this answers
 
@@ -138,6 +138,8 @@ kept word for word, the triggers, re-retrieval, the fallback (§7.6). No protoco
 | — | dreaming itself | as §6.7 already orders it | unchanged |
 
 ## 7. Decisions for the owner
+
+Answered by Francis, 2026-12-03: the proposed choice on all five.
 
 1. **§3's wording into §6.7 now,** before dreaming is built: yes (proposed), or hold it until dreaming is scheduled.
 2. **Run M0:** yes (proposed), or leave the summarizer alone while `summarize` is off.

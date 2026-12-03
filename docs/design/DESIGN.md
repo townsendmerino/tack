@@ -1194,6 +1194,34 @@ tool-use smoke set compares this merged set against the split one before it is f
       the 35B, still local.
     - Its output is always a proposed diff for the owner to review, never applied silently.
     - It holds the model server like any other job: it waits behind a registered screen and never runs inside one.
+  - **What the dreaming model writes: statements, never pages** (decided 2026-12-03: ADR-010).
+    - A statement is one of four verdicts on one line of one page: `add` a line, `change` a line, `correct` a line,
+      or `end` a line. `change` is for code that moved on; `correct` is for a line that was wrong when written.
+    - Each is a constrained tool call (`tool_choice` "any"), so the model cannot reply with anything else, and each
+      asks one thing.
+    - tack's code applies the statements and produces the diff the owner reviews. A line no statement names is
+      carried over byte for byte. The model never sees a page as something to rewrite.
+    - Merging duplicates is one line kept word for word and the other ended, quoting the line that stays.
+  - **Every statement names its source, and tack checks it before the diff is proposed.**
+    - A source is an event in a session the job was given (session id and seq), or a file and symbol at a content
+      hash.
+    - The check, in code: the event exists and is in the job's input; the symbol exists at that hash, through ken.
+    - **The model's own prose is not a source for a fact about the code.** A tool result or a user message is. This
+      is the transcript rule, "check the model's claims against what tack saw", applied to memory.
+    - A statement that fails the check is dropped and counted. It is never repaired, and a reviewing call, if one is
+      added, sees only the statement and its declared source.
+  - **Ending a line needs evidence, and the default is to keep.**
+    - An `end`, `change` or `correct` carries a quote. Code checks the quote is in the source, word for word. No
+      quote, no change.
+    - A line not being mentioned in recent sessions is never a reason to end it.
+    - A page whose code changed is already held back by its pin. That state is "unchecked", not "ended": dreaming
+      checks such a page against the new code, and does not prune it for being old.
+    - Why the default leans this way: a stale page is caught by its pin or by the owner reading the diff, while a
+      wrongly ended line leaves quietly.
+    - An ended line leaves the page. git keeps the old text, and the job's record keeps the quote that ended it.
+  - **What dreaming's first screen counts,** beside whatever it measures about usefulness: statements dropped by the
+    source check, lines ended, and, from the owner's review of the diff, lines ended that still held. The last is its
+    own number, kept apart from stale lines left in.
   - **Measured runs start with memory off and empty.** One E1 run's notes must never reach another, the same kind of leak
     as the mirror reads the coordinator's 2026-10-31 audit found (§6.6).
     - Testing whether memory helps needs a set of related tasks in one repository, which E1's independent tasks are
