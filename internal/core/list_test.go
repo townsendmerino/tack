@@ -42,7 +42,8 @@ func mustFind(t *testing.T, ss []proto.SessionInfo, id proto.SessionID) proto.Se
 
 // TestSessionListThroughTheCore: session/list lists every session in the store, newest first, with its workspace,
 // model, current mode, the time its last turn began and its status: running while a turn waits on a question, idle
-// once it ends, interrupted for a log whose turn no daemon is running. A mode change made since the last call shows,
+// once it ends, interrupted for a log whose turn no daemon is running. Pending counts the question while it waits, and not
+// one another process's log left open. A mode change made since the last call shows,
 // the workspace filter keeps only that workspace's sessions, and the method is refused without the client token.
 func TestSessionListThroughTheCore(t *testing.T) {
 	f, tui, events, asking, ws, _ := askingSession(t)
@@ -51,7 +52,7 @@ func TestSessionListThroughTheCore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A log another process left with a turn open: a session.created and a user.message, and no turn.end.
+	// A log another process left with a turn and its question open: no permission.resolved and no turn.end.
 	gone := store.NewSessionID(time.Now().Add(time.Hour))
 	l, err := f.core.opt.Store.Create(gone)
 	if err != nil {
@@ -59,16 +60,17 @@ func TestSessionListThroughTheCore(t *testing.T) {
 	}
 	l.Append(proto.EvSessionCreated, 0, proto.SessionCreated{Workspace: other, Model: "main", Mode: proto.ModeAsk})
 	l.Append(proto.EvUserMessage, 0, proto.UserMessage{Content: []proto.ContentBlock{proto.Text("hi")}})
+	l.Append(proto.EvPermissionRequested, 0, proto.PermissionRequested{ID: "c1", Tool: "bash", Mode: proto.ModeAsk})
 	l.Close()
 
 	all := listOf(t, tui, "")
 	if len(all) != 3 || all[0].ID != gone || all[1].ID != plan || all[2].ID != asking {
 		t.Fatalf("all sessions, newest first: %+v", all)
 	}
-	if s := all[2]; s.Workspace != resolveDir(ws) || s.Model != "main" || s.Mode != proto.ModeAuto || s.LastTurnAt != nil || s.Status != proto.StatusIdle || s.Created.IsZero() {
+	if s := all[2]; s.Workspace != resolveDir(ws) || s.Model != "main" || s.Mode != proto.ModeAuto || s.LastTurnAt != nil || s.Status != proto.StatusIdle || s.Pending != 0 || s.Created.IsZero() {
 		t.Errorf("the asking session before a turn: %+v", s)
 	}
-	if s := all[0]; s.Status != proto.StatusInterrupted || s.LastTurnAt == nil || s.Mode != proto.ModeAsk {
+	if s := all[0]; s.Status != proto.StatusInterrupted || s.Pending != 0 || s.LastTurnAt == nil || s.Mode != proto.ModeAsk {
 		t.Errorf("the log with a turn open: %+v", s)
 	}
 
@@ -76,7 +78,7 @@ func TestSessionListThroughTheCore(t *testing.T) {
 		t.Fatal(err)
 	}
 	q := await(t, events, proto.EvPermissionRequested)
-	if s := mustFind(t, listOf(t, tui, ""), asking); s.Status != proto.StatusRunning || s.LastTurnAt == nil {
+	if s := mustFind(t, listOf(t, tui, ""), asking); s.Status != proto.StatusRunning || s.Pending != 1 || s.LastTurnAt == nil {
 		t.Errorf("while its turn waits on a question: %+v", s)
 	}
 	v, _ := q.Decode()
@@ -85,7 +87,7 @@ func TestSessionListThroughTheCore(t *testing.T) {
 		t.Fatal(err)
 	}
 	await(t, events, proto.EvTurnEnd)
-	if s := mustFind(t, listOf(t, tui, ""), asking); s.Status != proto.StatusIdle {
+	if s := mustFind(t, listOf(t, tui, ""), asking); s.Status != proto.StatusIdle || s.Pending != 0 {
 		t.Errorf("after its turn: %+v", s)
 	}
 
@@ -239,6 +241,27 @@ func TestListStatusAcrossTheRead(t *testing.T) {
 	} {
 		if got := listStatus(&listed{turnOpen: c.open, held: c.held}, c.before, c.after); got != c.want {
 			t.Errorf("%s: %s; want %s", name, got, c.want)
+		}
+	}
+}
+
+// TestAnAnsweredQuestionIsNotPending: a question counts from when it is asked until it is answered, though it stays registered
+// until its approver has read the answer, and only while its turn runs.
+func TestAnAnsweredQuestionIsNotPending(t *testing.T) {
+	id := proto.SessionID("s_1")
+	for name, c := range map[string]struct {
+		running bool
+		q       *question
+		want    int
+	}{
+		"waiting":          {true, &question{}, 1},
+		"answered":         {true, &question{settled: true}, 0},
+		"none asked":       {true, nil, 0},
+		"its turn is over": {false, &question{}, 0},
+	} {
+		c1 := &Core{sessions: map[proto.SessionID]*session{id: {running: c.running, question: c.q}}}
+		if got := c1.turnMark(id).pending; got != c.want {
+			t.Errorf("%s: pending %d; want %d", name, got, c.want)
 		}
 	}
 }

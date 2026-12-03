@@ -14,7 +14,7 @@ import (
 // the events up to there say.
 type listed struct {
 	off, next      int64
-	info           proto.SessionInfo // ID and Status are set per call, from turnOpen, held and this Core's running turns
+	info           proto.SessionInfo // ID, Status and Pending are set per call, from turnOpen, held and this Core's running turns
 	created        bool              // session.created has been read
 	root           string            // info.Workspace resolved as a filter is (resolveDir), once, when session.created is read
 	turnOpen, held bool              // a user.message after the last turn.end; a session.held after the last release
@@ -67,7 +67,8 @@ func (c *Core) listSessions(p proto.SessionListParams) (proto.SessionListResult,
 		}
 		info := l.info
 		info.ID = id
-		info.Status = listStatus(l, before, c.turnMark(id))
+		after := c.turnMark(id)
+		info.Status, info.Pending = listStatus(l, before, after), after.pending
 		res.Sessions = append(res.Sessions, info)
 	}
 	c.listed = live
@@ -126,11 +127,12 @@ func (l *listed) add(ev proto.Event) error {
 	return nil
 }
 
-// turnState is what this Core says of a session's turns at one moment: whether one is running, and how many have begun
-// (session.turn). here is false for a session this Core does not have in memory.
+// turnState is what this Core says of a session's turns at one moment: whether one is running, how many have begun
+// (session.turn), and how many questions wait for an answer. here is false for a session this Core does not have in memory.
 type turnState struct {
 	here, running bool
 	turn          uint64
+	pending       int
 }
 
 // turnMark is id's turnState now.
@@ -143,7 +145,11 @@ func (c *Core) turnMark(id proto.SessionID) turnState {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return turnState{here: true, running: s.running, turn: s.turn}
+	m := turnState{here: true, running: s.running, turn: s.turn}
+	if q := s.question; m.running && q != nil && !q.settled {
+		m.pending = 1 // a turn waits on one question at a time
+	}
+	return m
 }
 
 // listStatus is a session's status from its log as read (l) and this Core's turns just before and just after the read.
