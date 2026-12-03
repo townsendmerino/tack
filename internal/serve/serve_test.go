@@ -100,9 +100,6 @@ func fakeGoinfer(args []string) {
 		var req struct{ Name string }
 		json.NewDecoder(r.Body).Decode(&req)
 		if d, err := time.ParseDuration(os.Getenv("TACK_FAKE_GOINFER_LOAD_SLEEP")); err == nil {
-			if m := os.Getenv("TACK_FAKE_GOINFER_LOAD_MARK"); m != "" {
-				os.WriteFile(m, nil, 0o644) // the load is under way
-			}
 			time.Sleep(d) // a large model's load
 		}
 		loaded = req.Name
@@ -180,17 +177,29 @@ func newFront(t *testing.T, idle time.Duration, s setup) (*Front, *httptest.Serv
 
 func get(t *testing.T, ts *httptest.Server, method, path, auth string) (int, string) {
 	t.Helper()
-	req, _ := http.NewRequest(method, ts.URL+path, nil)
+	code, body, err := request(ts, method, path, auth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return code, body
+}
+
+// request is get for a goroutine that is not the test's, which must not end the test: it returns the error.
+func request(ts *httptest.Server, method, path, auth string) (int, string, error) {
+	req, err := http.NewRequest(method, ts.URL+path, nil)
+	if err != nil {
+		return 0, "", err
+	}
 	if auth != "" {
 		req.Header.Set("x-api-key", auth)
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		t.Fatal(err)
+		return 0, "", err
 	}
 	defer resp.Body.Close()
-	b, _ := io.ReadAll(resp.Body)
-	return resp.StatusCode, string(b)
+	b, err := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(b), err
 }
 
 func waitState(t *testing.T, f *Front, want State) {
@@ -853,52 +862,79 @@ func TestARealTimedRunKeepsTackServeOff(t *testing.T) {
 // which for a large model is minutes. The front never calls the supervisor while holding its own lock, so during a
 // load the status route, a start, a model request and the idle tick all answer at once, and so does the status route
 // while a stop waits for the load to end.
+//
+// The load is held in the memory-pressure reading, which the supervisor takes under its lock, until the test lets it go.
+// So a call that waits on the supervisor never returns, however slow the machine, and the timeout only ends the test.
 func TestTheFrontAnswersDuringALoad(t *testing.T) {
-	t.Setenv("TACK_FAKE_GOINFER_LOAD_SLEEP", "3s")
-	mark := filepath.Join(t.TempDir(), "loading")
-	t.Setenv("TACK_FAKE_GOINFER_LOAD_MARK", mark)
+	const never = 10 * time.Second
+	loading, held := make(chan struct{}), make(chan struct{})
+	begun, letGo := sync.OnceFunc(func() { close(loading) }), sync.OnceFunc(func() { close(held) })
 	l := timingLock(t)
-	f, ts := newFront(t, time.Hour, l.setup(nil))
+	s := l.setup(nil)
+	s.pressure = func() (models.Pressure, error) {
+		begun()
+		<-held
+		return models.PressureNormal, nil
+	}
+	f, ts := newFront(t, time.Hour, s)
+	t.Cleanup(letGo) // before newFront's own cleanups, which wait for the load
 	get(t, ts, "POST", "/tack/start", key)
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) { // not f.sup.Running: it waits out the load
-		if _, err := os.Stat(mark); err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the load did not begin")
-		}
-	}
-	prompt := func(what string, call func() string) {
-		t.Helper()
-		done := make(chan string, 1)
-		go func() { done <- call() }()
-		select {
-		case got := <-done:
-			if !strings.Contains(got, "loading") {
-				t.Fatalf("%s during the load: %q; want loading", what, got)
-			}
-		case <-time.After(500 * time.Millisecond):
-			t.Fatalf("%s did not answer during the load", what)
-		}
-	}
-	prompt("the status route", func() string { _, body := get(t, ts, "GET", "/tack/status", key); return body })
-	prompt("a start", func() string { _, body := get(t, ts, "POST", "/tack/start", key); return body })
-	prompt("a model request", func() string { _, body := get(t, ts, "GET", "/v1/models", key); return body })
-	prompt("the idle tick", func() string { f.Tick(context.Background()); return string(f.Status().State) })
-	stopped := make(chan struct{})
-	go func() { f.Stop(); close(stopped) }()
-	time.Sleep(50 * time.Millisecond) // the stop is waiting on the supervisor
-	done := make(chan int, 1)
-	go func() { code, _ := get(t, ts, "GET", "/tack/status", key); done <- code }()
 	select {
-	case code := <-done:
-		if code != http.StatusOK {
-			t.Fatalf("the status route during a stop: %d", code)
-		}
-	case <-time.After(500 * time.Millisecond):
-		t.Fatal("the status route did not answer while a stop waited for the load")
+	case <-loading:
+	case <-time.After(never):
+		t.Fatal("the load did not begin")
 	}
-	<-stopped
+	answers := func(what, want string, call func() (string, error)) {
+		t.Helper()
+		type answer struct {
+			got string
+			err error
+		}
+		done := make(chan answer, 1)
+		go func() {
+			got, err := call()
+			done <- answer{got, err}
+		}()
+		select {
+		case a := <-done:
+			if a.err != nil || !strings.Contains(a.got, want) {
+				t.Fatalf("%s: %q, %v; want %s", what, a.got, a.err, want)
+			}
+		case <-time.After(never):
+			t.Fatalf("%s did not answer while the supervisor was held", what)
+		}
+	}
+	route := func(method, path string) func() (string, error) {
+		return func() (string, error) {
+			_, body, err := request(ts, method, path, key)
+			return body, err
+		}
+	}
+	answers("the status route during the load", "loading", route("GET", "/tack/status"))
+	answers("a start during the load", "loading", route("POST", "/tack/start"))
+	answers("a model request during the load", "loading", route("GET", "/v1/models"))
+	answers("the idle tick during the load", "loading", func() (string, error) {
+		f.Tick(context.Background())
+		return string(f.Status().State), nil
+	})
+	stopped := make(chan error, 1)
+	go func() { stopped <- f.Stop() }()
+	waitState(t, f, Idle) // the stop has said so, and goes on to wait for the supervisor
+	answers("the status route during the stop", "idle", route("GET", "/tack/status"))
+	select {
+	case err := <-stopped:
+		t.Fatalf("the stop returned (%v) with the load still held; it should wait for it", err)
+	default:
+	}
+	letGo()
+	select {
+	case err := <-stopped:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * never): // a child that ignores SIGTERM is killed after 10 s
+		t.Fatal("the stop did not return once the load ended")
+	}
 	if n := len(l.loaders()); n != 0 {
 		t.Fatalf("loaders after the stop: %d; want none", n)
 	}
@@ -936,6 +972,38 @@ func TestAStaleCrashLeavesANewLoadHeld(t *testing.T) {
 	if _, err := l.tryTimed(); err == nil {
 		t.Fatal("a timed run took the lock during the new load")
 	}
+}
+
+// TestALateCrashActsOnlyOnItsOwnLoad: each of the two things crashed checks, alone. In TestAStaleCrashLeavesANewLoadHeld
+// both have changed, so either would do there.
+func TestALateCrashActsOnlyOnItsOwnLoad(t *testing.T) {
+	ready := func(t *testing.T) (f *Front, l lockFile, run *atomic.Bool, p http.Handler, gen uint64) {
+		l, run = timingLock(t), new(atomic.Bool)
+		s := l.setup(nil)
+		s.check = timedRunCheck(l, run)
+		f, ts := newFront(t, time.Hour, s)
+		get(t, ts, "POST", "/tack/start", key)
+		waitState(t, f, Ready)
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return f, l, run, f.proxy, f.loadGen
+	}
+	t.Run("an older load", func(t *testing.T) {
+		f, l, _, p, gen := ready(t)
+		f.crashed(p, gen-1)
+		if st := f.Status(); st.State != Ready || len(l.loaders()) != 1 {
+			t.Fatalf("%+v, loaders %d; want the latest load ready and held", st, len(l.loaders()))
+		}
+	})
+	t.Run("a proxy already gone", func(t *testing.T) {
+		f, _, run, p, gen := ready(t)
+		run.Store(true) // a yield stops the model and says busy; no load has begun since
+		f.Tick(context.Background())
+		f.crashed(p, gen)
+		if st := f.Status(); st.State != Busy {
+			t.Fatalf("%+v; want it still busy, with the timed run", st)
+		}
+	})
 }
 
 // TestAStaleLoadLeavesANewerLoadAlone: a load whose Ensure returns after a yield stopped the model and a newer start

@@ -12,6 +12,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"time"
 )
 
 // TestASharedHoldIsALoader: a shared hold behaves as timing_lock.py's loader. Loaders hold together, a timed run is
@@ -61,10 +62,12 @@ func TestASharedHoldIsALoader(t *testing.T) {
 func TestASharedHoldWritesTheRecordTimingLockPyReads(t *testing.T) {
 	t.Setenv(tokenEnv, "")
 	path := filepath.Join(t.TempDir(), "lock")
+	before := time.Now().Truncate(time.Second) // start is to the second
 	l, err := AcquireSharedTimingLock(path, "tack serve: q")
 	if err != nil {
 		t.Fatal(err)
 	}
+	after := time.Now()
 	tok := os.Getenv(tokenEnv)
 	if !strings.HasPrefix(tok, "sh-") {
 		t.Fatalf("the exported token %q; want it to start sh-", tok)
@@ -79,8 +82,16 @@ func TestASharedHoldWritesTheRecordTimingLockPyReads(t *testing.T) {
 	}
 	host, _ := os.Hostname()
 	if rec["pid"] != float64(os.Getpid()) || rec["host"] != host || rec["label"] != "tack serve: q" || rec["token"] != tok ||
-		rec["mode"] != "shared" || rec["cmd"] == "" || len(rec["start"].(string)) != len("2026-12-01T12:40:00-08:00") {
+		rec["mode"] != "shared" || rec["cmd"] == "" {
 		t.Fatalf("the record %s", b)
+	}
+	// The form datetime.isoformat writes and every fromisoformat reads: a numeric offset, never Z, and no fraction, which
+	// Parse would let through and Format does not give back.
+	const isoformat = "2006-01-02T15:04:05-07:00"
+	start, _ := rec["start"].(string)
+	at, err := time.Parse(isoformat, start)
+	if err != nil || at.Format(isoformat) != start || at.Before(before) || at.After(after) {
+		t.Fatalf("start %q (%v); want the time of the hold, between %s and %s, as isoformat writes it", start, err, before, after)
 	}
 	if inh, err := AcquireSharedTimingLock(path, "a child"); err != nil || !inh.Inherited {
 		t.Fatalf("a loader's child: %v %+v; want it to inherit the hold", err, inh)
