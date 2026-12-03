@@ -291,7 +291,7 @@ push and pull request (owner, 2026-10-19). A public repository does not pay for 
 
 ## ADR-009 — One keyboard scheme for the TUI and the app; a question waits a second before it takes keys
 
-**Status:** decided 2026-12-03 (owner). Nothing is built. The scheme is
+**Status:** decided 2026-12-03 (owner). The wait (3) and the TUI's command table are built. The scheme is
 `docs/design/proposal-keyboard-nav-2026-12-01.md`; these are the answers to its §10.
 
 **Decision.**

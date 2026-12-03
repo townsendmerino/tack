@@ -2,6 +2,7 @@ package tui
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -13,17 +14,21 @@ import (
 // debounce is how long the composer waits after a key before asking the daemon for paths (proposal-tui-protocol.md §3).
 const debounce = 50 * time.Millisecond
 
-// popupRows is the most paths drawn above the composer.
+// popupRows is the most offers drawn above the composer.
 const popupRows = 5
 
-// completion is the state of `@` completion. reqID numbers the requests: every change of the @ word makes a new one, and an
-// answer for an older one is dropped, so a slow answer never replaces a newer one.
+// completion is the state of the popup: the paths an `@` word matches, or the commands a `/` word begins. reqID numbers the
+// requests: every change of the composer makes a new one, and an answer for an older one is dropped, so a slow answer never
+// replaces a newer one.
 type completion struct {
 	reqID int
-	items []proto.CompletionItem
+	items []offer
 	sel   int
 	off   bool // the daemon has no workspace/complete: ask nothing more, and say so once
 }
+
+// offer is one popup row: what it shows, and the text that takes the place of the word it completes.
+type offer struct{ label, text string }
 
 // debounceMsg fires when a request's wait is over; it is a request only if id is still the latest.
 type debounceMsg struct {
@@ -52,12 +57,28 @@ func atWord(input []rune) (start int, query string, ok bool) {
 	return 0, "", false
 }
 
-// refresh starts a request for the composer's @ word, after the debounce, or closes the popup when there is none. Any call
-// supersedes the requests before it.
+// slashWord is the command name being typed: the composer holds only a / and the start of one.
+func slashWord(input []rune) (prefix string, ok bool) {
+	if len(input) == 0 || input[0] != '/' || slices.ContainsFunc(input, func(r rune) bool { return r == ' ' || r == '\n' }) {
+		return "", false
+	}
+	return string(input[1:]), true
+}
+
+// refresh offers the commands the composer's / word begins, or starts a request for its @ word, after the debounce, or closes
+// the popup when there is neither. Any call supersedes the requests before it.
 func (a *App) refresh() tea.Cmd {
 	c := &a.complete
 	c.reqID++
 	c.items, c.sel = nil, 0
+	if prefix, ok := slashWord(a.input); ok {
+		for _, cmd := range slashCommands() {
+			if strings.HasPrefix(cmd.Name, prefix) {
+				c.items = append(c.items, offer{slashLine(cmd), "/" + cmd.Name + " "})
+			}
+		}
+		return nil
+	}
 	_, query, ok := atWord(a.input)
 	if !ok || c.off || a.Backend == nil {
 		return nil
@@ -95,31 +116,46 @@ func (a *App) completed(m completedMsg) {
 	case m.err != nil:
 		a.Screen.note("! completion: " + m.err.Error())
 	default:
-		c.items, c.sel = m.items, 0
+		c.items, c.sel = nil, 0
+		for _, it := range m.items {
+			c.items = append(c.items, pathOffer(it))
+		}
 	}
 }
 
-// accept puts the selected path into the composer in place of the @ word: a space after a file, a slash after a directory so
-// the word goes on into it.
+// pathOffer is a path's offer: a space after a file, a slash after a directory so the word goes on into it.
+func pathOffer(it proto.CompletionItem) offer {
+	if it.Kind == "dir" {
+		return offer{it.Path + "/", "@" + strings.TrimSuffix(it.Path, "/") + "/"}
+	}
+	return offer{it.Path, "@" + it.Path + " "}
+}
+
+// typedWhole reports whether the selected offer is a command whose name is already typed whole, so Enter runs it. Any other
+// command is only filled in: Enter on a few letters must not run something.
+func (a *App) typedWhole() bool {
+	_, slash := slashWord(a.input)
+	return slash && a.complete.items[a.complete.sel].text == string(a.input)+" "
+}
+
+// accept puts the selected offer into the composer in place of the word it completes.
 func (a *App) accept() tea.Cmd {
 	c := &a.complete
 	if len(c.items) == 0 {
 		return nil
 	}
-	it := c.items[c.sel]
-	start, _, ok := atWord(a.input)
-	if !ok {
-		return a.refresh()
+	start := 0
+	if _, slash := slashWord(a.input); !slash {
+		var ok bool
+		if start, _, ok = atWord(a.input); !ok {
+			return a.refresh()
+		}
 	}
-	tail := " "
-	if it.Kind == "dir" {
-		tail = "/"
-	}
-	a.input = append(a.input[:start:start], []rune("@"+strings.TrimSuffix(it.Path, "/")+tail)...)
+	a.input = append(a.input[:start:start], []rune(c.items[c.sel].text)...)
 	return a.refresh()
 }
 
-// popup draws the offered paths, the selected one marked, for the rows above the composer.
+// popup draws the offers, the selected one marked, for the rows above the composer.
 func (a *App) popup() []string {
 	c := &a.complete
 	n := min(len(c.items), popupRows)
@@ -132,14 +168,11 @@ func (a *App) popup() []string {
 	}
 	var out []string
 	for i := first; i < first+n; i++ {
-		mark, name := "  ", c.items[i].Path
-		if c.items[i].Kind == "dir" {
-			name += "/"
-		}
+		mark := "  "
 		if i == c.sel {
 			mark = "▸ "
 		}
-		out = append(out, mark+name)
+		out = append(out, fit(mark+c.items[i].label, a.width))
 	}
 	return out
 }

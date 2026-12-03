@@ -1,6 +1,6 @@
 # Proposal: keyboard navigation for the TUI and the macOS app
 
-Status: **decided**, 2026-12-03 (§10; ADR-009). Nothing here is built. Read at tack `fadadb9`.
+Status: **decided**, 2026-12-03 (§10; ADR-009). K0 and K1 are built; the rest is not. Read at tack `fadadb9`.
 
 ## 0. The question this answers
 
@@ -183,8 +183,8 @@ transcript's keys in the app are arrows, Space, Return and ⌘ chords, never bar
 
 | step | what | size | when |
 |---|---|---|---|
-| K0 | the table; `/help` from it; `/keys`; the `/` popup | S | P1, any time |
-| K1 | the wait before a question takes keys | S | P1, soon: it closes a way to allow a command by accident |
+| K0 | the table; `/help` from it; `/keys`; the `/` popup | S | built 2026-12-03; the Mac's keys join the table with K4 |
+| K1 | the wait before a question takes keys | S | built 2026-12-03 |
 | K2 | `pending` on `session/list` | S | before the start picker, which can show it |
 | K3 | transcript focus and its keys | M | with the folding transcript |
 | K4 | the app's menu bar, palette and areas | M | P4, as the windows are laid out |
