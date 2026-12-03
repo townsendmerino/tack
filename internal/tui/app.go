@@ -72,7 +72,34 @@ type App struct {
 	// The clock: now is the last TickMsg, and since when the current phase began. The view keeps no clock; Frame gives it
 	// the elapsed time, now less since.
 	now, since time.Time
+	question   questionClock
 }
+
+// questionWait is how long a question is on screen before it takes its keys (ADR-009): a key pressed as it opens was meant for
+// the composer, and an accident must not allow a command.
+const questionWait = time.Second
+
+// questionClock is the open question's clock: its seq, and when it arrived.
+type questionClock struct {
+	seq int64
+	at  time.Time
+}
+
+// questionReadyMsg redraws the screen once a question's wait is over.
+type questionReadyMsg struct{}
+
+// waitForQuestion starts the wait of a question that has just opened, and asks for the redraw at its end.
+func (a *App) waitForQuestion() tea.Cmd {
+	q, open := a.Screen.Pending()
+	if !open || q.Seq == a.question.seq {
+		return nil
+	}
+	a.question = questionClock{q.Seq, a.arrived()}
+	return tea.Tick(questionWait, func(time.Time) tea.Msg { return questionReadyMsg{} })
+}
+
+// questionReady reports whether the open question has waited long enough to take its keys.
+func (a *App) questionReady() bool { return a.arrived().Sub(a.question.at) >= questionWait }
 
 // ConfigMsg is the daemon's word on its config, from the terminal layer: Stale says the file changed since the daemon read
 // it, so it runs with an older config (daemon/status's config_stale).
@@ -108,6 +135,7 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if _, open := a.Screen.Pending(); !open {
 			a.rule = nil // the question is gone, answered elsewhere or ended: a rule for it would go to nothing
 		}
+		return a, a.waitForQuestion()
 	case SentMsg:
 		if m.Err != nil {
 			a.Screen.note("! prompt: " + m.Err.Error())
@@ -226,7 +254,7 @@ func (a *App) typing(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	// not be taken for an answer after the question has gone, nor one meant as an answer land in the composer.
 	if q, ok := a.Screen.Pending(); ok && (k.Type == tea.KeyRunes || k.Type == tea.KeySpace || k.Type == tea.KeyEnter) {
 		decision, scope := "", "once"
-		if k.Type == tea.KeyRunes && len(k.Runes) == 1 {
+		if k.Type == tea.KeyRunes && len(k.Runes) == 1 && a.questionReady() {
 			switch unicode.ToLower(k.Runes[0]) {
 			case 'a':
 				decision = proto.DecisionAllow
@@ -311,6 +339,11 @@ func (a *App) Frame() string {
 	a.Screen.Status.Elapsed = 0
 	if a.Screen.Status.Phase != "" && !a.since.IsZero() {
 		a.Screen.Status.Elapsed = a.now.Sub(a.since)
+	}
+	if q, open := a.Screen.Pending(); open {
+		if e := a.Screen.call(q.ID); e != nil {
+			e.early = !a.questionReady()
+		}
 	}
 	if a.height < 2 {
 		return a.Screen.Render(a.width, a.height)

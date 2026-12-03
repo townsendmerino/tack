@@ -5,13 +5,15 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/townsendmerino/tack/internal/proto"
 )
 
-// asked is an App whose bash call c1 has an open question, the permission.requested event at seq 7.
+// asked is an App whose bash call c1 has an open question, the permission.requested event at seq 7, up long enough to
+// take its keys.
 func asked(t *testing.T) (*App, *fakeBackend) {
 	t.Helper()
 	fb := &fakeBackend{}
@@ -20,7 +22,62 @@ func asked(t *testing.T) (*App, *fakeBackend) {
 	a.Update(EventMsg(ev(t, 6, proto.EvToolCall, proto.ToolCall{ID: "c1", Name: "bash", Input: json.RawMessage(`{"command":"rm x"}`)})))
 	a.Update(EventMsg(ev(t, 7, proto.EvPermissionRequested, proto.PermissionRequested{ID: "c1", Tool: "bash", Mode: proto.ModeAsk,
 		Command: "rm x", Reasons: []string{"rm deletes files"}})))
+	waited(a)
 	return a, fb
+}
+
+// waited puts a's clock past the wait of a question that opened just now.
+func waited(a *App) { a.Now = func() time.Time { return time.Now().Add(time.Second) } }
+
+// TestAQuestionIgnoresItsKeysForASecond: a key pressed as a question opens was meant for the composer, so for its first
+// second the question ignores a, s, d and e, types none of them, and says they do not work yet; then they answer. A second
+// question waits its own second. Esc ends the turn at any time.
+func TestAQuestionIgnoresItsKeysForASecond(t *testing.T) {
+	t0 := time.Unix(1000, 0)
+	now := t0
+	fb := &fakeBackend{}
+	a := &App{Backend: fb, Now: func() time.Time { return now }}
+	a.Update(tea.WindowSizeMsg{Width: 70, Height: 16})
+	ask := func(id string, seq int64) tea.Cmd {
+		a.Update(EventMsg(ev(t, seq-1, proto.EvToolCall, proto.ToolCall{ID: id, Name: "bash", Input: json.RawMessage(`{"command":"rm x"}`)})))
+		_, cmd := a.Update(EventMsg(ev(t, seq, proto.EvPermissionRequested, proto.PermissionRequested{ID: id, Tool: "bash", Mode: proto.ModeAsk,
+			Command: "rm x", Reasons: []string{"rm deletes files"}, Rules: []string{"/bin/rm"}})))
+		return cmd
+	}
+	early := func(when string) {
+		t.Helper()
+		for _, r := range "asdeASDE" {
+			press(a, rune1(r))
+		}
+		if len(fb.answers) != 0 || a.rule != nil || len(a.input) != 0 {
+			t.Fatalf("%s: answers %+v, editor open %v, composer %q; want the keys ignored", when, fb.answers, a.rule != nil, string(a.input))
+		}
+		if f := a.Frame(); strings.Contains(f, "[a]llow") || !strings.Contains(f, "in a moment") {
+			t.Fatalf("%s: the screen offers the keys:\n%s", when, f)
+		}
+	}
+	if ask("c1", 7) == nil {
+		t.Fatal("nothing will redraw the question when its keys start to work")
+	}
+	early("as it opens")
+	now = t0.Add(time.Second - time.Millisecond)
+	early("just under a second on")
+	now = t0.Add(time.Second)
+	if f := a.Frame(); !strings.Contains(f, "[a]llow") || strings.Contains(f, "in a moment") {
+		t.Fatalf("after a second the keys are not offered:\n%s", f)
+	}
+	press(a, rune1('a'))
+	if len(fb.answers) != 1 || fb.answers[0].seq != 7 {
+		t.Fatalf("after a second: answers %+v; want the one", fb.answers)
+	}
+	a.Update(EventMsg(ev(t, 8, proto.EvPermissionResolved, proto.PermissionResolved{ID: "c1", Decision: proto.DecisionAllow, By: proto.DecidedByUser, Scope: "once"})))
+	fb.answers = nil
+	ask("c2", 10)
+	early("a second question, as it opens")
+	press(a, tea.KeyMsg{Type: tea.KeyEsc})
+	if fb.cancels != 1 {
+		t.Fatalf("Esc in the first second: %d cancels; want 1", fb.cancels)
+	}
 }
 
 // press sends a key, and runs the command it returns, as the program would.
