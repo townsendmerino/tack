@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -118,7 +119,8 @@ func TestCancelReachesDetachedProcesses(t *testing.T) {
 	if !gone(pid) {
 		t.Fatalf("the detached process %d outlived the cancelled command: %+v", pid, r)
 	}
-	if !strings.Contains(r.Stopped, "1 process(es) it had detached") {
+	// At least the planted one: a short-lived process of the command's own may still be there when the sweep runs.
+	if m := regexp.MustCompile(`(\d+) process\(es\) it had detached`).FindStringSubmatch(r.Stopped); m == nil || m[1] == "0" {
 		t.Errorf("Stopped does not say what was killed: %q", r.Stopped)
 	}
 }
