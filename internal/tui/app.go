@@ -57,6 +57,8 @@ type AnsweredMsg struct{ Err error }
 type App struct {
 	Screen  View
 	Backend Backend
+	// Picker, when set, has the screen until it opens a session, which sets Backend (picker.go).
+	Picker *Picker
 	// Debounce is how long @ completion waits after a key before asking; zero means 50 ms.
 	Debounce time.Duration
 
@@ -151,6 +153,8 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		default:
 			a.Screen.note("! answer: " + m.Err.Error())
 		}
+	case OpenedMsg:
+		return a, a.opened(m)
 	case ModeSetMsg:
 		a.modeSet(m)
 	case CancelledMsg:
@@ -199,6 +203,9 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 // key handles the popup's keys when paths or commands are offered, and otherwise the composer's; a key that changes the composer starts a
 // new completion request.
 func (a *App) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if a.Picker != nil && k.Type != tea.KeyCtrlC && k.Type != tea.KeyCtrlD {
+		return a, a.Picker.key(k)
+	}
 	if len(a.complete.items) > 0 {
 		switch k.Type {
 		case tea.KeyDown:
@@ -335,6 +342,9 @@ func (a *App) typing(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 func (a *App) Frame() string {
 	if a.width <= 0 || a.height <= 0 {
 		return ""
+	}
+	if a.Picker != nil {
+		return a.Picker.frame(a.width, a.height, a.arrived())
 	}
 	a.Screen.Status.Elapsed = 0
 	if a.Screen.Status.Phase != "" && !a.since.IsZero() {

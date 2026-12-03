@@ -326,3 +326,18 @@ that no single source states.
 
 **M0's result (owner, 2026-12-03).** 3 of 30 were lost, 2 of them to the summarizer's reply cap, which is since fixed. S1 is
 held until M0 is repeated on logs made with the fix (`docs/measurements/m0-summary-lines-2026-12-03.md`).
+
+## ADR-011 — `tack` opens on a picker when the workspace has earlier sessions
+
+**Status:** decided 2026-12-03 (owner), and built (`internal/tui/picker.go`, `cmd/tack/pick.go`).
+
+**Decision.**
+1. The picker shows whenever the workspace has earlier sessions, not behind a flag. "New session" is selected, and typing
+   starts one, so starting fresh costs one key or none. `-mode` skips the picker, since it is for a new session.
+2. A session left in `auto` opens in `ask`. Choosing a row never puts the screen in `auto`; Shift+Tab does, with its
+   confirmation. A session whose turn is still running keeps its mode, because a mode cannot change during a turn.
+3. `/sessions`, which would open the picker while a session is on screen, comes later. A connection cannot stop watching one
+   session yet, so until then the owner leaves and runs `tack` again.
+
+**Consequences.** Opening an idle `auto` session moves it to `ask` for every screen on it. `pending` rarely shows in the
+picker: a question ends when its last watcher leaves, so one is open only in a session another screen has.
