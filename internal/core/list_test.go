@@ -43,7 +43,7 @@ func mustFind(t *testing.T, ss []proto.SessionInfo, id proto.SessionID) proto.Se
 // TestSessionListThroughTheCore: session/list lists every session in the store, newest first, with its workspace,
 // model, current mode, the time its last turn began and its status: running while a turn waits on a question, idle
 // once it ends, interrupted for a log whose turn no daemon is running. Pending counts the question while it waits, and not
-// one another process's log left open. A mode change made since the last call shows,
+// one another process's log left open. The title is the first prompt. A mode change made since the last call shows,
 // the workspace filter keeps only that workspace's sessions, and the method is refused without the client token.
 func TestSessionListThroughTheCore(t *testing.T) {
 	f, tui, events, asking, ws, _ := askingSession(t)
@@ -67,10 +67,10 @@ func TestSessionListThroughTheCore(t *testing.T) {
 	if len(all) != 3 || all[0].ID != gone || all[1].ID != plan || all[2].ID != asking {
 		t.Fatalf("all sessions, newest first: %+v", all)
 	}
-	if s := all[2]; s.Workspace != resolveDir(ws) || s.Model != "main" || s.Mode != proto.ModeAuto || s.LastTurnAt != nil || s.Status != proto.StatusIdle || s.Pending != 0 || s.Created.IsZero() {
+	if s := all[2]; s.Workspace != resolveDir(ws) || s.Model != "main" || s.Mode != proto.ModeAuto || s.LastTurnAt != nil || s.Status != proto.StatusIdle || s.Pending != 0 || s.Title != "" || s.Created.IsZero() {
 		t.Errorf("the asking session before a turn: %+v", s)
 	}
-	if s := all[0]; s.Status != proto.StatusInterrupted || s.Pending != 0 || s.LastTurnAt == nil || s.Mode != proto.ModeAsk {
+	if s := all[0]; s.Status != proto.StatusInterrupted || s.Pending != 0 || s.LastTurnAt == nil || s.Mode != proto.ModeAsk || s.Title != "hi" {
 		t.Errorf("the log with a turn open: %+v", s)
 	}
 

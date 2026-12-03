@@ -115,6 +115,11 @@ func (l *listed) add(ev proto.Event) error {
 		}
 		l.info.Mode = v.(proto.ModeChanged).Mode
 	case proto.EvUserMessage:
+		if l.info.LastTurnAt == nil { // the first: one that cannot be read leaves the session with no title, still listed
+			if v, err := ev.Decode(); err == nil {
+				l.info.Title = titleOf(v.(proto.UserMessage))
+			}
+		}
 		t := ev.Time
 		l.info.LastTurnAt, l.turnOpen = &t, true
 	case proto.EvTurnEnd:

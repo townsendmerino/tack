@@ -660,6 +660,9 @@ func TestSectionInstructionsWholeFileFollowsTheTask(t *testing.T) {
 	if !strings.HasPrefix(first, "Add a test.\n\nProject instructions, from CLAUDE.md:") {
 		t.Fatalf("first message %q", first)
 	}
+	if s := mustFind(t, listOf(t, f.client, ""), sid); s.Title != "Add a test." {
+		t.Errorf("title %q; want the typed prompt alone", s.Title)
+	}
 }
 
 // pathsSearcher is ken for the core: no hits from search, and from the instruction file the heading paths it is set
@@ -715,6 +718,9 @@ func TestSectionsForAMessageThroughTheCore(t *testing.T) {
 	second := messages()
 	if len(second) != 1 || second[0] != "[Project rules from CLAUDE.md for this message:]\n\n## Releases\n\nTag from main.\n\nTask: And releases?" {
 		t.Fatalf("second message %q", second)
+	}
+	if s := mustFind(t, listOf(t, f.client, ""), sid); s.Title != "How do I test?" {
+		t.Errorf("title %q; want the first prompt as typed", s.Title)
 	}
 	if len(ps.asked) != 2 || ps.asked[0] != "CLAUDE.md: How do I test?" {
 		t.Errorf("asked %q", ps.asked)
