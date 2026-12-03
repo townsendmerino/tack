@@ -80,8 +80,9 @@ func startMode(flagMode string, cfg *config.Config) (proto.Mode, error) {
 	return proto.Mode(m), nil
 }
 
-// tuiCmd is the Bubble Tea screen over the daemon (DESIGN §10), starting the daemon if none runs, in the mode startMode gives. It
-// answers permission questions (a, s, d), cancels a turn with Esc and completes `@` paths. A lost connection ends the screen.
+// tuiCmd is the Bubble Tea screen over the daemon (DESIGN §10), starting the daemon if none runs. Without -mode, a workspace with
+// earlier sessions opens on the start picker (pick.go); else it opens a new session in the mode startMode gives. It answers
+// permission questions (a, s, d), cancels a turn with Esc and completes `@` paths. A lost connection ends the screen.
 func tuiCmd(flagMode string, stdout, stderr io.Writer) int {
 	cfg, path, stateDir, err := loadConfig("")
 	if err != nil {
@@ -107,23 +108,29 @@ func tuiCmd(flagMode string, stdout, stderr io.Writer) int {
 	app := &tui.App{}
 	p := tea.NewProgram(app, tea.WithAltScreen(), tea.WithOutput(stdout))
 	c.OnEvent = func(e proto.SessionEventParams) { p.Send(tui.EventMsg(e.Event)) }
-	var sess proto.SessionNewResult
-	// The screen starts in auto only when the owner said so: by -mode or by [session] mode in his own config.toml (startMode reads
-	// nothing else), so a start in auto is confirmed.
-	if err := c.Call(proto.MethodSessionNew, proto.SessionNewParams{Workspace: ws, Model: "main", Mode: mode, Confirmed: mode == proto.ModeAuto}, &sess); err != nil {
-		fmt.Fprintln(stderr, "tack:", err)
-		return exitError
+	open := opener{c: c, ws: ws, mode: mode}
+	var sess proto.SessionID
+	if flagMode == "" { // -mode is for a new session
+		app.Picker = open.picker()
 	}
-	app.Backend = tuiBackend{c: c, sess: sess.Session}
+	if app.Picker == nil {
+		if sess, err = open.create(); err != nil {
+			fmt.Fprintln(stderr, "tack:", err)
+			return exitError
+		}
+		app.Backend = tuiBackend{c: c, sess: sess}
+	}
 	// The program runs before the subscribe: p.Send blocks until its loop receives, and the replay arrives on the
 	// connection's reader goroutine, which must also deliver the subscribe's answer.
 	ran := make(chan error, 1)
 	go func() { _, err := p.Run(); ran <- err }()
-	if err := c.Call(proto.MethodSessionSubscribe, proto.SessionSubscribeParams{Session: sess.Session}, nil); err != nil {
-		p.Quit()
-		<-ran
-		fmt.Fprintln(stderr, "tack:", err)
-		return exitError
+	if sess != "" { // the picker subscribes to the session it opens
+		if err := open.subscribe(sess); err != nil {
+			p.Quit()
+			<-ran
+			fmt.Fprintln(stderr, "tack:", err)
+			return exitError
+		}
 	}
 	var lost atomic.Bool
 	go func() { <-c.Done(); lost.Store(true); p.Quit() }()
