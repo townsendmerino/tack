@@ -607,6 +607,7 @@ public struct SessionInfo: Codable, Equatable, Sendable {
     public var lastTurnAt: String?
     public var status: String
     public var pending: Int?
+    public var title: String?
 
     enum CodingKeys: String, CodingKey {
         case id = "id"
@@ -618,6 +619,7 @@ public struct SessionInfo: Codable, Equatable, Sendable {
         case lastTurnAt = "last_turn_at"
         case status = "status"
         case pending = "pending"
+        case title = "title"
     }
 }
 
