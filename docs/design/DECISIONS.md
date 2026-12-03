@@ -288,3 +288,38 @@ push and pull request (owner, 2026-10-19). A public repository does not pay for 
 - A third-party notice file is not needed while tack ships source only (every dependency is MIT, BSD, Apache-2.0 or
   dual BSD/MPL-2.0, and none is vendored). It becomes needed with the first binary release (P4), which redistributes
   Apache-2.0 dependencies, goinfer's server and ken's embedding model.
+
+## ADR-009 — One keyboard scheme for the TUI and the app; a question waits a second before it takes keys
+
+**Status:** decided 2026-12-03 (owner). Nothing is built. The scheme is
+`docs/design/proposal-keyboard-nav-2026-12-01.md`; these are the answers to its §10.
+
+**Decision.**
+1. The app's command palette opens with ⌘K, not VS Code's ⇧⌘P.
+2. In the TUI, Tab moves from the composer into the transcript when no popup is open, and back.
+3. A question ignores a, s, d and e for its first second on screen, in both clients.
+4. One press of Esc ends a running turn, however long it has run.
+5. In the app, the approval letters work only on a focused question. No chord allows anything from elsewhere.
+6. The wait (3) is built first, ahead of the rest.
+
+**Why a second.** Today a question that opens while the owner is typing is answered by the next a, s, d or e typed. The
+proposal's 400 ms is shorter than it can take to notice a question and stop. Waiting for a pause in typing was offered and
+not chosen.
+
+**Consequences.** Every question takes at least a second to answer by key. Typing on past the second can still answer one.
+
+## ADR-010 — Dreaming writes checked statements, never pages; the summary is measured before it changes
+
+**Status:** decided 2026-12-03 (owner). Nothing is built. The reasons are in
+`docs/design/proposal-statements-and-sources-2026-12-01.md`; these are the answers to its §7.
+
+**Decision.**
+1. DESIGN §6.7 says now, before dreaming is built, how it writes: one-line statements that code checks and applies.
+2. M0 runs: a count of what the compaction summary's rewrites lose, on C12's logs, with no model call.
+3. If fewer than 3 of 30 vanished lines read by hand are lost, the summarizer stays as it is. Otherwise S1, statements for
+   the summary, is built behind a setting that is off.
+4. A line dreaming ends leaves the page. There is no History section.
+5. The model's own prose is never a source for a fact about the code.
+
+**Consequences.** M0's rule gates an experiment, not a setting, so it has no registration. A page can't hold a conclusion
+that no single source states.

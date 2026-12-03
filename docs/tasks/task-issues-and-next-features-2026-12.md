@@ -13,7 +13,7 @@
 | #158 | closed; fixed in `e306319` | yes |
 | #279, #269, #236, #214 | open | yes |
 | `proposal-keyboard-nav-2026-12-01.md` | unbuilt; its six decisions are made (§2) | yes |
-| `proposal-statements-and-sources-2026-12-01.md` | unbuilt; five decisions open (§3) | yes |
+| `proposal-statements-and-sources-2026-12-01.md` | unbuilt; its five decisions are made (§3) | yes |
 
 ## 1. Issues: one pull request each
 
@@ -73,9 +73,7 @@ Decided by Francis, 2026-12-03 (§10 of the proposal):
 | 5 | approval letters in the app | only on a focused question |
 | 6 | K1 | now, ahead of the rest |
 
-- **First, the proposal itself:** record these in it and in `DECISIONS.md`. §6's 400 ms becomes 1 s, and its "closes the
-  mid-word case" becomes "makes it much less likely", since typing on past the wait still answers. §4's table is missing
-  Ctrl+S (steer) and Enter during a turn (queue a follow-up), both built since.
+- **Recorded** in the proposal and as ADR-009.
 - **K1 (S), next:** the 1 s wait, in the TUI.
 - **K0 (S):** the command table, `/help` from it, `/keys`, the `/` popup.
 - **K2 (S):** `pending` on `session/list`; a protocol change, so its own pull request with Swift types and a fixture.
@@ -83,11 +81,11 @@ Decided by Francis, 2026-12-03 (§10 of the proposal):
 
 K0 and K1 both change `internal/tui`, so they go one after the other.
 
-## 3. Waiting
+## 3. Statements and sources, and what waits
 
-- **`proposal-statements-and-sources-2026-12-01.md` §7, the owner's five decisions:** §3's wording into DESIGN §6.7 now;
-  whether to run M0; M0's stop rule (under 3 lost of 30 proposed); whether an ended line leaves the page or moves to a
-  History section; whether the model's prose is ever a source.
+- **`proposal-statements-and-sources-2026-12-01.md`:** decided 2026-12-03 (ADR-010), and its wording is in DESIGN §6.7.
+  Next is **M0** (S): count what the summary's rewrites lose on C12's logs, then read 30 vanished lines. Fewer than 3 lost
+  stops it there; otherwise S1.
 - **Interactive replay (`proposal-interactive-profile-2026-12.md` item 2):** the old logs lacked exact wire bytes, which
   #277 now records. It needs one or two real interactive sessions on current main, then `tools/replayinteractive`.
 
@@ -95,4 +93,4 @@ K0 and K1 both change `internal/tui`, so they go one after the other.
 
 1. T-B (#214), because it can end a real command.
 2. T-A1, T-A2 and T-A3, in any order or at once.
-3. The proposal's update, K1, then K0 and K2.
+3. M0, then K1, then K0 and K2.

@@ -1,6 +1,6 @@
 # Proposal: keyboard navigation for the TUI and the macOS app
 
-Status: **proposed**, 2026-12-01. Nothing here is built. Read at tack `fadadb9`.
+Status: **decided**, 2026-12-03 (§10; ADR-009). Nothing here is built. Read at tack `fadadb9`.
 
 ## 0. The question this answers
 
@@ -78,7 +78,8 @@ window manager is not taken. It exists because a browser tab has no windows, and
 
 | key | in the composer | status |
 |---|---|---|
-| Enter · Alt+Enter, Ctrl+J | send · new line | built |
+| Enter · Alt+Enter, Ctrl+J | send (during a turn: queue a follow-up) · new line | built |
+| Ctrl+S | steer the running turn with the composer's text | built |
 | Shift+Tab | change mode (auto asks first) | built |
 | Esc | close the popup, else end the turn | built |
 | PgUp, PgDn | scroll the transcript | built |
@@ -153,8 +154,9 @@ transcript's keys in the app are arrows, Space, Return and ⌘ chords, never bar
   allows anything, so ⌘↩ meant for the composer can never approve a command that appeared a moment before.
 - **In the TUI a question still takes its letters wherever focus is,** as built. There is one session on screen and
   the question is the thing waiting.
-- **A short wait before a question takes keys:** for its first 400 ms on screen, a question ignores a, s, d and e in
-  both clients, and shows that it is not ready. This closes the mid-word case in §1. In the TUI the time is the
+- **A short wait before a question takes keys:** for its first second on screen, a question ignores a, s, d and e in
+  both clients, and shows that it is not ready. This makes the mid-word case in §1 much less likely. It does not close it:
+  someone who types on past the second can still answer. In the TUI the time is the
   terminal layer's, as the in-flight clock's is, so the view stays a pure fold of events.
 - **A notification's Allow and Deny (§11.8) are unchanged.** They are a deliberate click on a named command.
 
@@ -192,6 +194,8 @@ K0 to K2 are independent of each other. K1 is product code that touches approval
 like any other.
 
 ## 10. Decisions for the owner
+
+Answered by Francis, 2026-12-03: the proposed choice on all but 3, where the wait is **fixed, about 1 s**.
 
 1. **The palette's key:** ⌘K (proposed), or ⇧⌘P as in VS Code.
 2. **Into the transcript, in the TUI:** Tab (proposed), or a chord such as Ctrl+T that leaves Tab free.
