@@ -77,7 +77,7 @@ func TestProbe(t *testing.T) {
 		{"absent", `no server "absent"`, false},
 	}
 	for _, c := range cases {
-		line, err := Probe(ctx, cfg, c.name, dir, false, nil)
+		line, err := Probe(ctx, cfg, c.name, dir, false, nil, nil)
 		got := line
 		if err != nil {
 			got = err.Error()
@@ -139,7 +139,7 @@ func TestProbeKindsAndRefusals(t *testing.T) {
 		{"ready-od", "serves q, window 16384 tokens", true},
 	}
 	for _, c := range cases {
-		line, err := Probe(ctx, cfg, c.name, dir, false, nil)
+		line, err := Probe(ctx, cfg, c.name, dir, false, nil, nil)
 		got := line
 		if err != nil {
 			got = err.Error()
@@ -154,7 +154,8 @@ func TestProbeKindsAndRefusals(t *testing.T) {
 }
 
 // TestProbeLoad: with load, a goinfer-child is started from a directory of its own (<name>-doctor, never the daemon's
-// <name>) and its model loaded, once; without load it is not started at all.
+// <name>) and its model loaded, once; without load it is not started at all. At warning memory pressure the model is not
+// loaded. The reading is the test's, so the machine's own does not matter (#269).
 func TestProbeLoad(t *testing.T) {
 	t.Setenv("TACK_FAKE_GOINFER", "1")
 	dir, err := os.MkdirTemp("/tmp", "tkload")
@@ -170,19 +171,31 @@ func TestProbeLoad(t *testing.T) {
 		"mac": {Kind: config.KindChild, Binary: os.Args[0], ModelPath: model, Model: "m", Ctx: 8192, Args: []string{"-backend", "cpu"},
 			IdleUnload: config.Duration{Duration: time.Hour}, IdleExit: config.Duration{Duration: time.Hour}},
 	}}
-	line, err := Probe(context.Background(), cfg, "mac", dir, false, nil)
+	line, err := Probe(context.Background(), cfg, "mac", dir, false, nil, nil)
 	if err != nil || !strings.Contains(line, "fit not checked") || !strings.Contains(line, "window unknown until it loads") {
 		t.Fatalf("no load: %q, %v", line, err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "goinfer")); !os.IsNotExist(err) {
 		t.Fatalf("no load, yet the child's directory exists: %v", err)
 	}
-	line, err = Probe(context.Background(), cfg, "mac", dir, true, nil)
+	at := func(p Pressure) func() (Pressure, error) { return func() (Pressure, error) { return p, nil } }
+	report := filepath.Join(dir, "goinfer", "mac-doctor", "fake.json")
+	if line, err := Probe(context.Background(), cfg, "mac", dir, true, nil, at(PressureWarning)); err == nil ||
+		!strings.Contains(err.Error(), "memory pressure is warning") {
+		t.Fatalf("a load at warning pressure: %q, %v; want it refused", line, err)
+	}
+	if b, err := os.ReadFile(report); err == nil {
+		var r fakeReport
+		if err := json.Unmarshal(b, &r); err != nil || r.Loads != 0 {
+			t.Fatalf("at warning pressure the model was loaded: %+v, %v", r, err)
+		}
+	}
+	line, err = Probe(context.Background(), cfg, "mac", dir, true, nil, at(PressureNormal))
 	if err != nil || line == "" {
 		t.Fatalf("load: %q, %v", line, err)
 	}
 	var r fakeReport
-	b, err := os.ReadFile(filepath.Join(dir, "goinfer", "mac-doctor", "fake.json"))
+	b, err := os.ReadFile(report)
 	if err != nil {
 		t.Fatalf("the load's child did not run from mac-doctor: %v", err)
 	}

@@ -99,7 +99,7 @@ func doctorChecks(cfg *config.Config, configDir, stateDir, ws string, load bool,
 					return "", fmt.Errorf("-load starts no model beside a daemon's: %s; stop it (tack daemon stop) or drop -load", why)
 				}
 			}
-			return models.Probe(ctx, cfg, name, stateDir, load, nil)
+			return models.Probe(ctx, cfg, name, stateDir, load, nil, nil)
 		}})
 	}
 	edit := editKit(stateDir, configDir, cfg.Sandbox.Read)
