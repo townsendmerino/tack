@@ -250,7 +250,7 @@ func (s *Session) run(ctx context.Context, command string, timeout time.Duration
 		case ctx.Err() != nil:
 			res.Stopped = "the command was cancelled and killed" + note
 		default:
-			return res, fmt.Errorf("shell: the child ended without a reply: %v", werr)
+			return res, fmt.Errorf("shell: the child ended without a reply: %v%s", werr, lastWords(res.Output))
 		}
 		res.Exit = -1
 		return res, nil
@@ -263,6 +263,22 @@ func (s *Session) run(ctx context.Context, command string, timeout time.Duration
 		res.Output += fmt.Sprintf("\n[… %d more bytes of output were not kept …]\n", out.dropped)
 	}
 	return res, nil
+}
+
+// lastWords is what a child that ended without a reply said, for the error: the line Go's runtime ends a crashed process
+// with, or else the output's last line. It is "" for a child that said nothing.
+func lastWords(out string) string {
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	said := lines[len(lines)-1]
+	for _, l := range lines {
+		if strings.HasPrefix(l, "fatal error: ") || strings.HasPrefix(l, "panic: ") {
+			said = l
+		}
+	}
+	if said == "" {
+		return ""
+	}
+	return ": " + said[:min(len(said), 300)]
 }
 
 // capped keeps the first max bytes written to it and counts the rest.
@@ -335,11 +351,12 @@ func run(req request, out io.Writer) reply {
 	err = r.Run(ctx, file)
 	ck.mu.Lock()
 	rep.Ran, rep.Wrote = ck.ran, ck.wrote
+	stopped := ck.stopped
 	ck.mu.Unlock()
 	var st interp.ExitStatus
 	switch {
-	case ck.stopped != "":
-		rep.Stopped, rep.Exit = ck.stopped, 126
+	case stopped != "":
+		rep.Stopped, rep.Exit = stopped, 126
 	case errors.As(err, &st):
 		rep.Exit = int(st)
 	case err != nil:
@@ -445,13 +462,13 @@ type checker struct {
 	engine   *perms.Engine
 	approved map[string]bool
 	runFlags map[string]bool
-	runs     map[string]int // how many times each text has run (perms.Approval.CoversAt)
 	cancel   func()
-	stopped  string
 
-	mu    sync.Mutex // a pipeline's stages run concurrently
-	ran   []Ran
-	wrote []string
+	mu      sync.Mutex     // guards what follows: pipeline stages and background jobs run concurrently
+	runs    map[string]int // how many times each text has run (perms.Approval.CoversAt)
+	stopped string
+	ran     []Ran
+	wrote   []string
 }
 
 func newChecker(req request) *checker {
@@ -473,9 +490,11 @@ func newChecker(req request) *checker {
 
 // stop ends the whole command line: the message is the reason, and the interpreter's context is cancelled.
 func (ck *checker) stop(format string, args ...any) error {
+	ck.mu.Lock()
 	if ck.stopped == "" {
 		ck.stopped = fmt.Sprintf(format, args...)
 	}
+	ck.mu.Unlock()
 	ck.cancel()
 	return interp.ExitStatus(126)
 }
@@ -555,8 +574,11 @@ func (ck *checker) exec(next interp.ExecHandlerFunc) interp.ExecHandlerFunc {
 			}
 		}
 		text := strings.Join(args, "\x00")
-		covered := ck.byUser() && ck.req.Scope.CoversAt(args, ck.runs[text])
+		ck.mu.Lock()
+		n := ck.runs[text] // read and counted as one step: no two runs of a text are the same run
 		ck.runs[text]++
+		ck.mu.Unlock()
+		covered := ck.byUser() && ck.req.Scope.CoversAt(args, n)
 		if err := ck.everyMode(why, ran, covered); err != nil {
 			return err
 		}
