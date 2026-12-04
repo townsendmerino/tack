@@ -327,6 +327,9 @@ that no single source states.
 **M0's result (owner, 2026-12-03).** 3 of 30 were lost, 2 of them to the summarizer's reply cap, which is since fixed. S1 is
 held until M0 is repeated on logs made with the fix (`docs/measurements/m0-summary-lines-2026-12-03.md`).
 
+**The repeat (owner, 2026-12-04).** 6 of 30 were lost with no reply cut off, so S1 goes ahead, behind a setting that is off.
+Its design is approved before it is built.
+
 ## ADR-011 — `tack` opens on a picker when the workspace has earlier sessions
 
 **Status:** decided 2026-12-03 (owner), and built (`internal/tui/picker.go`, `cmd/tack/pick.go`).
