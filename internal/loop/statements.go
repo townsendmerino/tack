@@ -42,7 +42,8 @@ var statementsSystem = "You keep the running summary of a coding session between
 	"\"add\" a line for every fact the assistant will need: under Done, each edit made, command run and its result; under Files, each " +
 	"file read or changed and what matters in it; under Decisions, each choice and why; under Constraints, each rule or limit " +
 	"found; under In progress, what it is doing now; under Next steps, each thing still to do. Most turns need several lines. " +
-	"\"change\" a line that is no longer right. \"end\" a line that no longer holds, such as a next step now done, and add what was done. " +
+	"\"change\" a line only to correct what it says of the same thing: the old text is gone, so a new fact is an add, never a change. " +
+	"\"end\" a line that no longer holds. When a next step is done, end it and add what was done under Done; never change it into that. " +
 	"Every line you do not name is kept as it is, so never repeat one. An empty list means no such change. The headings are " +
 	strings.Join(SummaryHeadings, ", ") + ". To change or end a line under " + strings.Join(quotedHeadings, " or ") +
 	", \"quote\" the words of the next turns that show it, exactly; elsewhere \"quote\" is \"\". " +
