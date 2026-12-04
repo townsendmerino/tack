@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -33,14 +34,19 @@ var summaryDropFirst = []string{"Done", "Files"}
 // quotedHeadings are the headings whose lines are changed or ended only with a quote from the turns just read.
 var quotedHeadings = []string{"Constraints", "Decisions"}
 
-// statementsSystem is the statements call's fixed system prompt: like summarySystem, it carries nothing per session.
+// statementsSystem is the statements call's fixed system prompt: like summarySystem, it carries nothing per session. It asks
+// for each heading's lines by name: asked only for what changed, a model adds a line or two and leaves the rest unsaid.
 var statementsSystem = "You keep the running summary of a coding session between a user and an assistant that uses tools. " +
-	"You are given the summary so far, its lines numbered, and the next turns. Call " + statementsTool + " once, with what those turns change: " +
-	"\"add\" a line for each new thing they did, found, decided or left open, under its heading; \"change\" a line that is no " +
-	"longer right; \"end\" a line that no longer holds, such as a next step now done. Every line you do not name is kept as " +
-	"it is, so never repeat one. An empty list means no such change. The headings are " + strings.Join(SummaryHeadings, ", ") + ". " +
-	"To change or end a line under " + strings.Join(quotedHeadings, " or ") + ", \"quote\" the words of the next turns that show it, " +
-	"exactly; elsewhere \"quote\" is \"\". Each line is one short sentence. Copy file paths, names, commands and error text exactly."
+	"The turns you are shown are then deleted, and the assistant goes on with only the summary: what it does not say is lost. " +
+	"You are given the summary so far, its lines numbered, and the next turns. Call " + statementsTool + " once. " +
+	"\"add\" a line for every fact the assistant will need: under Done, each edit made, command run and its result; under Files, each " +
+	"file read or changed and what matters in it; under Decisions, each choice and why; under Constraints, each rule or limit " +
+	"found; under In progress, what it is doing now; under Next steps, each thing still to do. Most turns need several lines. " +
+	"\"change\" a line that is no longer right. \"end\" a line that no longer holds, such as a next step now done, and add what was done. " +
+	"Every line you do not name is kept as it is, so never repeat one. An empty list means no such change. The headings are " +
+	strings.Join(SummaryHeadings, ", ") + ". To change or end a line under " + strings.Join(quotedHeadings, " or ") +
+	", \"quote\" the words of the next turns that show it, exactly; elsewhere \"quote\" is \"\". " +
+	"Each line is one sentence, without a number. Copy file paths, names, commands and error text exactly."
 
 // statementsSchema is update_summary's input. Every key is required, so a grammar-checked call always has all of them.
 var statementsSchema = func() json.RawMessage {
@@ -274,12 +280,16 @@ func (p bodyLines) fit(limit int) (bodyLines, int) {
 	return p, dropped
 }
 
+// shownNumber is a line's number as numbered writes it, which a reply can copy into its text.
+var shownNumber = regexp.MustCompile(`^\d+: `)
+
 // statementLine is a statement's text as one body line, a "- " item, or "" when it has none.
 func statementLine(text string) string {
 	t := strings.Join(strings.Fields(text), " ")
 	for _, mark := range []string{"- ", "* "} {
 		t = strings.TrimPrefix(t, mark)
 	}
+	t = shownNumber.ReplaceAllString(t, "")
 	if t == "" || t == "-" || t == "*" || strings.EqualFold(t, "(none)") {
 		return ""
 	}

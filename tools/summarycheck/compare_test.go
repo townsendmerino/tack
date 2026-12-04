@@ -115,6 +115,15 @@ func TestCompareWritesBothWaysOnTheLoggedStretches(t *testing.T) {
 	if l := file("kept-statements.txt"); !strings.Contains(l, "LINE: - stated one") || strings.Count(l, "LINE: ") != 1 {
 		t.Errorf("kept-statements.txt:\n%s", l)
 	}
+	if l := file("said-rewrite.txt"); strings.Count(l, "LINE: ") != 2 || !strings.Contains(l, "LINE: - rewrote two") || !strings.Contains(l, "- stated two") {
+		t.Errorf("said-rewrite.txt:\n%s", l)
+	}
+	if l := file("said-statements.txt"); strings.Count(l, "LINE: ") != 2 || strings.Count(l, "LINE: - stated one") != 1 { // kept by step 2, so new once
+		t.Errorf("said-statements.txt:\n%s", l)
+	}
+	if !strings.Contains(file("steps.jsonl"), `"name":"update_summary"`) {
+		t.Error("steps.jsonl lacks the replies")
+	}
 	if file("lost-statements.txt") != "" || file("kept-rewrite.txt") != "" || strings.Count(file("steps.jsonl"), "\n") != 4 {
 		t.Error("a line is in the wrong sample, or steps.jsonl lacks a step")
 	}
@@ -134,5 +143,13 @@ func TestPairLinesStayInTheirSession(t *testing.T) {
 	})
 	if n != 2 || len(gone) != 1 || gone[0].line != "- two" || len(kept) != 1 || kept[0].line != "- one" {
 		t.Errorf("%d lines, gone %v, kept %v", n, gone, kept)
+	}
+}
+
+// TestNewLinesStartAgainInEachSession: a line the last session ended with is new in the next one.
+func TestNewLinesStartAgainInEachSession(t *testing.T) {
+	steps := []step{{Session: "a", Step: 1, Body: withDone("- one")}, {Session: "b", Step: 1, Body: withDone("- one")}}
+	if got := newLines(steps, steps); len(got) != 2 {
+		t.Errorf("%d new lines, want 2: %v", len(got), got)
 	}
 }

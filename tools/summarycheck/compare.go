@@ -39,7 +39,8 @@ type step struct {
 	Step     int                  `json:"step"` // from 1
 	Way      string               `json:"way"`
 	Body     string               `json:"body"`
-	Turns    string               `json:"turns"` // what the summarizer read
+	Turns    string               `json:"turns"`   // what the summarizer read
+	Replies  []proto.ModelBlock   `json:"replies"` // what it answered
 	FellBack bool                 `json:"fell_back"`
 	Reason   string               `json:"reason,omitempty"`
 	Counts   loop.StatementCounts `json:"counts"`
@@ -57,8 +58,10 @@ type stretches struct {
 // runCompare is the mode -compare: M1 of docs/design/proposal-summary-statements-2026-12-04.md. It writes every summary of
 // each logged session with two or more again, both ways on the same model, each way updating its own body, on the
 // stretches the logged summaries covered. It writes out/steps.jsonl as it goes, and for each way a sample of the lines the
-// next summary lacks (lost-WAY.txt) and of the lines it kept (kept-WAY.txt), for a person to read: which of the first are
-// lost, and which of the second are stale. The counts alone are no verdict.
+// next summary lacks (lost-WAY.txt), of the lines it kept (kept-WAY.txt), and of the lines it first wrote, each with the other
+// way's summary of the same turns (said-WAY.txt), for a person to read: which of the first are lost, which of the second are
+// stale, and which of the third the other way never says. Without the last, a way that writes little would lose little. The
+// counts alone are no verdict.
 func runCompare(args []string, w io.Writer) int {
 	fl := flag.NewFlagSet("summarycheck -compare", flag.ContinueOnError)
 	fl.SetOutput(io.Discard)
@@ -143,9 +146,10 @@ func runCompare(args []string, w io.Writer) int {
 		}
 	}
 	fmt.Fprintf(w, "\n| way | lines with a next summary | absent from it | calls | output tokens | wall | fell back | added | changed | ended | dropped | unseen | evicted |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|\n")
-	for _, wy := range ways {
+	for i, wy := range ways {
 		gone, kept, lines := pairLines(steps[wy.name])
-		for name, sample := range map[string][]pairLine{"lost-": gone, "kept-": kept} {
+		said := newLines(steps[wy.name], steps[ways[1-i].name])
+		for name, sample := range map[string][]pairLine{"lost-": gone, "kept-": kept, "said-": said} {
 			if err := os.WriteFile(filepath.Join(*out, name+wy.name+".txt"), []byte(pairSample(sample, *n, *seed)), 0o644); err != nil {
 				return inconclusive(err.Error())
 			}
@@ -165,7 +169,7 @@ func runCompare(args []string, w io.Writer) int {
 		fmt.Fprintf(w, "| %s | %d | %d | %d | %d | %v | %d | %d | %d | %d | %d | %d | %d |\n", wy.name, lines, len(gone), t.Calls, t.Output,
 			(time.Duration(t.WallMS) * time.Millisecond).Round(time.Second), fell, c.Added, c.Changed, c.Ended, c.Dropped, c.Unseen, c.Evicted)
 	}
-	fmt.Fprintln(w, "\n"+gate.Verdict(gate.Inconclusive, fmt.Sprintf("summarycheck: lost-*.txt and kept-*.txt in %s are to be read (seed %d)", *out, *seed)))
+	fmt.Fprintln(w, "\n"+gate.Verdict(gate.Inconclusive, fmt.Sprintf("summarycheck: lost-*.txt, kept-*.txt and said-*.txt in %s are to be read (seed %d)", *out, *seed)))
 	return 2
 }
 
@@ -191,6 +195,7 @@ func writeStep(ctx context.Context, srv server.Server, wy way, model string, pri
 			return nil, err
 		}
 		r.Output += resp.Usage.OutputTokens
+		r.Replies = append(r.Replies, resp.Content...)
 		return resp, nil
 	}
 	start := time.Now()
@@ -307,14 +312,37 @@ func pairLines(steps []step) (absent, kept []pairLine, n int) {
 	return absent, kept, n
 }
 
-// pairSample is n of all, or all of them when there are fewer, drawn evenly by seed, each with the turns the next summary
-// read and its body.
+// newLines is the lines each of steps has and the one before it in its session lacks, each with the other way's body of the
+// same step (others, in the same order) as what it is read against.
+func newLines(steps, others []step) []pairLine {
+	var all []pairLine
+	for i, s := range steps {
+		before := map[string]bool{"": true, "(none)": true}
+		if i > 0 && steps[i-1].Session == s.Session {
+			for l := range strings.SplitSeq(steps[i-1].Body, "\n") {
+				before[fold(l)] = true
+			}
+		}
+		heading := ""
+		for l := range strings.SplitSeq(s.Body, "\n") {
+			if h, ok := strings.CutPrefix(l, "## "); ok {
+				heading = strings.TrimSpace(h)
+			} else if !before[fold(l)] {
+				all = append(all, pairLine{gone{s.Session, s.Step, heading, l, others[i].Body}, s.Turns})
+			}
+		}
+	}
+	return all
+}
+
+// pairSample is n of all, or all of them when there are fewer, drawn evenly by seed, each with the summary and the turns it is
+// read against.
 func pairSample(all []pairLine, n int, seed uint64) string {
 	var b strings.Builder
 	for i, at := range rand.New(rand.NewPCG(seed, 0)).Perm(len(all))[:min(n, len(all))] {
 		g := all[at]
-		fmt.Fprintf(&b, "=== %d. %s, summary %d to %d, under %q\nLINE: %s\nMARK: \nTHE NEXT SUMMARY:\n%s\n\nTHE TURNS IT READ:\n%s\n\n",
-			i+1, g.path, g.pair, g.pair+1, g.heading, g.line, g.later, g.turns)
+		fmt.Fprintf(&b, "=== %d. %s, summary %d, under %q\nLINE: %s\nMARK: \nREAD AGAINST THIS SUMMARY:\n%s\n\nAND THESE TURNS:\n%s\n\n",
+			i+1, g.path, g.pair, g.heading, g.line, g.later, g.turns)
 	}
 	return b.String()
 }
