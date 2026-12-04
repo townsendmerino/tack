@@ -245,6 +245,10 @@ type Run struct {
 	// It needs the server to list a thinking-off alias, or the summary is the user messages and anchors alone. Default
 	// off, and not an E1 arm setting until a screen registers it.
 	Summarize bool `toml:"summarize"`
+	// SummaryStatements has the summarizer answer with the lines to add, change or end, which tack applies, so a line it
+	// does not name stays (loop.Config.SummaryStatements; DESIGN §7.6, ADR-012). It needs summarize. Default off, and not
+	// an E1 arm setting.
+	SummaryStatements bool `toml:"summary_statements"`
 	// SummaryRetrieve re-retrieves after each summary: the summary's open threads are searched through ken, and the hits,
 	// within SummaryRetrieveShare percent of the window, become its last section (loop.Config.SummaryRetrieve; DESIGN
 	// §7.6, step 3). It needs summarize. Default off, and not an E1 arm setting until a screen registers it.
@@ -674,6 +678,9 @@ func (c *Config) validate() error {
 	}
 	if r.SummaryRetrieve && !r.Summarize {
 		return errors.New("run: summary_retrieve needs summarize: it re-retrieves after a summary")
+	}
+	if r.SummaryStatements && !r.Summarize {
+		return errors.New("run: summary_statements needs summarize: it is how the summary is written")
 	}
 	if k := c.Ken; k != nil {
 		if k.Mode == "" {

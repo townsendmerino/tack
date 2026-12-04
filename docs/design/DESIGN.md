@@ -1537,7 +1537,16 @@ the history reaches 70% of its budget, whichever comes first; the oldest half is
   - **An anchor list taken mechanically, with no model call:** paths, symbols, commit hashes and error strings,
     found by pattern in the turns being compacted and copied exactly, never paraphrased.
   - **Every user message kept word for word,** the task statement first.
-  - **Updated, not rewritten:** a later compaction gives the summarizer the previous summary to update.
+  - **Updated, not rewritten:** a later compaction gives the summarizer the previous summary to update. It still writes the
+    whole body each time, and a line it leaves out is lost (`docs/measurements/m0-summary-lines-2026-12-03.md`).
+  - **By statements** (`[run] summary_statements`, off by default, needs `summarize`; built, not yet checked against a model;
+    ADR-012; `internal/loop/statements.go`). The summarizer is shown the previous body with its lines numbered, and answers
+    with one forced tool call of lines to add, change or end. tack checks and applies them, and a line no statement names
+    stays, byte for byte.
+    - A change or an end under Constraints or Decisions needs a quote, word for word, from the turns just read. The goal can
+      be changed, not ended. A bad statement is dropped and counted.
+    - The body is limited to 6,000 bytes: the oldest Done lines go first, then the oldest Files lines, and no others.
+    - A call that fails keeps the body as the calls before it left it.
   - **A fallback when the summarizer fails** or returns something without the headings: a summary built from the
     anchor list and the user messages alone, so the step never drops turns with nothing in their place. A local
     `-fast` model is more likely to return junk than the hosted models Hermes uses.
@@ -2345,7 +2354,7 @@ and not adopted by a screen unless the row says so. `docs/design/p1-notes.md` ha
 | permissions and sandbox (§6.6) | modes, rules on parsed commands, `tackd shell` with its run-time check, the Seatbelt profile with escape tests, the read allowlist, the always-ask guard, redaction, the control-character escape, the short environment for commands, the prompt-text scan, the tripwire (`[guard] tripwire_threshold`, on at 3 unless the owner sets another; eval runs leave it off), repo trust for `.tack/config.toml` | — | one-spawn grants and the network proxy (P5); trusted hooks and MCP servers (P5) |
 | checkpoints (§6.8) | shadow-repository snapshots before `bash`, edit and write pre-images, `tack rewind` restoring files and forking the conversation | `snapshots` (on by default) | — |
 | instructions (§6.7) | head and sections of instruction files | `knowledge` (ADR-007), `section_search` | memory pins on code hashes; dreaming; skills, hooks, slash commands |
-| context (§7) | — | turn-1 injection (`inject_context`), the repo map (`repo_map`), masking (`mask_observations`, `compact_at_cliff`, `widen_repeats`), summarizing and re-retrieval (`summarize`, `summary_retrieve`) | the ledger and inspector; staleness (ken K3 is open); auto-context's modes; pinning what faults; the dead-weight trigger |
+| context (§7) | — | turn-1 injection (`inject_context`), the repo map (`repo_map`), masking (`mask_observations`, `compact_at_cliff`, `widen_repeats`), summarizing and re-retrieval (`summarize`, `summary_statements`, `summary_retrieve`) | the ledger and inspector; staleness (ken K3 is open); auto-context's modes; pinning what faults; the dead-weight trigger |
 | CLI and TUI (§10) | `tack run`, `daemon`, `serve`, `halt`, `resume`, `rewind`, `usage`, `eval`; the TUI: screen model and terminal layer (`internal/tui`, `tack` on a terminal) with inline approvals (a, s, d, and e to edit the rule), Esc to cancel, Enter during a run to queue a follow-up and Ctrl-S to steer (`/steer`, `/send`, `/drop`), `@` path completion, Shift+Tab to change mode (auto asks first), a multi-line composer, the start picker, `/` commands from one table, with a popup (`/help`, `/keys`, `/cancel`, `/release`, `/quit` or `/exit`, and one per pane; a bare `exit` or `quit` leaves too), and the todos, changes and inspector panes; `tack trust` | — | `/sessions` (the picker, opened while a session is on screen); `sessions`, `ctx`, `models`, `servers`, `doctor`, `acp` |
 | clients (§9.4, §11) | generated Swift protocol types | — | `internal/render`, `internal/acp`, the macOS app |
 | evaluation (§15) | E0, the E1 pilot and calibration runners (the pilot's `-screen` runs the P1 screen's two arms on one server), the task miner, `calreport`, the replay tools, `tools/p1screen` (the screen's read, as registered) | — | the P1 screen's record. The screen is registered (`docs/measurements/e1-full-run-p1-rule-registration-2026-11-16.md`, amended 2026-11-18, 2026-11-21 and 2026-11-22) and **ran on 2026-11-29 (night)**; its results are in `~/tack-runs/e1/p1-screen-2026-11-25/runs/results.jsonl` on the Mac (the directory is named for the registration date, not the run date). The record and the read are not written; this table states no verdict |

@@ -77,6 +77,7 @@ func TestLoadFailsLoudly(t *testing.T) {
 		"code_mode_hint without code_mode": {"[servers.a]\nkind = \"goinfer-remote\"\nurl = \"u\"\n[run]\ncode_mode_hint = true\n", "code_mode_hint needs code_mode"},
 		"a share over 50":                  {"[servers.a]\nkind = \"goinfer-remote\"\nurl = \"u\"\n[run]\nsummary_retrieve_share = 60\n", "summary_retrieve_share is 60"},
 		"a negative subagent budget":       {"[servers.a]\nkind = \"goinfer-remote\"\nurl = \"u\"\n[run]\nsubagent_requests = -1\n", "a budget is negative"},
+		"statements without summarize":     {"[servers.a]\nkind = \"goinfer-remote\"\nurl = \"u\"\n[run]\nsummary_statements = true\n", "summary_statements needs summarize"},
 		"retrieve without summarize":       {"[servers.a]\nkind = \"goinfer-remote\"\nurl = \"u\"\n[run]\nsummary_retrieve = true\n", "summary_retrieve needs summarize"},
 		"sandbox read relative":            {"[servers.a]\nkind = \"goinfer-remote\"\nurl = \"u\"\n[sandbox]\nread = [\"models\"]\n", "sandbox.read[0]"},
 		"sandbox read root":                {"[servers.a]\nkind = \"goinfer-remote\"\nurl = \"u\"\n[sandbox]\nread = [\"/\"]\n", "not ~ or a directory holding it"},
@@ -539,7 +540,7 @@ func TestRunFailuresNameTheProfile(t *testing.T) {
 		}
 		key := f.Tag.Get("toml")
 		extra := ""
-		if key == "summary_retrieve" {
+		if key == "summary_retrieve" || key == "summary_statements" {
 			extra = "summarize = true\n" // its own rule, profile or none
 		}
 		if key == "code_mode_hint" {

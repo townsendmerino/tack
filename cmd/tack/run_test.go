@@ -476,6 +476,33 @@ func TestRunSummaryRetrieveNeedsNoKen(t *testing.T) {
 	}
 }
 
+// TestRunSummaryStatements: [run] summary_statements reaches the loop from the config file: the summarizer's request forces
+// the update_summary call, and the logged summary has the line it adds.
+func TestRunSummaryStatements(t *testing.T) {
+	ws := t.TempDir()
+	os.WriteFile(filepath.Join(ws, "big.txt"), []byte(strings.Repeat("filler line of the big file\n", 300)), 0o644)
+	read := json.RawMessage(`{"path":"big.txt","offset":1,"limit":300}`)
+	grows := func(id string) goinfertest.Reply {
+		return goinfertest.Reply{Body: goinfertest.SSEWithReuse("tool_use", 7000, 0, 20, proto.ModelBlock{Type: "tool_use", ID: id, Name: "read", Input: read})}
+	}
+	script := goinfertest.NewScripted("m", 8000, grows("t1"), grows("t2"), grows("t3"), grows("t4"),
+		goinfertest.Calls("", "s1", "update_summary", `{"add":[{"heading":"Done","text":"read the filler"}],"change":[],"end":[]}`),
+		grows("t5"), goinfertest.Says("done"))
+	ts := httptest.NewServer(script)
+	defer ts.Close()
+	cfg := writeConfig(t, ts.URL)
+	f, _ := os.OpenFile(cfg, os.O_APPEND|os.O_WRONLY, 0)
+	fmt.Fprint(f, "summarize = true\nsummary_statements = true\n")
+	f.Close()
+	var stdout, stderr bytes.Buffer
+	if code := dispatch([]string{"run", "--json", "--config", cfg, "--workspace", ws, "read big.txt"}, &stdout, &stderr); code != exitOK {
+		t.Fatalf("exit %d: %s", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), `## Done\n- read the filler`) {
+		t.Fatalf("no summary written by statements:\n%s", stderr.String())
+	}
+}
+
 // TestRunSummaryRetrieveReadsTheCurrentCode: a file that matched when summary_retrieve's index opened and was changed
 // on disk after (here between two requests) comes back in the summary's section as it is now, not as it was at Open: the
 // section is "current code". This run is read-only, so it covers the hit-file sync only; a file the session wrote,
