@@ -86,7 +86,8 @@ K0 and K1 both change `internal/tui`, so they go one after the other.
 - **`proposal-statements-and-sources-2026-12-01.md`:** decided 2026-12-03 (ADR-010), and its wording is in DESIGN §6.7.
   **M0** (S) ran: 3 of 30 vanished lines were lost, 2 of them to the summarizer's reply cap, since fixed
   (`docs/measurements/m0-summary-lines-2026-12-03.md`). Repeated on 2026-12-04 on logs made with the fix: 6 of 30 lost, so
-  **S1** goes ahead, its design first.
+  **S1** was built behind its setting (ADR-012). **M1** then ran, and its rule says drop
+  (`docs/measurements/m1-summary-statements-2026-12-04.md`); removing S1 waits on the owner.
 - **Interactive replay (`proposal-interactive-profile-2026-12.md` item 2):** the old logs lacked exact wire bytes, which
   #277 now records. It needs one or two real interactive sessions on current main, then `tools/replayinteractive`.
 
