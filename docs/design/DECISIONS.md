@@ -344,3 +344,17 @@ Its design is approved before it is built.
 
 **Consequences.** Opening an idle `auto` session moves it to `ask` for every screen on it. `pending` rarely shows in the
 picker: a question ends when its last watcher leaves, so one is open only in a session another screen has.
+
+## ADR-012 — The summarizer writes statements, and tack applies them (S1)
+
+**Status:** decided 2026-12-04 (owner). Not built yet. The reasons are in
+`docs/design/proposal-summary-statements-2026-12-04.md`.
+
+**Decision.** Behind `[run] summary_statements`, off by default, a summarizer call answers with lines to add, change or end,
+and tack edits the body. A line no statement names stays, byte for byte.
+1. The body is limited to 6,000 bytes. Over it, the oldest "Done" lines go, then the oldest "Files" lines, and no others.
+2. A `change` or `end` under "Constraints" or "Decisions" quotes the turns just read, word for word, and code checks it.
+   Elsewhere no quote is needed. "Goal" can be changed, not ended.
+3. A new line naming a path or symbol tack has not seen is counted, not dropped.
+
+**Consequences.** Lines can now stay too long instead of vanishing, so M1 counts stale lines as well as lost ones.
