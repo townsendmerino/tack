@@ -107,7 +107,11 @@ func (s *Session) summarize(ctx context.Context, srv server.Server, next int, ca
 		s.tokens += computedTokens(u)
 		return resp, nil
 	}
-	sum := Summarize(ctx, send, s.fastModel(ctx, srv), prior, stretch, s.body)
+	write := Summarize
+	if s.cfg.SummaryStatements {
+		write = SummarizeStatements
+	}
+	sum := write(ctx, send, s.fastModel(ctx, srv), prior, stretch, s.body)
 	switch {
 	case logErr != nil:
 		return spent, summaryUnchanged, logErr

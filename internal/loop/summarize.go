@@ -45,10 +45,16 @@ type Summary struct {
 	Text string
 	// Body is the part under SummaryHeadings, the next compaction's previous body; "" when there has never been one.
 	Body string
-	// FellBack says the summarizer's text was not used, and Reason why.
+	// FellBack says the summarizer's text was not used, or by statements that a call failed and the rest were not made, and
+	// Reason why.
 	FellBack bool
 	Reason   string
+	// Statements is what became of SummarizeStatements' statements; zero from Summarize.
+	Statements StatementCounts
 }
+
+// noSummaryModel is a Summary's Reason when there is no summarizing model.
+const noSummaryModel = "no summarizing model: the server lists no thinking-off alias"
 
 // SummarySend sends one summarizer request and returns the reply: a server's Stream, or the live loop's, which logs
 // the request and its usage (Session.summarize).
@@ -70,7 +76,7 @@ func Summarize(ctx context.Context, send SummarySend, model string, prior, stret
 		return Summary{Text: summaryText(all, previous), Body: previous, FellBack: true, Reason: reason}
 	}
 	if model == "" {
-		return keep("no summarizing model: the server lists no thinking-off alias")
+		return keep(noSummaryModel)
 	}
 	body := previous
 	for i, chunk := range summaryChunks(stretch) {

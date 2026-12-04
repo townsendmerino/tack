@@ -347,7 +347,7 @@ picker: a question ends when its last watcher leaves, so one is open only in a s
 
 ## ADR-012 — The summarizer writes statements, and tack applies them (S1)
 
-**Status:** decided 2026-12-04 (owner). Not built yet. The reasons are in
+**Status:** decided 2026-12-04 (owner). Built (`internal/loop/statements.go`); M1 has not run. The reasons are in
 `docs/design/proposal-summary-statements-2026-12-04.md`.
 
 **Decision.** Behind `[run] summary_statements`, off by default, a summarizer call answers with lines to add, change or end,

@@ -108,6 +108,9 @@ type Config struct {
 	// has reached 75% of the window and masking cannot bring it under, the oldest half of the turns before the last 3
 	// requests become one summary message, written by the model's thinking-off alias. Off, no summary is made.
 	Summarize bool
+	// SummaryStatements has the summarizer answer with the lines to add, change or end, which code applies, in place of
+	// writing the whole body again (statements.go; DESIGN §7.6). It needs Summarize.
+	SummaryStatements bool
 	// History says the session has the history tool (tools.Options.History): masked stubs then name it, with the
 	// request number to give it, and a summary's header says the turns it replaced can be fetched with it. Off, the
 	// stubs and the header are as they were, so a session without the tool is told of nothing it cannot call.
