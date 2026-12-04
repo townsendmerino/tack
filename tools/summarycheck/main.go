@@ -15,6 +15,11 @@
 // With -lines first, it calls no server and counts what logged summaries lose from one to the next (runLines):
 //
 //	go run ./tools/summarycheck -lines -logs DIR -out FILE [-sample 30] [-seed 1]
+//
+// With -compare first, it writes logged sessions' summaries again both ways, whole and by statements, and samples the
+// lines each way lost and kept, for reading (runCompare):
+//
+//	go run ./tools/summarycheck -compare -server URL [-key FILE] [-model ID] -logs DIR -out DIR [-sample 30] [-seed 1]
 package main
 
 import (
@@ -50,6 +55,9 @@ type session struct {
 func run(args []string, w io.Writer) int {
 	if len(args) > 0 && args[0] == "-lines" {
 		return runLines(args[1:], w)
+	}
+	if len(args) > 0 && args[0] == "-compare" {
+		return runCompare(args[1:], w)
 	}
 	fl := flag.NewFlagSet("summarycheck", flag.ContinueOnError)
 	fl.SetOutput(io.Discard)
