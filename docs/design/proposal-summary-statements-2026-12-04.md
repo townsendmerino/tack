@@ -1,7 +1,8 @@
 # Proposal: S1, the summarizer writes statements
 
 Status: **decided**, 2026-12-04 (Francis: the proposed choice on all three; ADR-012). Built, behind its setting;
-M1 has not run. It settles what
+M1 ran the same day and its rule says drop (`docs/measurements/m1-summary-statements-2026-12-04.md`); removing it waits on the
+owner. This settles what
 `proposal-statements-and-sources-2026-12-01.md` §4 left open, after M0's repeat found 6 of 30 vanished lines lost
 (`docs/measurements/m0-summary-lines-2026-12-03.md`).
 

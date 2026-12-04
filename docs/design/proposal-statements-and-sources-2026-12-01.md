@@ -1,8 +1,8 @@
 # Proposal: statements, checked sources and evidence for what tack's models write down
 
 Status: **decided**, 2026-12-03 (§7; ADR-010). §3's text is in DESIGN §6.7. M0 has run
-(`docs/measurements/m0-summary-lines-2026-12-03.md`), and its repeat says to build S1, whose own design comes first.
-DESIGN §7.6 is unchanged until then. Nothing here is built. Read at tack `6dc5c93`.
+(`docs/measurements/m0-summary-lines-2026-12-03.md`), and its repeat said to build S1 (ADR-012). S1 is built
+behind its setting, and M1's rule says drop it (`docs/measurements/m1-summary-statements-2026-12-04.md`). Read at tack `6dc5c93`.
 
 ## 0. The question this answers
 
@@ -134,8 +134,8 @@ kept word for word, the triggers, re-retrieval, the fallback (§7.6). No protoco
 |---|---|---|---|
 | D1 | §3's text into DESIGN §6.7 | docs | on the owner's yes |
 | M0 | the count on C12's logs | S, no model, no machine time to speak of | done 2026-12-03; repeated on new logs 2026-12-04 |
-| S1 | statements for the summary, behind its setting | M | next: M0's repeat found loss; its design first |
-| M1 | S1 against today's summarizer on logged stretches | S, tier 1 | with S1 |
+| S1 | statements for the summary, behind its setting | M | built behind its setting; M1's rule says drop |
+| M1 | S1 against today's summarizer on logged stretches | S, tier 1 | done 2026-12-04: drop (`docs/measurements/m1-summary-statements-2026-12-04.md`) |
 | — | dreaming itself | as §6.7 already orders it | unchanged |
 
 ## 7. Decisions for the owner
