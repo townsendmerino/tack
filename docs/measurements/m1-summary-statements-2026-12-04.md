@@ -32,8 +32,10 @@ It is not a pass-rate screen: whatever it says, `summarize` and `summary_stateme
 ## Result
 
 Run 2026-12-04, 08:05 to 10:01 PST on nobara: 12 sessions, 71 summaries, each written both ways, no failed job. Read the same
-day. **The registered rule says drop:** the statements' lost rate is not below the rewriting's. Removing the code is the
-owner's decision.
+day. **The registered rule says drop:** the statements' lost rate is not below the rewriting's.
+
+**The owner's decision, the same day:** the code is kept as an opt-in. `summary_statements` stays off by default and in no
+profile. The rule's reading above is unchanged.
 
 | | rewriting | statements |
 |---|---|---|
