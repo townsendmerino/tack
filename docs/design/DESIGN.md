@@ -1539,10 +1539,11 @@ the history reaches 70% of its budget, whichever comes first; the oldest half is
   - **Every user message kept word for word,** the task statement first.
   - **Updated, not rewritten:** a later compaction gives the summarizer the previous summary to update. It still writes the
     whole body each time, and a line it leaves out is lost (`docs/measurements/m0-summary-lines-2026-12-03.md`).
-  - **By statements** (`[run] summary_statements`, off by default, needs `summarize`; built; M1's rule says
-    drop, `docs/measurements/m1-summary-statements-2026-12-04.md`, and removing it waits on the owner; ADR-012; `internal/loop/statements.go`). The summarizer is shown the previous body with its lines numbered, and answers
-    with one forced tool call of lines to add, change or end. tack checks and applies them, and a line no statement names
-    stays, byte for byte.
+  - **By statements** (`[run] summary_statements`, off by default and in no profile, needs `summarize`; ADR-012;
+    `internal/loop/statements.go`). M1's rule said drop (`docs/measurements/m1-summary-statements-2026-12-04.md`), and the
+    owner kept it as an opt-in. The summarizer is shown the previous body with its lines numbered, and answers with one
+    forced tool call of lines to add, change or end. tack checks and applies them, and a line no statement names stays,
+    byte for byte.
     - A change or an end under Constraints or Decisions needs a quote, word for word, from the turns just read. The goal can
       be changed, not ended. A bad statement is dropped and counted.
     - The body is limited to 6,000 bytes: the oldest Done lines go first, then the oldest Files lines, and no others.

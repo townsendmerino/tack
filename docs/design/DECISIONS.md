@@ -348,7 +348,8 @@ picker: a question ends when its last watcher leaves, so one is open only in a s
 ## ADR-012 — The summarizer writes statements, and tack applies them (S1)
 
 **Status:** decided 2026-12-04 (owner). Built (`internal/loop/statements.go`). M1 ran the same day and its
-rule says drop (`docs/measurements/m1-summary-statements-2026-12-04.md`); whether to remove it is the owner's, not yet decided.
+rule says drop (`docs/measurements/m1-summary-statements-2026-12-04.md`). **Kept as an opt-in** (owner, 2026-12-04): the
+code and its setting stay, off by default and in no profile.
 The reasons are in `docs/design/proposal-summary-statements-2026-12-04.md`.
 
 **Decision.** Behind `[run] summary_statements`, off by default, a summarizer call answers with lines to add, change or end,
