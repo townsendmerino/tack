@@ -60,6 +60,23 @@ func TestStatementsEditTheBody(t *testing.T) {
 	}
 }
 
+// TestAShownLineNumberIsNotKept: a reply that writes a line as it was shown one, its number first, does not put the number in
+// the body, nor make a line the body has look new.
+func TestAShownLineNumberIsNotKept(t *testing.T) {
+	var n StatementCounts
+	got := apply(t, `{"add":[{"heading":"Done","text":"6: Ran the tests"},{"heading":"Done","text":"- 12: Read edit.go:80: the flag"},
+		{"heading":"Next steps","text":"4: renameFile drops the mode"}],"change":[{"line":5,"quote":"","text":"5: Reviewing the fix"}],"end":[]}`,
+		oldBody, stretchText, &n)
+	for _, l := range []string{"\n- Ran the tests\n", "\n- Read edit.go:80: the flag\n", "\n- Reviewing the fix\n"} {
+		if !strings.Contains(got, l) {
+			t.Errorf("the body lacks %q:\n%s", l, got)
+		}
+	}
+	if n.Added != 2 || n.Changed != 1 || n.Dropped != 1 {
+		t.Errorf("counts %+v", n)
+	}
+}
+
 // TestABadStatementIsDroppedAndCounted: each bad statement, alone, leaves the body the same bytes and is counted once.
 func TestABadStatementIsDroppedAndCounted(t *testing.T) {
 	for name, in := range map[string]string{
