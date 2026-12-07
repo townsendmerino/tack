@@ -134,7 +134,8 @@ Not measured, and what the decision turns on:
    reported that the profile's settings kept every request under 90% of the window; that reading is withdrawn, because it
    rested on a defect in the tool's prompt fit. With the defect fixed, arm A does not reproduce either log's turn endings, so
    by the replay's own registered check no arm B row is read. The log does not hold each request's wire bytes, which the
-   replay needs; recording them in `request.sent` and replaying newer sessions would make the question answerable. Nothing is
+   replay needs; recording them in `request.sent` (#277) and replaying newer sessions would make the question answerable.
+   `tools/drivesessions` records such sessions from scripted conversations, so none waits on the owner's time. Nothing is
    said about quality or time in any case.
 
 3. **A measured interactive screen is a separate decision.** It would be multi-turn (for example three scripted turns on

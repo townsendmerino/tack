@@ -1,0 +1,18 @@
+# The daemon config for tools/drivesessions on the owner's Mac: the owner's model server, with a state directory of its
+# own so the driven sessions never mix with his, and bundle-v1, so the replay reads each log as its arm A.
+# Copy it, change state_dir if you like, and pass the copy as -config.
+main = "nobara"
+state_dir = "~/tack-runs/drive/state"
+
+[servers.nobara]
+kind = "goinfer-remote"
+url = "http://nobara:8091"   # the server's address: copy it from your own config.toml
+token_file = "~/.config/tack/serve-api-key"
+on_demand = true
+start = ["ssh", "nobara", "~/tack-runs/bin/tack-efc2eba", "serve", "-detach"]
+
+[ken]
+mode = "bm25"
+
+[run]
+profile = "bundle-v1"
