@@ -1,0 +1,43 @@
+# drivesessions suite v1: the conversations a person might have with tack in plan mode, for logs that
+# tools/replayinteractive can replay (read, glob, grep, search and symbol only). Each conversation is one session; each
+# line under it is one turn, sent after the turn before it ends. Later turns lean on earlier answers, so history builds
+# up as it did in the two sessions of 2026-11-30 (docs/design/proposal-interactive-profile-2026-12.md §1).
+#
+# The repos are the owner's checkouts on the Mac; the driver clones each at its rev and never touches the original.
+# A new suite is a new file (suite-v2.txt), so a manifest always names the prompts it ran.
+
+== ken-search-path
+repo ~/tmcode/ken
+rev 0a7eebfb027ec18e2a6c4e394d8cf395cfb90b2c
+Walk me through what happens when ken answers a search request, from the entry point to the ranked results. Name the files and functions.
+Where is the BM25 part of that scored, and how are its scores combined with the other signals?
+What happens when the index is stale, for example after files change on disk? Show me the code that decides.
+If I wanted search results to prefer files changed recently, where would that change go and what would it touch? Give me a plan, not code.
+Which tests would that plan need to change or add?
+
+== goinfer-request-life
+repo ~/tmcode/goinfer
+rev f655bb85a628da66252aacc24ada7dbe28501f64
+How does goinfer's server handle one /v1/messages request? Trace it from the HTTP handler to the first token streamed back.
+How does it decide how much of the prompt it can reuse from the KV cache of an earlier request?
+What evicts a cached prefix, and when? Point me at the code.
+Earlier you described reuse. Is there anything that would make two identical requests reuse nothing? Check the code rather than guessing.
+Summarize the three most likely reasons a long conversation would see a full re-prefill after a pause of several minutes.
+
+== aikit-bm25
+repo ~/tmcode/aikit
+rev 6ade240737d7079624801431f6766426b35e5836
+What does the bm25 package do, and what is its public API?
+How does it tokenize text? Are code identifiers like camelCase or snake_case split?
+How are documents added and removed, and is that safe to call from several goroutines?
+Find every package in this repo that uses bm25 and say what each uses it for.
+
+== tack-compaction
+repo ~/tmcode/tack
+rev 2e78a5fa2d53d52aa7cf863504d3c574d0e8a176
+How does tack decide that a session's history is too big for the window, and what does it do then?
+Show me where observation masking happens and what a masked result looks like to the model.
+How does the summarizer get the turns it summarizes, and what is it told to write?
+The design says user messages are kept word for word through a compaction. Find the code that guarantees it.
+If a summary drops a file path the user mentioned, what would the model see in the next request? Walk through it.
+What would you change first to make compaction cheaper on a slow server? A plan, not code.

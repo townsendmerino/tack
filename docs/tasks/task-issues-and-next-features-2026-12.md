@@ -90,7 +90,9 @@ K0 and K1 both change `internal/tui`, so they go one after the other.
   (`docs/measurements/m1-summary-statements-2026-12-04.md`); the owner kept it as an
   opt-in, off by default (2026-12-04). Nothing more is planned for it.
 - **Interactive replay (`proposal-interactive-profile-2026-12.md` item 2):** the old logs lacked exact wire bytes, which
-  #277 now records. It needs one or two real interactive sessions on current main, then `tools/replayinteractive`.
+  #277 now records. `tools/drivesessions` makes the sessions: it plays a person through the scripted conversations in
+  its `suite-v1.txt`, in plan mode under `bundle-v1`, on a daemon of its own. Then `tools/replayinteractive`, whose
+  known defects (its package doc) are fixed first.
 
 ## 4. Order
 
