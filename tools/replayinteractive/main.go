@@ -10,30 +10,31 @@
 //   - A is the bundle's window-relevant settings (fit_window, stop_repeats, result_notes);
 //   - B is A plus lean_results, mask_observations and summarize.
 //
-// The scripted server reports a request's prompt as an affine function of its wire bytes, fitted to the log's recorded
-// prompts from arm A at the recorded window (fitPrompt), and answers the summarizer with a fixed-size body carrying the
-// summary headings. Time and the KV cache are not replayed.
+// The scripted server reports a request's prompt as an affine function of its wire bytes (fitPrompt), and answers the
+// summarizer with a fixed-size body carrying the summary headings. Time and the KV cache are not replayed.
 //
-//	go run ./tools/replayinteractive [-windows 16384,32768] [-recorded N,N] [-root DIR] [-summary-bytes 3270] SESSION...
+//   - The prompt map: a log whose request.sent events carry bytes (tack after #277) is fitted on its own (bytes,
+//     prompt) pairs, and the first message is padded so the replay's first request has the log's bytes: the log's
+//     carried the instruction head (fitMeasured). An older log is fitted from arm A's replay at the recorded window, with
+//     the padding chosen by search (fitFor). Either way a line whose slope is outside [minSlope, maxSlope], or whose
+//     intercept is negative, is replaced by a bounded ratio fit, and the report says so.
+//   - Pairing: a replayed request is paired with the log's by its place in its turn, which is the same request only
+//     when the turn sent as many requests as the log's (aligned). A turn that did not is left out of the fit and the
+//     residuals, and named.
+//   - The script running out: a turn that asks for more requests than the log recorded is answered "done" as
+//     end_turn; that ending is the replay's, not a model's, and the turn is marked (result.ranOut).
+//   - search and symbol: run on ken over the workspace in the mode the -ken flag names (bm25, as the driven daemon ran),
+//     loading the snapshot the daemon left there, so they search the index the session searched.
+//   - The validity check: arm A at the recorded window against the log: the same ending and the same number of
+//     requests in every turn, and no turn past its script. Only then are arm B's rows printed.
 //
-// A SESSION is a session directory or its events.jsonl; -recorded gives each session's recorded window, in order.
+// Usage:
 //
-// Known defects: fix these before reusing this tool for a reading. The record
-// (docs/measurements/e1-interactive-replay-2026-12-01.md) is "no answer", so they were left as found.
+//	go run ./tools/replayinteractive [-windows 16384,32768] -recorded N,N [-root DIR] [-ken bm25|off] SESSION...
 //
-//   - fitOLS guards only a zero variance of the bytes. It does not bound the slope or the intercept, so a fit on a few
-//     nearly collinear requests can give a negative or absurd slope, and every prompt estimate then follows it. The first
-//     session's map is the one-point fallback for this reason.
-//   - A replay's requests are paired with the log's recorded requests by position (turn, then index within the turn), in
-//     fitFor, checkValidity and historyMatches. When a replay turn ends sooner or later than the log's, or sends a different
-//     number of requests, the pairs are no longer the same request, and the residuals and the fit read mismatched rows.
-//   - When a turn asks for more requests than the script holds, the scripted server answers "done" as end_turn
-//     (scripted.ServeHTTP). That is not a model's reply: the turn's ending, and an arm B's "ended normally" at the end of a
-//     script, are the script running out and not a finding.
-//   - checkValidity compares the turns' endings only, not how many requests each turn took, so a turn that runs past its script
-//     (answered by the synthetic end_turn above) can pass the check.
-//   - The usage line above names a -summary-bytes flag that does not exist; the summary's size is the constant
-//     summaryBodyBytes.
+// A SESSION is a session directory or its events.jsonl; -recorded gives each session's recorded window, in order. Logs
+// for it come from tools/drivesessions. The record of its first use, on two logs with no bytes, is
+// docs/measurements/e1-interactive-replay-2026-12-01.md: "no answer".
 package main
 
 import (
@@ -54,6 +55,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/townsendmerino/aikit/chunk/treesitter/v2"
+	"github.com/townsendmerino/aikit/v2/chunk"
+
+	"github.com/townsendmerino/tack/internal/kensearch"
 	"github.com/townsendmerino/tack/internal/loop"
 	"github.com/townsendmerino/tack/internal/models"
 	"github.com/townsendmerino/tack/internal/proto"
@@ -71,8 +76,9 @@ const maxOutputTokens = 2048
 
 // replayable are the tools whose logged calls the replay may run. It runs them for real, against a checkout, with no
 // permission engine in the way, so only tools that cannot change anything are allowed: the read-only file tools, and the
-// two ken tools (search, symbol), which the replay has no index for and so answers with an error result. A log with any
-// other call (bash, edit, write, task, a tool that reaches a network) is refused whole, naming the tool.
+// two ken tools (search, symbol), run on ken over the workspace (-ken, the logged daemon's mode; off answers them with
+// an error result). A log with any other call (bash, edit, write, task, a tool that reaches a network) is refused whole,
+// naming the tool.
 var replayable = map[string]bool{"read": true, "glob": true, "grep": true, "search": true, "symbol": true}
 
 // recReq is one recorded conversation request: its reply, and what the server reported for it.
@@ -81,6 +87,7 @@ type recReq struct {
 	stop    string
 	prompt  int
 	output  int
+	bytes   int   // the request body's wire bytes, from request.sent (0 in logs made before it recorded them)
 	results []int // the byte sizes of the results of this request's tool calls, in call order
 }
 
@@ -98,6 +105,21 @@ type recSession struct {
 	turns []recTurn
 }
 
+// measured reports whether every recorded request carries its wire bytes, so the prompt map can be fitted on the log
+// alone (fitFor).
+func (s *recSession) measured() bool {
+	n := 0
+	for _, t := range s.turns {
+		for _, q := range t.reqs {
+			if q.bytes <= 0 {
+				return false
+			}
+			n++
+		}
+	}
+	return n > 0
+}
+
 // readSession parses a session's events.jsonl.
 func readSession(path string) (*recSession, error) {
 	if fi, err := os.Stat(path); err == nil && fi.IsDir() {
@@ -109,6 +131,7 @@ func readSession(path string) (*recSession, error) {
 	}
 	s := &recSession{id: filepath.Base(filepath.Dir(path))}
 	calls := map[string][2]int{} // tool call id -> request index in its turn, call order
+	sent := map[int]int{}        // request number -> its wire bytes
 	var cur *recTurn
 	for line := range bytes.SplitSeq(b, []byte("\n")) {
 		if len(bytes.TrimSpace(line)) == 0 {
@@ -125,6 +148,10 @@ func readSession(path string) (*recSession, error) {
 		switch p := v.(type) {
 		case proto.SessionCreated:
 			s.root = p.Workspace
+		case proto.RequestSent:
+			if p.Request >= 1 {
+				sent[p.Request] = p.Bytes
+			}
 		case proto.UserMessage:
 			var t strings.Builder
 			for _, c := range p.Content {
@@ -136,7 +163,7 @@ func readSession(path string) (*recSession, error) {
 			if cur == nil || p.Request < 1 {
 				continue
 			}
-			cur.reqs = append(cur.reqs, recReq{reply: p.Content, stop: p.StopReason})
+			cur.reqs = append(cur.reqs, recReq{reply: p.Content, stop: p.StopReason, bytes: sent[p.Request]})
 			n := 0
 			for _, blk := range p.Content {
 				if blk.Type == "tool_use" {
@@ -172,12 +199,24 @@ func readSession(path string) (*recSession, error) {
 
 // fitPrompt is the affine map from a request's wire bytes to its prompt tokens: tokens = Intercept + Slope*bytes. The
 // intercept stands for what the replay's request lacks that the log's had (the instruction head).
-type fitPrompt struct{ Intercept, Slope float64 }
+type fitPrompt struct {
+	Intercept, Slope float64
+	// Bounded marks a map that is fitRatio's fallback, not the least-squares line.
+	Bounded bool
+}
 
 func (f fitPrompt) tokens(bytes int) int { return max(1, int(f.Intercept+f.Slope*float64(bytes)+0.5)) }
 
+// minSlope and maxSlope bound a fitted rate of tokens per byte. Code, prose and JSON fall well inside them; a line
+// outside them was fitted on too few or too collinear points to trust.
+const (
+	minSlope = 0.1
+	maxSlope = 0.6
+)
+
 // fitOLS is the least-squares line through (bytes, tokens) points; with fewer than two distinct x it returns slope 1/4
-// through the mean, the rate for English and code.
+// through the mean, the rate for English and code. A line whose slope is outside [minSlope, maxSlope], or whose
+// intercept is below zero, is replaced by fitRatio.
 func fitOLS(xs, ys []float64) fitPrompt {
 	n := float64(len(xs))
 	if n == 0 {
@@ -192,7 +231,21 @@ func fitOLS(xs, ys []float64) fitPrompt {
 		return fitPrompt{Intercept: sy/n - 0.25*sx/n, Slope: 0.25}
 	}
 	slope := (n*sxy - sx*sy) / d
-	return fitPrompt{Intercept: (sy - slope*sx) / n, Slope: slope}
+	f := fitPrompt{Intercept: (sy - slope*sx) / n, Slope: slope}
+	if f.Slope < minSlope || f.Slope > maxSlope || f.Intercept < 0 {
+		return fitRatio(sx, sy)
+	}
+	return f
+}
+
+// fitRatio is the line through the origin and the points' totals, with its slope held to [minSlope, maxSlope]: the
+// fallback when a least-squares line is not believable. Bounded marks it.
+func fitRatio(sx, sy float64) fitPrompt {
+	slope := 0.25
+	if sx > 0 {
+		slope = sy / sx
+	}
+	return fitPrompt{Slope: min(max(slope, minSlope), maxSlope), Bounded: true}
 }
 
 // scripted is the stand-in goinfer: it replays one turn's recorded replies, and reports a prompt from the request's bytes.
@@ -207,12 +260,13 @@ type scripted struct {
 	turn          []recReq
 	idx           int
 	bytes         []int // the wire bytes of each conversation request of the current turn
+	ranOut        int   // conversation requests of the current turn that came after its last recorded reply
 }
 
 func (s *scripted) setTurn(t []recReq) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.turn, s.idx, s.bytes = t, 0, nil
+	s.turn, s.idx, s.bytes, s.ranOut = t, 0, nil, 0
 }
 
 func (s *scripted) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -253,6 +307,8 @@ func (s *scripted) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			fmt.Fprint(w, goinfertest.SSEWithReuse(stop, in, 0, rr.output, rr.reply...))
 			return
 		}
+		// The script has no reply left: this end_turn is the replay's, not a model's, and the turn is marked (result.ranOut).
+		s.ranOut++
 		fmt.Fprint(w, goinfertest.SSEWithReuse("end_turn", in, 0, 1, proto.ModelBlock{Type: "text", Text: "done"}))
 	default:
 		w.WriteHeader(404)
@@ -415,6 +471,9 @@ type result struct {
 	notShown int
 	fast     int     // summarizer requests the scripted server answered
 	finished [][]int // per turn, the byte size of each tool result the loop produced, in order
+	// ranOut is, per turn, whether the turn asked for more requests than the log recorded, so that its ending is the
+	// script running out (scripted.ServeHTTP) and not a finding.
+	ranOut []bool
 }
 
 // replayOpt is what a replay takes beyond the session, arm and window.
@@ -425,6 +484,15 @@ type replayOpt struct {
 	// cutAsRecorded gives a recorded max_tokens reply as recorded. The default gives one the log's server cut at the window
 	// as a finished reply where the replay's window has room (scripted.ServeHTTP).
 	cutAsRecorded bool
+	// search, when set, runs the search and symbol calls (ken over the workspace, as the logged session had it). Without
+	// it they are answered with an error result, as the replay's first version answered them.
+	search tools.Searcher
+}
+
+// with is o with the prompt map f and the padding pad.
+func (o replayOpt) with(f fitPrompt, pad int) replayOpt {
+	o.fit, o.pad = f, pad
+	return o
 }
 
 // replay runs one session under one arm and window.
@@ -452,7 +520,10 @@ func replay(ctx context.Context, rs *recSession, root string, a arm, window int,
 	defer ts.Close()
 	res := &result{arm: a, window: window}
 	turn := 0
-	opts := tools.Options{LeanResults: a.lean}
+	opts := tools.Options{LeanResults: a.lean, Searcher: o.search}
+	if sym, ok := o.search.(tools.Symbols); ok {
+		opts.Symbols = sym
+	}
 	sess := loop.New(loop.Config{
 		Source: models.NewRemote("replay", ts.URL, "", "replay", nil), Tools: tools.New(opts), ReadLines: opts.WholeReadLines(),
 		WS: ws, Log: log, Blobs: st.Blobs,
@@ -499,6 +570,7 @@ func replay(ctx context.Context, rs *recSession, root string, a arm, window int,
 		}
 		sv.mu.Lock()
 		bs := slices.Clone(sv.bytes)
+		res.ranOut = append(res.ranOut, sv.ranOut > 0)
 		sv.mu.Unlock()
 		for j := range bs {
 			if before+j < len(res.rows) {
@@ -523,6 +595,7 @@ func replay(ctx context.Context, rs *recSession, root string, a arm, window int,
 // teach the fit the difference instead.
 func historyMatches(rs *recSession, r *result) []bool {
 	ok := make([]bool, len(r.rows))
+	al := aligned(rs, r)
 	// priorOK[t]: every result of turns 0..t-1 has its recorded size.
 	priorOK := make([]bool, len(rs.turns)+1)
 	priorOK[0] = true
@@ -548,7 +621,7 @@ func historyMatches(rs *recSession, r *result) []bool {
 		t := row.turn - 1
 		k := idx[row.turn]
 		idx[row.turn]++
-		if t < 0 || t >= len(rs.turns) || k >= len(rs.turns[t].reqs) {
+		if t < 0 || t >= len(rs.turns) || k >= len(rs.turns[t].reqs) || !al[t] {
 			continue
 		}
 		var got []int
@@ -570,11 +643,30 @@ func historyMatches(rs *recSession, r *result) []bool {
 	return ok
 }
 
+// aligned reports, for each recorded turn, whether the replay sent as many conversation requests in it as the log did.
+// Requests are paired with the log's by their place in the turn, and only in an aligned turn is that the same request.
+func aligned(rs *recSession, r *result) []bool {
+	n := make([]int, len(rs.turns))
+	for _, row := range r.rows {
+		if t := row.turn - 1; t >= 0 && t < len(n) {
+			n[t]++
+		}
+	}
+	al := make([]bool, len(rs.turns))
+	for t := range rs.turns {
+		al[t] = n[t] == len(rs.turns[t].reqs)
+	}
+	return al
+}
+
 // fitFor replays arm A at the recorded window and fits the prompt map to the log's recorded prompts, from the requests
 // whose history matches the log (historyMatches), then replays again with that map, until it stops moving (at most four
 // passes), starting from a map through the log's first prompt. The loop's behavior depends on the map through the usage
 // it reads, which decides which results are cut. It returns the map, how many requests it was fitted on, and the padding.
-func fitFor(ctx context.Context, rs *recSession, root string, window int, asRecorded bool) (fitPrompt, int, int, error) {
+func fitFor(ctx context.Context, rs *recSession, root string, window int, base replayOpt) (fitPrompt, int, int, error) {
+	if rs.measured() {
+		return fitMeasured(ctx, rs, root, window, base)
+	}
 	// The instruction head the logged requests carried is not in the log, and fit_window reads bytes per token from the
 	// request and its prompt, so the head's size decides which results get cut. Take the padding, in steps of padStep
 	// bytes, at which arm A reproduces the most of the log's tool-result sizes (the smallest such padding on a tie); the
@@ -582,7 +674,7 @@ func fitFor(ctx context.Context, rs *recSession, root string, window int, asReco
 	f := fitPrompt{Slope: headTokensPerByte}
 	pad := 0
 	var b0 int
-	if first, err := replay(ctx, rs, root, armA, window, replayOpt{fit: f, cutAsRecorded: asRecorded}); err != nil {
+	if first, err := replay(ctx, rs, root, armA, window, base.with(f, 0)); err != nil {
 		return f, 0, 0, err
 	} else if len(first.rows) > 0 {
 		b0 = first.rows[0].bytes
@@ -591,7 +683,7 @@ func fitFor(ctx context.Context, rs *recSession, root string, window int, asReco
 		best := -1
 		for cand := 0; cand <= padMax; cand += padStep {
 			g := fitPrompt{Slope: headTokensPerByte, Intercept: float64(rs.turns[0].reqs[0].prompt) - headTokensPerByte*float64(b0+cand)}
-			r, err := replay(ctx, rs, root, armA, window, replayOpt{fit: g, pad: cand, cutAsRecorded: asRecorded})
+			r, err := replay(ctx, rs, root, armA, window, base.with(g, cand))
 			if err != nil {
 				return f, 0, 0, err
 			}
@@ -602,7 +694,7 @@ func fitFor(ctx context.Context, rs *recSession, root string, window int, asReco
 	}
 	used := 0
 	for range 4 {
-		r, err := replay(ctx, rs, root, armA, window, replayOpt{fit: f, pad: pad, cutAsRecorded: asRecorded})
+		r, err := replay(ctx, rs, root, armA, window, base.with(f, pad))
 		if err != nil {
 			return f, used, pad, err
 		}
@@ -628,6 +720,29 @@ func fitFor(ctx context.Context, rs *recSession, root string, window int, asReco
 	return f, used, pad, nil
 }
 
+// fitMeasured is fitFor for a log that recorded each request's wire bytes. The map is the least-squares line through
+// the log's own (bytes, prompt) pairs, so no replayed request is paired with a recorded one to fit it. The padding
+// is what makes the replay's first request as many bytes as the log's: the log's request carried the instruction head
+// and the replay's does not.
+func fitMeasured(ctx context.Context, rs *recSession, root string, window int, base replayOpt) (fitPrompt, int, int, error) {
+	var xs, ys []float64
+	for _, t := range rs.turns {
+		for _, q := range t.reqs {
+			if q.prompt > 0 {
+				xs, ys = append(xs, float64(q.bytes)), append(ys, float64(q.prompt))
+			}
+		}
+	}
+	f := fitOLS(xs, ys)
+	r, err := replay(ctx, rs, root, armA, window, base.with(f, 0))
+	if err != nil || len(r.rows) == 0 || len(rs.turns[0].reqs) == 0 {
+		return f, len(xs), 0, err
+	}
+	// The padding goes after "\n\n", which the request's JSON carries as four bytes.
+	pad := max(0, rs.turns[0].reqs[0].bytes-r.rows[0].bytes-4)
+	return f, len(xs), pad, nil
+}
+
 func absf(x float64) float64 {
 	if x < 0 {
 		return -x
@@ -647,7 +762,13 @@ type validity struct {
 	resultsMissing      int      // recorded results the replay has no counterpart for
 	differing           []string // each differing result: turn, order, recorded bytes, replay bytes
 	edgeTurns           []int    // turns left out of the comparison of endings (see checkValidity)
+	misaligned          []string // turns whose replay sent a different number of requests than the log: turn, log, replay
+	ranOut              []int    // turns whose replay asked for more requests than the log recorded
 }
+
+// ok is the validity check as a whole: the same endings, the same number of requests in every turn, and no turn that
+// ran past its script.
+func (v validity) ok() bool { return v.sameStops && len(v.misaligned) == 0 && len(v.ranOut) == 0 }
 
 func checkValidity(rs *recSession, r *result, window, edge int) validity {
 	v := validity{sameStops: true}
@@ -674,12 +795,27 @@ func checkValidity(rs *recSession, r *result, window, edge int) validity {
 	if len(v.stopsRepl) != len(v.stopsLog) {
 		v.sameStops = false
 	}
+	al := aligned(rs, r)
+	for t := range rs.turns {
+		if !al[t] {
+			n := 0
+			for _, row := range r.rows {
+				if row.turn == t+1 {
+					n++
+				}
+			}
+			v.misaligned = append(v.misaligned, fmt.Sprintf("turn %d: log %d requests, replay %d", t+1, len(rs.turns[t].reqs), n))
+		}
+		if t < len(r.ranOut) && r.ranOut[t] {
+			v.ranOut = append(v.ranOut, t+1)
+		}
+	}
 	var errs []int
 	idx := map[int]int{}
 	for _, row := range r.rows {
 		k := idx[row.turn]
 		idx[row.turn]++
-		if row.turn-1 < len(rs.turns) && k < len(rs.turns[row.turn-1].reqs) {
+		if row.turn-1 < len(rs.turns) && al[row.turn-1] && k < len(rs.turns[row.turn-1].reqs) {
 			d := row.prompt - rs.turns[row.turn-1].reqs[k].prompt
 			if d < 0 {
 				d = -d
@@ -725,7 +861,13 @@ func report(w io.Writer, rs *recSession, r *result) {
 			at90++
 		}
 	}
-	fmt.Fprintf(w, "- turns ended: %s; each turn's last request: %v\n", strings.Join(r.ends, ", "), r.endAt)
+	ends := slices.Clone(r.ends)
+	for t := range ends {
+		if t < len(r.ranOut) && r.ranOut[t] {
+			ends[t] += " (script ran out: not a finding)"
+		}
+	}
+	fmt.Fprintf(w, "- turns ended: %s; each turn's last request: %v\n", strings.Join(ends, ", "), r.endAt)
 	fmt.Fprintf(w, "- requests with an estimated prompt at or above 90%% of the window: %d of %d\n", at90, len(r.rows))
 	fmt.Fprintf(w, "- tool results replaced with a \"not shown\" note: %d\n", r.notShown)
 	if len(r.comps) == 0 {
@@ -748,6 +890,7 @@ func run(args []string, w io.Writer) int {
 	edge := fs.Int("knife-edge", 0, "leave out of the comparison of turn endings a turn whose recorded prompt came within this percent of the window (0: compare every turn, as registered)")
 	asRecorded := fs.Bool("cut-replies-as-recorded", false, "give a recorded max_tokens reply as recorded, as the first version of this tool did (it reads such a reply as window_full wherever the window is)")
 	root := fs.String("root", "", "the workspace to run the tools on (default: each session's own)")
+	kenMode := fs.String("ken", "bm25", "the ken mode search and symbol run on, as the logged daemon's [ken] mode; off answers them with an error, as the first version did")
 	if err := fs.Parse(args); err != nil || fs.NArg() == 0 {
 		fmt.Fprintln(w, gate.Verdict(gate.Inconclusive, "replayinteractive: usage: [-windows A,B] -recorded A,B [-root DIR] SESSION..."))
 		return 1
@@ -776,6 +919,10 @@ func run(args []string, w io.Writer) int {
 	if *asRecorded {
 		fmt.Fprintln(w, "> **WITHDRAWN: NOT A READING.** `-cut-replies-as-recorded` replays each recorded `max_tokens` reply as the log's server cut it, so a\n> `window_full` it produces at the end of a turn comes from that scripted stop, not from the window being modeled. Arm B rows printed\n> below end the same way and are not a reading. The mode exists only to reproduce the earlier run.")
 	}
+	if *kenMode != "off" {
+		// ken's engine never imports the tree-sitter chunker; the binary registers it, as cmd/tack/ken.go does.
+		chunk.Register(kensearch.Chunker, treesitter.New(treesitter.WithParseTimeoutMicros(1_000_000)))
+	}
 	ctx := context.Background()
 	valid := true
 	var amended []string // turns left out of the comparison of endings by -knife-edge, per session
@@ -786,37 +933,59 @@ func run(args []string, w io.Writer) int {
 			return 1
 		}
 		ws := cmpOr(*root, rs.root)
-		fit, nfit, pad, err := fitFor(ctx, rs, ws, recs[i], *asRecorded)
+		ropt := replayOpt{cutAsRecorded: *asRecorded}
+		if *kenMode != "off" {
+			k, err := kensearch.Open(ctx, ws, kensearch.Options{Mode: *kenMode, Snapshot: true, Log: io.Discard})
+			if err != nil {
+				fmt.Fprintln(w, gate.Verdict(gate.Fail, "replayinteractive: opening ken: "+err.Error()))
+				return 1
+			}
+			defer k.Close()
+			ropt.search = k
+		}
+		fit, nfit, pad, err := fitFor(ctx, rs, ws, recs[i], ropt)
 		if err != nil {
 			fmt.Fprintln(w, gate.Verdict(gate.Fail, "replayinteractive: "+err.Error()))
 			return 1
 		}
-		fmt.Fprintf(w, "\n## Session %s (%d turns, recorded window %d)\n\nprompt map: tokens = %.1f + %.4f * bytes, fitted on %d requests whose history matches the log; the first message is padded by %d bytes for the instruction head\n", rs.id, len(rs.turns), recs[i], fit.Intercept, fit.Slope, nfit, pad)
-		base, err := replay(ctx, rs, ws, armA, recs[i], replayOpt{fit: fit, pad: pad, cutAsRecorded: *asRecorded})
+		source := "fitted on %d requests whose history matches the log"
+		if rs.measured() {
+			source = "fitted on the log's own wire bytes and prompts, %d requests"
+		}
+		if fit.Bounded {
+			source += " (the least-squares line was not believable: this is the bounded ratio fit)"
+		}
+		fmt.Fprintf(w, "\n## Session %s (%d turns, recorded window %d)\n\nprompt map: tokens = %.1f + %.4f * bytes, "+source+"; the first message is padded by %d bytes for the instruction head\n", rs.id, len(rs.turns), recs[i], fit.Intercept, fit.Slope, nfit, pad)
+		base, err := replay(ctx, rs, ws, armA, recs[i], ropt.with(fit, pad))
 		if err != nil {
 			fmt.Fprintln(w, gate.Verdict(gate.Fail, "replayinteractive: "+err.Error()))
 			return 1
 		}
 		v := checkValidity(rs, base, recs[i], *edge)
-		fmt.Fprintf(w, "\n### Validity: arm A at %d against the log\n\n- stop reasons: log %v, replay %v (same: %v; turns left out as within %d%% of the window: %v)\n- prompt fit residuals against the recorded prompts, %d paired requests, of which only the %d the map was fitted on are in-sample and the rest are out-of-sample: median %d tokens, largest %d\n- tool-result byte sizes against the recorded ones: %d paired, %d differ, %d recorded with no replay counterpart\n",
-			recs[i], v.stopsLog, v.stopsRepl, v.sameStops, *edge, v.edgeTurns, v.paired, nfit, v.medErr, v.maxErr, v.resultsPaired, v.resultsDiffer, v.resultsMissing)
+		sample := fmt.Sprintf("only the %d the map was fitted on are in-sample; the rest are out-of-sample", nfit)
+		if rs.measured() {
+			sample = "all in-sample: the map was fitted on every recorded request"
+		}
+		fmt.Fprintf(w, "\n### Validity: arm A at %d against the log\n\n- stop reasons: log %v, replay %v (same: %v; turns left out as within %d%% of the window: %v)\n- prompt fit residuals against the recorded prompts, %d paired requests (%s): median %d tokens, largest %d\n- tool-result byte sizes against the recorded ones: %d paired, %d differ, %d recorded with no replay counterpart\n",
+			recs[i], v.stopsLog, v.stopsRepl, v.sameStops, *edge, v.edgeTurns, v.paired, sample, v.medErr, v.maxErr, v.resultsPaired, v.resultsDiffer, v.resultsMissing)
 		for _, d := range v.differing {
 			fmt.Fprintf(w, "  - %s\n", d)
 		}
-		if !v.sameStops {
+		fmt.Fprintf(w, "- requests per turn: %d turns differ from the log %v; turns that ran past their script: %v\n", len(v.misaligned), v.misaligned, v.ranOut)
+		if !v.ok() {
 			valid = false
-			fmt.Fprintln(w, "- **arm A does not reproduce the log's turn endings: no arm B row is read for this session.**")
+			fmt.Fprintln(w, "- **arm A does not reproduce the log (its turn endings, its requests per turn, or its script): no arm B row is read for this session.**")
 		}
 		if len(v.edgeTurns) > 0 {
 			amended = append(amended, fmt.Sprintf("%s turns %v", rs.id, v.edgeTurns))
 		}
 		arms := []arm{armA, armB}
-		if !v.sameStops {
+		if !v.ok() {
 			arms = arms[:1] // no arm B row is read for a session whose arm A does not reproduce the log
 		}
 		for _, win := range wins {
 			for _, a := range arms {
-				r, err := replay(ctx, rs, ws, a, win, replayOpt{fit: fit, pad: pad, cutAsRecorded: *asRecorded})
+				r, err := replay(ctx, rs, ws, a, win, ropt.with(fit, pad))
 				if err != nil {
 					fmt.Fprintln(w, gate.Verdict(gate.Fail, "replayinteractive: "+err.Error()))
 					return 1
@@ -839,11 +1008,11 @@ func run(args []string, w io.Writer) int {
 func finalVerdict(valid bool, amended []string, edge int) string {
 	switch {
 	case !valid:
-		return gate.Verdict(gate.Inconclusive, "replayinteractive: arm A did not reproduce a log's turn endings")
+		return gate.Verdict(gate.Inconclusive, "replayinteractive: arm A did not reproduce a log (turn endings, requests per turn, or a turn past its script)")
 	case len(amended) > 0:
 		return gate.Verdict(gate.Inconclusive, fmt.Sprintf("replayinteractive: arm A reproduces the log's turn endings only under -knife-edge %d, which left out %s: an amendment, not the registered check", edge, strings.Join(amended, "; ")))
 	}
-	return gate.Verdict(gate.OK, "replayinteractive: replays done; arm A reproduces each log's turn endings")
+	return gate.Verdict(gate.OK, "replayinteractive: replays done; arm A reproduces each log's turn endings and requests per turn")
 }
 
 func cmpOr(a, b string) string {
