@@ -632,3 +632,74 @@ func TestSearchRunsOnKen(t *testing.T) {
 		t.Fatalf("search result %d bytes with ken, %d without: want ken's hits, larger than the error", with, without)
 	}
 }
+
+// TestExactPromptWhereTheRequestIsTheLogs: with exact on, a replayed request whose wire bytes equal the log's request
+// in the same place is given the log's recorded prompt, however far that is from the map; a request whose bytes differ
+// gets the map's estimate. The recorded prompts here are the map plus an offset no line could fit, so only the
+// recorded value can match them.
+func TestExactPromptWhereTheRequestIsTheLogs(t *testing.T) {
+	root, names := workspace(t, 3, 20)
+	rs0, err := readSession(logOf(t, root, names, make([]int, len(names)+1), "end_turn"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := replay(context.Background(), rs0, root, armA, 1<<20, replayOpt{fit: fitPrompt{Slope: 0.3}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const head = 800
+	fit := fitPrompt{Intercept: 100, Slope: 0.3}
+	sent, prompts := make([]int, len(first.rows)), make([]int, len(first.rows))
+	for k, row := range first.rows {
+		sent[k] = row.bytes + head
+		prompts[k] = fit.tokens(sent[k]) + 37*(k+1)
+	}
+	sent[2]++ // the log's third request is one byte larger than the replay's will be
+	rs, err := readSession(sentLog(t, root, names, prompts, sent, "end_turn"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pad := head - 4
+	r, err := replay(context.Background(), rs, root, armA, 1<<20, replayOpt{fit: fit, pad: pad, exact: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for k, row := range r.rows {
+		if k == 2 {
+			if row.exact || row.prompt != fit.tokens(row.bytes) {
+				t.Errorf("request 3 (bytes %d, log %d): exact %v, prompt %d; want the map's %d", row.bytes, sent[k], row.exact, row.prompt, fit.tokens(row.bytes))
+			}
+			continue
+		}
+		if !row.exact || row.prompt != prompts[k] {
+			t.Errorf("request %d (bytes %d, log %d): exact %v, prompt %d; want the recorded %d", k+1, row.bytes, sent[k], row.exact, row.prompt, prompts[k])
+		}
+	}
+	if off, err := replay(context.Background(), rs, root, armA, 1<<20, replayOpt{fit: fit, pad: pad}); err != nil {
+		t.Fatal(err)
+	} else if off.rows[0].exact || off.rows[0].prompt == prompts[0] {
+		t.Errorf("exact off: request 1 got the recorded prompt %d", off.rows[0].prompt)
+	}
+}
+
+// TestCountTokensFindsTheLogsRequest: count_tokens's body lacks the stream field /v1/messages carries, so a count of a
+// body streamFieldBytes shorter than the log's next request is that request, and gets its recorded prompt.
+func TestCountTokensFindsTheLogsRequest(t *testing.T) {
+	s := &scripted{fit: fitPrompt{Slope: 0.25}, exact: true}
+	s.setTurn([]recReq{{bytes: 1000, prompt: 777}})
+	count := func(n int) int {
+		rec := httptest.NewRecorder()
+		s.ServeHTTP(rec, httptest.NewRequest("POST", "/v1/messages/count_tokens", strings.NewReader(strings.Repeat("x", n))))
+		var out struct {
+			InputTokens int `json:"input_tokens"`
+		}
+		json.Unmarshal(rec.Body.Bytes(), &out)
+		return out.InputTokens
+	}
+	if got := count(1000 - streamFieldBytes); got != 777 {
+		t.Errorf("the log's request, counted: %d, want 777", got)
+	}
+	if got := count(1000); got != s.fit.tokens(1000+streamFieldBytes) {
+		t.Errorf("a different request, counted: %d, want the map's %d", got, s.fit.tokens(1000+streamFieldBytes))
+	}
+}
