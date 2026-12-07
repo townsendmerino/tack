@@ -30,8 +30,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/townsendmerino/aikit/chunk"
-	"github.com/townsendmerino/aikit/chunk/treesitter"
+	"github.com/townsendmerino/aikit/chunk/treesitter/v2"
+	"github.com/townsendmerino/aikit/v2/chunk"
 
 	"github.com/townsendmerino/tack/internal/kensearch"
 	"github.com/townsendmerino/tack/tools/gate"

@@ -10,12 +10,12 @@ require (
 	github.com/go-git/go-git/v5 v5.19.3
 	github.com/mattn/go-isatty v0.0.24
 	github.com/mattn/go-runewidth v0.0.16
-	github.com/townsendmerino/aikit v1.80.0
-	github.com/townsendmerino/aikit/chunk/treesitter v1.2.0
-	github.com/townsendmerino/ken v1.20.1
+	github.com/townsendmerino/aikit/chunk/treesitter/v2 v2.0.0
+	github.com/townsendmerino/aikit/v2 v2.0.0
+	github.com/townsendmerino/ken v1.20.2-0.20261207041620-0a7eebfb027e
 	go.starlark.net v0.0.0-20261130202016-9e0f10d6a215
 	golang.org/x/sys v0.49.0
-	modernc.org/sqlite v1.62.0
+	modernc.org/sqlite v1.63.0
 	mvdan.cc/sh/v3 v3.14.1
 )
 
@@ -46,7 +46,7 @@ require (
 	github.com/muesli/cancelreader v0.2.2 // indirect
 	github.com/muesli/termenv v0.16.0 // indirect
 	github.com/ncruces/go-strftime v1.1.0 // indirect
-	github.com/odvcencio/gotreesitter v0.57.0 // indirect
+	github.com/odvcencio/gotreesitter v0.58.0 // indirect
 	github.com/pjbgf/sha1cd v0.7.0 // indirect
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
 	github.com/rivo/uniseg v0.4.7 // indirect

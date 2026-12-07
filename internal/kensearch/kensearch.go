@@ -16,7 +16,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/townsendmerino/aikit/chunk"
+	"github.com/townsendmerino/aikit/v2/chunk"
 	"github.com/townsendmerino/ken/engine"
 
 	"github.com/townsendmerino/tack/internal/tools"
