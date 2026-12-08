@@ -271,7 +271,7 @@ func drive(ctx context.Context, c *core.Core, token, ws, question string, mode p
 
 // runViaDaemon asks question through the daemon (tack run --daemon), starting it if none is running.
 func runViaDaemon(cfgPath, ws, question string, jsonOut bool, stdout, stderr io.Writer) int {
-	cfg, path, stateDir, err := loadConfig(cfgPath)
+	cfg, path, stateDir, err := daemonConfig(cfgPath)
 	if err != nil {
 		fmt.Fprintln(stderr, "tack run:", err)
 		return exitError

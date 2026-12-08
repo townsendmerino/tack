@@ -63,7 +63,7 @@ func doctorCmd(args []string, stdout, stderr io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 
-	cfg, path, stateDir, err := loadConfig(*cfgPath)
+	cfg, path, stateDir, err := daemonConfig(*cfgPath)
 	if err != nil {
 		fmt.Fprintf(stdout, "FAIL  config: %v\n", err)
 		fmt.Fprintln(stdout, "tack doctor: the config does not load; nothing else was checked")

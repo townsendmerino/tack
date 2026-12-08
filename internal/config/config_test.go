@@ -671,3 +671,37 @@ func TestEveryProfileNumberIsARunSetting(t *testing.T) {
 		}
 	}
 }
+
+// TestSessionDefault: a config with no profile gets bundle-v1 from Load, for a task tack runs in its own process, and
+// interactive-v1 from LoadSession, for the daemon's conversations; a profile the file names wins under either.
+func TestSessionDefault(t *testing.T) {
+	const server = "main = \"m\"\n[servers.m]\nkind = \"goinfer-remote\"\nurl = \"http://x\"\nmodel = \"q\"\n"
+	for _, tc := range []struct {
+		name, run, task, session string
+	}{
+		{"unset", "", "bundle-v1", "interactive-v1"},
+		{"bundle named", "[run]\nprofile = \"bundle-v1\"\n", "bundle-v1", "bundle-v1"},
+		{"none named", "[run]\nprofile = \"none\"\n", "none", "none"},
+		{"interactive named", "[run]\nprofile = \"interactive-v1\"\n", "interactive-v1", "interactive-v1"},
+	} {
+		p := filepath.Join(t.TempDir(), "config.toml")
+		if err := os.WriteFile(p, []byte(server+tc.run), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		task, err := Load(p)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		session, err := LoadSession(p)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if task.Run.AppliedProfile() != tc.task || session.Run.AppliedProfile() != tc.session {
+			t.Errorf("%s: task %q, session %q; want %q, %q", tc.name, task.Run.AppliedProfile(), session.Run.AppliedProfile(),
+				tc.task, tc.session)
+		}
+		if got, want := session.Run.MaxTokens, map[string]int{"interactive-v1": 4096}[tc.session]; want != 0 && got != want {
+			t.Errorf("%s: session max_tokens %d, want %d", tc.name, got, want)
+		}
+	}
+}

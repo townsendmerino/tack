@@ -188,3 +188,26 @@ func TestDoctorSaysTheSocketPathIsTooLong(t *testing.T) {
 		t.Errorf("%v", err)
 	}
 }
+
+// TestTheDaemonDefaultsToTheSessionProfile: a config that names no profile gives the daemon's sessions
+// config.SessionProfile, and tack run in its own process config.DefaultProfile.
+func TestTheDaemonDefaultsToTheSessionProfile(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(p, []byte("[servers.a]\nkind = \"goinfer-remote\"\nurl = \"u\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _, _, err := daemonConfig(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if opts := daemonCoreOptions(cfg, p, t.TempDir(), nil, io.Discard); opts.Profile != config.SessionProfile || !opts.Summarize {
+		t.Errorf("daemon: profile %q, summarize %v", opts.Profile, opts.Summarize)
+	}
+	task, _, _, err := taskConfig(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := task.Run.AppliedProfile(); got != config.DefaultProfile || task.Run.Summarize {
+		t.Errorf("tack run: profile %q, summarize %v", got, task.Run.Summarize)
+	}
+}
