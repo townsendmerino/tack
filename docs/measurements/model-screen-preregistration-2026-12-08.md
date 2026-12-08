@@ -40,7 +40,8 @@ amend instead:
 - **C's files were on the archive disk.** `/srv/models` is `/dev/sdb1`, not the NVMe that holds `~/models`, as the line
   above had said. The model and its sidecar were copied to `~/models` before step 0.
 - **E0 for C** runs at 28,672. The decision rule, measure and order are unchanged.
-- **Thinking:** tack sets none, so each model runs its template's default (on for both Qwens; AFM has no thinking mode).
+- **Thinking is off for every arm:** tack starts each turn with thinking disabled (`internal/loop/loop.go:Session.Run`, the
+  wire's `"thinking":{"type":"disabled"}`), so the server's default does not apply.
 
 ## Measure
 
