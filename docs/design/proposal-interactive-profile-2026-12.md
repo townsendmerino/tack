@@ -160,3 +160,4 @@ Two related findings are not part of this decision and are listed so they are no
 | 2. A no-model replay of the two sessions | **yes** (Francis, 2026-12-01); **attempted, no answer** | `tools/replayinteractive`; the record `docs/measurements/e1-interactive-replay-2026-12-01.md` (validity failed) |
 | 3. A measured interactive screen | not decided | — |
 | 4. Keep the window the server's; `tack doctor` prints each server's window | **yes** (Francis, 2026-12-01 08:17) | `tack doctor` (its own pull request) |
+| 5. Longer replies: `max_tokens = 4096`, `fit_reply_tokens = 2048` | **yes** (Francis, 2026-12-07), after one live answer of 20 hit 2,048 (`docs/measurements/e1-interactive-live-2026-12-07.md`) | `internal/config/config.go:ProfileNumbers` |
