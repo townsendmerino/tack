@@ -15,6 +15,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/townsendmerino/aikit/chunk/treesitter/v2"
+	"github.com/townsendmerino/aikit/v2/chunk"
+
+	"github.com/townsendmerino/tack/internal/kensearch"
 	"github.com/townsendmerino/tack/internal/proto"
 )
 
@@ -109,8 +113,8 @@ func TestReadSessionTurnsRequestsAndResults(t *testing.T) {
 }
 
 func TestFitOLSRecoversTheLine(t *testing.T) {
-	f := fitOLS([]float64{100, 200, 400}, []float64{150, 250, 450}) // tokens = 50 + 1.0*bytes
-	if d := f.Slope - 1.0; d > 1e-9 || d < -1e-9 || f.Intercept < 49.999 || f.Intercept > 50.001 {
+	f := fitOLS([]float64{100, 200, 400}, []float64{80, 110, 170}) // tokens = 50 + 0.3*bytes
+	if d := f.Slope - 0.3; d > 1e-9 || d < -1e-9 || f.Intercept < 49.999 || f.Intercept > 50.001 || f.Bounded {
 		t.Fatalf("fit %+v", f)
 	}
 	if g := fitOLS(nil, nil); g.Slope != 0.25 {
@@ -262,7 +266,7 @@ func TestFitRecoversTheMapFromMatchingRows(t *testing.T) {
 			rs.turns[0].reqs[k].results[j] = first.finished[0][k+j]
 		}
 	}
-	got, n, pad, err := fitFor(context.Background(), rs, root, 1<<20, false)
+	got, n, pad, err := fitFor(context.Background(), rs, root, 1<<20, replayOpt{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -472,5 +476,159 @@ func TestAsRecordedModePrintsTheWithdrawnBanner(t *testing.T) {
 	run([]string{"-windows", "100000", "-recorded", "100000", "-root", root, dir}, &out)
 	if strings.Contains(out.String(), "WITHDRAWN") {
 		t.Fatalf("the default mode printed the banner:\n%s", out.String())
+	}
+}
+
+// TestFitOLSBoundsAnUnbelievableLine: a line steeper than maxSlope, or one with a negative intercept, is not used; the
+// bounded ratio fit through the totals is, held inside [minSlope, maxSlope], and marked.
+func TestFitOLSBoundsAnUnbelievableLine(t *testing.T) {
+	for name, pts := range map[string][2][]float64{
+		"too steep":          {{100, 200, 400}, {200, 400, 800}},    // 2 tokens a byte
+		"negative intercept": {{1000, 1010, 1020}, {100, 400, 700}}, // slope 30, intercept far below zero
+		"negative slope":     {{1000, 2000, 3000}, {900, 600, 300}}, // fewer tokens for more bytes
+	} {
+		f := fitOLS(pts[0], pts[1])
+		if !f.Bounded || f.Intercept != 0 || f.Slope < minSlope || f.Slope > maxSlope {
+			t.Errorf("%s: fit %+v, want a bounded ratio fit", name, f)
+		}
+	}
+}
+
+// sentLog writes the one-turn log logOf writes, with a request.sent before each request carrying bytes[i], as tack has
+// recorded since #277.
+func sentLog(t *testing.T, root string, paths []string, prompts, sent []int, end string) string {
+	t.Helper()
+	dir := logOf(t, root, paths, prompts, end)
+	b, err := os.ReadFile(filepath.Join(dir, "events.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	req := 0
+	for _, l := range strings.Split(strings.TrimRight(string(b), "\n"), "\n") {
+		if strings.Contains(l, `"type":"assistant.message"`) {
+			out = append(out, ev(0, "request.sent", proto.RequestSent{Request: req + 1, Server: "s", Model: "m", Bytes: sent[req]}))
+			req++
+		}
+		out = append(out, l)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "events.jsonl"), []byte(strings.Join(out, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// TestFitMeasuredUsesTheLogsBytes: a log carrying wire bytes is fitted on its own (bytes, prompt) pairs, and the first
+// message is padded so the replay's first request has exactly the log's bytes: the head the log's request carried.
+func TestFitMeasuredUsesTheLogsBytes(t *testing.T) {
+	root, names := workspace(t, 3, 20)
+	bare := logOf(t, root, names, make([]int, len(names)+1), "end_turn")
+	rs0, err := readSession(bare)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rs0.measured() {
+		t.Fatal("a log with no request.sent bytes reads as measured")
+	}
+	first, err := replay(context.Background(), rs0, root, armA, 1<<20, replayOpt{fit: fitPrompt{Slope: 0.3}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const head = 1500 // what the log's requests carried that the replay's do not
+	truth := fitPrompt{Intercept: 200, Slope: 0.3}
+	sent, prompts := make([]int, len(first.rows)), make([]int, len(first.rows))
+	for k, row := range first.rows {
+		sent[k] = row.bytes + head
+		prompts[k] = truth.tokens(sent[k])
+	}
+	dir := sentLog(t, root, names, prompts, sent, "end_turn")
+	rs, err := readSession(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rs.measured() || rs.turns[0].reqs[1].bytes != sent[1] {
+		t.Fatalf("bytes not read: %+v", rs.turns[0].reqs)
+	}
+	got, n, pad, err := fitFor(context.Background(), rs, root, 1<<20, replayOpt{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != len(sent) || absf(got.Slope-0.3) > 0.001 || absf(got.Intercept-200) > 2 || got.Bounded {
+		t.Fatalf("fit %+v on %d requests; want {200 0.3} on %d", got, n, len(sent))
+	}
+	r, err := replay(context.Background(), rs, root, armA, 1<<20, replayOpt{fit: got, pad: pad})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.rows[0].bytes != sent[0] {
+		t.Fatalf("padded by %d: the replay's first request is %d bytes, the log's %d", pad, r.rows[0].bytes, sent[0])
+	}
+}
+
+// TestRunningPastTheScriptIsMarkedAndInvalid: the log's turn ended on a tool call's reply with nothing after it, so the
+// replay's loop asks for a second request the script does not hold. That turn is marked as run out, its request count
+// differs from the log's, its rows are left out of the residuals, and run reads no arm B row.
+func TestRunningPastTheScriptIsMarkedAndInvalid(t *testing.T) {
+	root, names := workspace(t, 1, 5)
+	in, _ := json.Marshal(map[string]any{"path": names[0]})
+	rs := &recSession{root: root, turns: []recTurn{{text: "read it", stop: "end_turn", reqs: []recReq{
+		{reply: []proto.ModelBlock{{Type: "tool_use", ID: "c", Name: "read", Input: in}}, stop: "tool_use", prompt: 500, results: []int{1}},
+	}}}}
+	r, err := replay(context.Background(), rs, root, armA, 1<<20, replayOpt{fit: fitPrompt{Slope: 0.3}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.ranOut) != 1 || !r.ranOut[0] {
+		t.Fatalf("ranOut %v: the turn's second request was past the script", r.ranOut)
+	}
+	v := checkValidity(rs, r, 1<<20, 0)
+	if v.ok() || len(v.ranOut) != 1 || len(v.misaligned) != 1 || v.paired != 0 {
+		t.Fatalf("validity %+v: want not ok, turn 1 run out and misaligned, no rows paired", v)
+	}
+	if !v.sameStops {
+		t.Fatalf("endings %v and %v: this test needs them equal, so only the new checks can fail it", v.stopsLog, v.stopsRepl)
+	}
+	var out bytes.Buffer
+	report(&out, rs, r)
+	if !strings.Contains(out.String(), "script ran out") {
+		t.Fatalf("report does not mark the turn:\n%s", out.String())
+	}
+	if match := historyMatches(rs, r); slices.Contains(match, true) {
+		t.Fatalf("rows of a misaligned turn count as matching: %v", match)
+	}
+}
+
+// TestSearchRunsOnKen: with a searcher, a recorded search call is run against ken over the workspace and returns its
+// hits; without one it is an error result, as the first version answered it. A log whose model leaned on search could
+// not be reproduced without it.
+func TestSearchRunsOnKen(t *testing.T) {
+	root := t.TempDir()
+	src := "package demo\n\n// Rank orders the hits by their score.\nfunc Rank(scores []float64) []int {\n\treturn nil\n}\n"
+	if err := os.WriteFile(filepath.Join(root, "rank.go"), []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	chunk.Register(kensearch.Chunker, treesitter.New())
+	k, err := kensearch.Open(context.Background(), root, kensearch.Options{Mode: "bm25", Log: io.Discard})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer k.Close()
+	rs := &recSession{root: root, turns: []recTurn{{text: "find it", stop: "end_turn", reqs: []recReq{
+		{reply: []proto.ModelBlock{{Type: "tool_use", ID: "c", Name: "search", Input: json.RawMessage(`{"query":"Rank scores"}`)}}, stop: "tool_use", results: []int{1}},
+		{reply: []proto.ModelBlock{{Type: "text", Text: "found"}}, stop: "end_turn"},
+	}}}}
+	got := func(o replayOpt) int {
+		r, err := replay(context.Background(), rs, root, armA, 1<<20, o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(r.finished) != 1 || len(r.finished[0]) != 1 {
+			t.Fatalf("results %v", r.finished)
+		}
+		return r.finished[0][0]
+	}
+	with, without := got(replayOpt{fit: fitPrompt{Slope: 0.3}, search: k}), got(replayOpt{fit: fitPrompt{Slope: 0.3}})
+	if with <= without || with < len("rank.go") {
+		t.Fatalf("search result %d bytes with ken, %d without: want ken's hits, larger than the error", with, without)
 	}
 }

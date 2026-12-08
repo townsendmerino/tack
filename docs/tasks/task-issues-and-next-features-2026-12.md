@@ -91,8 +91,9 @@ K0 and K1 both change `internal/tui`, so they go one after the other.
   opt-in, off by default (2026-12-04). Nothing more is planned for it.
 - **Interactive replay (`proposal-interactive-profile-2026-12.md` item 2):** the old logs lacked exact wire bytes, which
   #277 now records. `tools/drivesessions` makes the sessions: it plays a person through the scripted conversations in
-  its `suite-v1.txt`, in plan mode under `bundle-v1`, on a daemon of its own. Then `tools/replayinteractive`, whose
-  known defects (its package doc) are fixed first.
+  its `suite-v1.txt`, in plan mode under `bundle-v1`, on a daemon of its own. Then `tools/replayinteractive`: its known defects
+  are fixed, and it runs search and symbol on ken. On the first driven session its arm A matches every turn's ending
+  but not its requests per turn (one result cut differently near the window), so no arm B row is read yet.
 
 ## 4. Order
 
