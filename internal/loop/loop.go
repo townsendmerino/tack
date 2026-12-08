@@ -111,6 +111,10 @@ type Config struct {
 	// SummaryStatements has the summarizer answer with the lines to add, change or end, which code applies, in place of
 	// writing the whole body again (statements.go; DESIGN §7.6). It needs Summarize.
 	SummaryStatements bool
+	// SummaryInContext writes the summary with one request that extends the conversation (SummarizeInContext), so the
+	// server reuses the prefix it holds, when that request and its reply fit the window; otherwise, or when it fails,
+	// the chunked summarizer writes it. Not with SummaryStatements. It needs Summarize.
+	SummaryInContext bool
 	// History says the session has the history tool (tools.Options.History): masked stubs then name it, with the
 	// request number to give it, and a summary's header says the turns it replaced can be fetched with it. Off, the
 	// stubs and the header are as they were, so a session without the tool is told of nothing it cannot call.

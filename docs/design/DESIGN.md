@@ -527,7 +527,7 @@ Around the turn:
   set. A measured profile is never edited; a changed combination gets a new name. The E1 runners pin `none` and name
   each arm's settings, so a re-run of a registered arm builds the request it did (design review §5.6; Francis,
   2026-11-30).
-  - **`interactive-v1`** is `bundle-v1` plus `lean_results`, `mask_observations`, `summarize` and `history` (the tool that looks back at what the other two set aside), for the owner's
+  - **`interactive-v1`** is `bundle-v1` plus `lean_results`, `mask_observations`, `summarize`, `history` (the tool that looks back at what the other two set aside) and `summary_in_context`, for the owner's
     TUI and daemon sessions, where each turn starts from the turns before it (`docs/design/proposal-interactive-profile-2026-12.md`;
     Francis, 2026-12-01). It is the default for the daemon's sessions, while a task tack runs in its own process (`tack run`,
     `tack fix`) defaults to `bundle-v1` (ADR-013; `config.LoadSession`). It is in no eval arm: the three were screened on
@@ -1541,6 +1541,12 @@ the history reaches 70% of its budget, whichever comes first; the oldest half is
   - **Every user message kept word for word,** the task statement first.
   - **Updated, not rewritten:** a later compaction gives the summarizer the previous summary to update. It still writes the
     whole body each time, and a line it leaves out is lost (`docs/measurements/m0-summary-lines-2026-12-03.md`).
+  - **In context** (`[run] summary_in_context`, in `interactive-v1`; `internal/loop/summarize.go:SummarizeInContext`). The
+    summary is asked for in one request that is the conversation's next request with the ask added to its last message,
+    sent to the `-fast` alias, which shares the main model's KV slot. The server then reuses the prefix it holds instead
+    of reading the turns from nothing: on nobara a chunked call of about 7,000 tokens took 111 s
+    (`docs/measurements/e1-interactive-live-2026-12-07.md`). When that request and its 2,048-token reply would not fit
+    the window, or the reply calls a tool or lacks the headings, the chunked summarizer writes the summary.
   - **By statements** (`[run] summary_statements`, off by default and in no profile, needs `summarize`; ADR-012;
     `internal/loop/statements.go`). M1's rule said drop (`docs/measurements/m1-summary-statements-2026-12-04.md`), and the
     owner kept it as an opt-in. The summarizer is shown the previous body with its lines numbered, and answers with one
@@ -2357,7 +2363,7 @@ and not adopted by a screen unless the row says so. `docs/design/p1-notes.md` ha
 | permissions and sandbox (§6.6) | modes, rules on parsed commands, `tackd shell` with its run-time check, the Seatbelt profile with escape tests, the read allowlist, the always-ask guard, redaction, the control-character escape, the short environment for commands, the prompt-text scan, the tripwire (`[guard] tripwire_threshold`, on at 3 unless the owner sets another; eval runs leave it off), repo trust for `.tack/config.toml` | — | one-spawn grants and the network proxy (P5); trusted hooks and MCP servers (P5) |
 | checkpoints (§6.8) | shadow-repository snapshots before `bash`, edit and write pre-images, `tack rewind` restoring files and forking the conversation | `snapshots` (on by default) | — |
 | instructions (§6.7) | head and sections of instruction files | `knowledge` (ADR-007), `section_search` | memory pins on code hashes; dreaming; skills, hooks, slash commands |
-| context (§7) | — | turn-1 injection (`inject_context`), the repo map (`repo_map`), masking (`mask_observations`, `compact_at_cliff`, `widen_repeats`), summarizing and re-retrieval (`summarize`, `summary_statements`, `summary_retrieve`) | the ledger and inspector; staleness (ken K3 is open); auto-context's modes; pinning what faults; the dead-weight trigger |
+| context (§7) | — | turn-1 injection (`inject_context`), the repo map (`repo_map`), masking (`mask_observations`, `compact_at_cliff`, `widen_repeats`), summarizing and re-retrieval (`summarize`, `summary_statements`, `summary_in_context`, `summary_retrieve`) | the ledger and inspector; staleness (ken K3 is open); auto-context's modes; pinning what faults; the dead-weight trigger |
 | CLI and TUI (§10) | `tack run`, `daemon`, `serve`, `halt`, `resume`, `rewind`, `usage`, `eval`; the TUI: screen model and terminal layer (`internal/tui`, `tack` on a terminal) with inline approvals (a, s, d, and e to edit the rule), Esc to cancel, Enter during a run to queue a follow-up and Ctrl-S to steer (`/steer`, `/send`, `/drop`), `@` path completion, Shift+Tab to change mode (auto asks first), a multi-line composer, the start picker, `/` commands from one table, with a popup (`/help`, `/keys`, `/cancel`, `/release`, `/quit` or `/exit`, and one per pane; a bare `exit` or `quit` leaves too), and the todos, changes and inspector panes; `tack trust` | — | `/sessions` (the picker, opened while a session is on screen); `sessions`, `ctx`, `models`, `servers`, `doctor`, `acp` |
 | clients (§9.4, §11) | generated Swift protocol types | — | `internal/render`, `internal/acp`, the macOS app |
 | evaluation (§15) | E0, the E1 pilot and calibration runners (the pilot's `-screen` runs the P1 screen's two arms on one server), the task miner, `calreport`, the replay tools, `tools/p1screen` (the screen's read, as registered) | — | the P1 screen's record. The screen is registered (`docs/measurements/e1-full-run-p1-rule-registration-2026-11-16.md`, amended 2026-11-18, 2026-11-21 and 2026-11-22) and **ran on 2026-11-29 (night)**; its results are in `~/tack-runs/e1/p1-screen-2026-11-25/runs/results.jsonl` on the Mac (the directory is named for the registration date, not the run date). The record and the read are not written; this table states no verdict |

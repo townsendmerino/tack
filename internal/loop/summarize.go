@@ -256,3 +256,64 @@ func summaryMessage(root string, s Summary, history bool) string {
 	}
 	return UserText(true, root, summaryFrame+s.Text)
 }
+
+// summaryAsk is the in-context summarizer's request, added after the conversation's last message. Like summarySystem it
+// carries nothing per session or per day.
+var summaryAsk = "Pause the task: do not call a tool and do not answer the task. Write the running summary of this session " +
+	"so far, which will replace the earlier turns: keep what an earlier summary says that still holds, add what the turns " +
+	"since did, decided or left open, and drop nothing the user asked for. Copy file paths, names, commands and error text " +
+	"exactly. Write only the summary, as markdown, with exactly these headings in this order, each on its own line starting " +
+	"with \"## \": " + strings.Join(SummaryHeadings, ", ") + ". Under a heading with nothing to say, write \"(none)\"."
+
+// SummarizeInContext is Summarize by one request that extends the conversation: next, the conversation's next request,
+// sent to model (the thinking-off alias) with summaryAsk added to its last message and summaryMaxTokens for the reply.
+// Its system prompt, tools and messages are next's, so the server reuses the prefix it holds for the conversation, where
+// a chunked call is read from nothing. The model sees the turns whole, any earlier summary among them. It falls back as
+// Summarize does, keeping previous, when there is no model, the call fails, the reply calls a tool, or it lacks the
+// headings; the caller then tries the chunked summarizer.
+func SummarizeInContext(ctx context.Context, send SummarySend, model string, next server.Request, prior, stretch []proto.Event, previous string) Summary {
+	all := append(append([]proto.Event(nil), prior...), stretch...)
+	keep := func(reason string) Summary {
+		return Summary{Text: summaryText(all, previous), Body: previous, FellBack: true, Reason: reason}
+	}
+	if model == "" {
+		return keep(noSummaryModel)
+	}
+	resp, err := send(ctx, summaryInContextRequest(next, model))
+	if err != nil {
+		return keep(fmt.Sprintf("in context: %v", err))
+	}
+	var b strings.Builder
+	for _, blk := range resp.Content {
+		switch blk.Type {
+		case "text":
+			b.WriteString(blk.Text)
+		case "tool_use":
+			return keep("in context: the reply calls a tool")
+		}
+	}
+	body := strings.TrimSpace(b.String())
+	if resp.StopReason == "max_tokens" {
+		body = wholeLines(body)
+	}
+	if !HasSummaryHeadings(body) {
+		return keep("in context: the reply lacks the summary's headings")
+	}
+	return Summary{Text: summaryText(all, body), Body: body}
+}
+
+// summaryInContextRequest is next sent to model with summaryAsk as a text block after its last message's blocks, and
+// summaryMaxTokens for the reply. Only the last message is copied; next's other messages are shared, not changed.
+func summaryInContextRequest(next server.Request, model string) server.Request {
+	req := next
+	req.Model, req.MaxTokens = model, summaryMaxTokens
+	req.Messages = slices.Clone(next.Messages)
+	if n := len(req.Messages); n > 0 && req.Messages[n-1].Role == server.User {
+		last := req.Messages[n-1]
+		last.Content = append(slices.Clone(last.Content), server.TextBlock(summaryAsk))
+		req.Messages[n-1] = last
+	} else {
+		req.Messages = append(req.Messages, server.Message{Role: server.User, Content: []server.Block{server.TextBlock(summaryAsk)}})
+	}
+	return req
+}

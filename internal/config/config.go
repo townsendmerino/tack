@@ -250,6 +250,11 @@ type Run struct {
 	// does not name stays (loop.Config.SummaryStatements; DESIGN §7.6, ADR-012). It needs summarize. Default off, and not
 	// an E1 arm setting.
 	SummaryStatements bool `toml:"summary_statements"`
+	// SummaryInContext writes each summary with one request that extends the conversation, so the server reuses the prefix
+	// it holds instead of reading the turns from nothing; the chunked summarizer writes it when that request would not fit
+	// or fails (loop.Config.SummaryInContext). It does nothing without summarize, so a profile that has it can turn
+	// summarize off, nor with summary_statements. In interactive-v1; not an E1 arm setting.
+	SummaryInContext bool `toml:"summary_in_context"`
 	// SummaryRetrieve re-retrieves after each summary: the summary's open threads are searched through ken, and the hits,
 	// within SummaryRetrieveShare percent of the window, become its last section (loop.Config.SummaryRetrieve; DESIGN
 	// §7.6, step 3). It needs summarize. Default off, and not an E1 arm setting until a screen registers it.
@@ -375,8 +380,8 @@ const SessionProfile = "interactive-v1"
 //     docs/measurements/e1-calibration-c6-powered-2026-10-31.md. A measured profile is never edited: a changed
 //     combination is a new name.
 //   - none is the do-nothing arm, which the E1 runners pin (pilot.TackConfig).
-//   - interactive-v1 is bundle-v1 plus lean_results, mask_observations and summarize, and history, the tool that gets
-//     back what those set aside, for the owner's TUI and daemon sessions (docs/design/proposal-interactive-profile-2026-12.md).
+//   - interactive-v1 is bundle-v1 plus lean_results, mask_observations and summarize, history, the tool that gets back
+//     what those set aside, and summary_in_context, for the owner's TUI and daemon sessions (docs/design/proposal-interactive-profile-2026-12.md).
 //     It is SessionProfile, the daemon's default, and in no eval arm. It is unmeasured: each of its settings was
 //     screened on one-turn tasks only, so it may change until it is measured. It also sets numbers (ProfileNumbers).
 var Profiles = map[string][]string{
@@ -384,7 +389,7 @@ var Profiles = map[string][]string{
 	"bundle-v1": {"fit_window", "stop_repeats", "result_notes", "instructions_head", "refuse_duplicate_edits", "verify_done",
 		"edit_tolerances"},
 	"interactive-v1": {"fit_window", "stop_repeats", "result_notes", "instructions_head", "refuse_duplicate_edits", "verify_done",
-		"edit_tolerances", "lean_results", "mask_observations", "summarize", "history"},
+		"edit_tolerances", "lean_results", "mask_observations", "summarize", "history", "summary_in_context"},
 }
 
 // ProfileNumbers are the numeric [run] settings a profile sets, by key, when the file does not set them. interactive-v1
@@ -407,6 +412,7 @@ func (r *Run) profileFields() map[string]*bool {
 		"instructions_head": &r.InstructionsHead, "refuse_duplicate_edits": &r.RefuseDuplicateEdits,
 		"verify_done": &r.VerifyDone, "edit_tolerances": &r.EditTolerances,
 		"lean_results": &r.LeanResults, "mask_observations": &r.MaskObservations, "summarize": &r.Summarize, "history": &r.History,
+		"summary_in_context": &r.SummaryInContext,
 	}
 }
 

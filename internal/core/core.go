@@ -95,6 +95,8 @@ type Options struct {
 	Summarize bool
 	// SummaryStatements has the summarizer write statements (loop.Config.SummaryStatements).
 	SummaryStatements bool
+	// SummaryInContext writes the summary in one request that extends the conversation (loop.Config.SummaryInContext).
+	SummaryInContext bool
 	// Subagents gives each session the task tool (tools.Subagent; DESIGN §6.3): a child session in plan mode, with the
 	// read-only tools and SubagentBudget, answers one question in the parent's turn. A child gets no task tool.
 	Subagents      bool
@@ -1038,7 +1040,7 @@ func (c *Core) build(id proto.SessionID, log *store.Log, ws *tools.Workspace, cr
 		FindRelated: c.opt.FindRelated, CodeMode: c.opt.CodeMode, History: ownLog}
 	to := ro // the session's tools; auto mode widens them
 	cfg := loop.Config{Source: src, Tools: tools.New(ro), ReadLines: ro.WholeReadLines(), WS: ws, Log: log,
-		Blobs: c.opt.Store.Blobs, Budget: c.opt.Budget, Sampling: c.opt.Sampling, Emit: bind.emitTurn, Record: bind.recordTurn, FitWindow: c.opt.FitWindow, FitReplyTokens: c.opt.FitReplyTokens, StopRepeats: c.opt.StopRepeats, MaskObservations: c.opt.MaskObservations, Summarize: c.opt.Summarize, SummaryStatements: c.opt.SummaryStatements, History: c.opt.History, SummaryRetrieve: c.opt.SummaryRetrieve, Searcher: retrieve, CompactAtCliff: c.opt.CompactAtCliff, WidenRepeats: c.opt.WidenRepeats, ResultNotes: c.opt.ResultNotes,
+		Blobs: c.opt.Store.Blobs, Budget: c.opt.Budget, Sampling: c.opt.Sampling, Emit: bind.emitTurn, Record: bind.recordTurn, FitWindow: c.opt.FitWindow, FitReplyTokens: c.opt.FitReplyTokens, StopRepeats: c.opt.StopRepeats, MaskObservations: c.opt.MaskObservations, Summarize: c.opt.Summarize, SummaryStatements: c.opt.SummaryStatements, SummaryInContext: c.opt.SummaryInContext, History: c.opt.History, SummaryRetrieve: c.opt.SummaryRetrieve, Searcher: retrieve, CompactAtCliff: c.opt.CompactAtCliff, WidenRepeats: c.opt.WidenRepeats, ResultNotes: c.opt.ResultNotes,
 		VerifyDone: c.opt.VerifyDone, RestateTask: c.opt.RestateTask, TripwireLimit: c.opt.TripwireThreshold,
 		CodeModeHint: c.opt.CodeModeHint}
 	if c.opt.VerifyCommands != nil {
