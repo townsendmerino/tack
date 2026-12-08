@@ -111,7 +111,15 @@ func (s *Session) summarize(ctx context.Context, srv server.Server, next int, ca
 	if s.cfg.SummaryStatements {
 		write = SummarizeStatements
 	}
-	sum := write(ctx, send, s.fastModel(ctx, srv), prior, stretch, s.body)
+	fast := s.fastModel(ctx, srv)
+	var sum Summary
+	tried := false
+	if next := s.conv.Request(); s.inContextFits(wireBytes(srv, next)) {
+		sum, tried = SummarizeInContext(ctx, send, fast, next, prior, stretch, s.body), true
+	}
+	if !tried || sum.FellBack && logErr == nil && ctx.Err() == nil { // not tried, or failed: the chunked summarizer
+		sum = write(ctx, send, fast, prior, stretch, s.body)
+	}
 	switch {
 	case logErr != nil:
 		return spent, summaryUnchanged, logErr
@@ -154,6 +162,18 @@ func (s *Session) summarize(ctx context.Context, srv server.Server, next int, ca
 		Window: s.cfg.Source.Window(), Masked: []proto.MaskedResult{}, Before: before, After: len(text), Summary: text,
 		Summarized: covered, Body: sum.Body})
 	return spent, summaryApplied, err
+}
+
+// inContextFits reports whether the in-context summarizer is on (Config.SummaryInContext, not with SummaryStatements)
+// and its request, the next one of reqBytes plus summaryAsk, leaves the summarizer's reply and fitMarginTokens inside the
+// window. The prompt is estimated as overWindow does, high, so an estimate that errs sends the chunked summarizer.
+func (s *Session) inContextFits(reqBytes int) bool {
+	w := s.cfg.Source.Window()
+	if !s.cfg.SummaryInContext || s.cfg.SummaryStatements || w <= 0 || s.winPrompt <= 0 || s.winBytes <= 0 || reqBytes <= 0 {
+		return false
+	}
+	est := float64(s.winPrompt) + float64(max(0, reqBytes+len(summaryAsk)-s.winBytes))/fitMinRate
+	return int(est)+summaryMaxTokens+fitMarginTokens <= w
 }
 
 // fastModel is the summarizing model: the thinking-off alias srv lists for the session's model, "" when it lists

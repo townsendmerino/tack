@@ -424,8 +424,8 @@ func TestProfiles(t *testing.T) {
 		{"bundle less one", "[run]\nverify_done = false\n", "bundle-v1",
 			slices.DeleteFunc(slices.Clone(bundle), func(s string) bool { return s == "verify_done" })},
 		{"bundle plus a switch", "[run]\nmask_observations = true\n", "bundle-v1", append(slices.Clone(bundle), "mask_observations")},
-		{"interactive", "[run]\nprofile = \"interactive-v1\"\n", "interactive-v1", append(slices.Clone(bundle), "lean_results", "mask_observations", "summarize", "history")},
-		{"interactive less summarize", "[run]\nprofile = \"interactive-v1\"\nsummarize = false\n", "interactive-v1", append(slices.Clone(bundle), "lean_results", "mask_observations", "history")},
+		{"interactive", "[run]\nprofile = \"interactive-v1\"\n", "interactive-v1", append(slices.Clone(bundle), "lean_results", "mask_observations", "summarize", "history", "summary_in_context")},
+		{"interactive less summarize", "[run]\nprofile = \"interactive-v1\"\nsummarize = false\n", "interactive-v1", append(slices.Clone(bundle), "lean_results", "mask_observations", "history", "summary_in_context")},
 	}
 	for _, tc := range cases {
 		c, err := load(t, server+tc.run)
