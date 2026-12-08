@@ -2,7 +2,7 @@
 
 <!-- citations-at: tack 3f97d3a, goinfer 24f3f7604 -->
 
-**Status: registered 2026-12-08 (owner: thresholds agreed); waits for goinfer's G10** (`docs/briefs/goinfer-g10-turn-boundary-reuse.md`), so that every arm runs on a build that keeps the prefix across a new question (owner, 2026-12-08). It settles a direction (which model the daemon's sessions use on nobara), so it is
+**Status: registered 2026-12-08 (owner: thresholds agreed); amended before any arm ran ("Amendment 1"); G10 landed in goinfer 3dc3d21bb** (`docs/briefs/goinfer-g10-turn-boundary-reuse.md`), so that every arm runs on a build that keeps the prefix across a new question (owner, 2026-12-08). It settles a direction (which model the daemon's sessions use on nobara), so it is
 registered before any run (CLAUDE.md, "Rigor matched to stakes"). The desk survey behind the arms is in "Why these arms".
 
 ## Question
@@ -25,7 +25,22 @@ All on nobara's RTX 2070 SUPER, from `~/models` (`q4_k_m` for A and B), goinfer 
 - **Fit:** goinfer's fit-only load of B and C at 32,768. An arm that is not `cuda-resident` at 32,768 (KV spill to SSD
   allowed if goinfer admits it) is dropped, and the screen goes on without it.
 - **E0 smoke** for C, as `e0-preregistration-2026-10-16.md` defines it; under 17/20 on either run drops it.
-- **C's files:** `~/models/afm-4.5b` links to `/srv/models/afm-4.5b`, on the same NVMe device as `~/models`, so it is not a slow archive read. Nothing needs downloading; 269 GB are free.
+- **C's files:** copied to `~/models` on 2026-12-08 (see Amendment 1); nothing needs downloading.
+
+## Amendment 1 (2026-12-08, owner, before any arm ran)
+
+Step 0 on goinfer 3dc3d21bb and tack fe20d85 refused both candidates at 32,768 with f16 KV (4.64 GiB of KV each): B
+had 2.82 GiB free beside its weights, C 4.67 GiB less 279 MB reserved. By the rule above both drop. The owner chose to
+amend instead:
+
+- **B** runs at 32,768 with `--kv i8` (half the KV bytes; goinfer measured near-f16 quality on a 7B and a measurable loss
+  on a 1.5B, `docs/server.md` in goinfer). It is admitted `cuda-resident (int4)`.
+- **C** runs at 28,672 with f16 KV: goinfer does not offer `--kv i8` for its family. It is admitted `cuda-resident
+  (int4)`. The smaller window makes tack compact sooner; that cost is the arm's own and counts against it.
+- **C's files were on the archive disk.** `/srv/models` is `/dev/sdb1`, not the NVMe that holds `~/models`, as the line
+  above had said. The model and its sidecar were copied to `~/models` before step 0.
+- **E0 for C** runs at 28,672. The decision rule, measure and order are unchanged.
+- **Thinking:** tack sets none, so each model runs its template's default (on for both Qwens; AFM has no thinking mode).
 
 ## Measure
 
