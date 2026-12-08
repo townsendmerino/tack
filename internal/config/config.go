@@ -216,7 +216,7 @@ type Run struct {
 	MaxRequests  int      `toml:"max_requests"`   // model requests per turn (default 40)
 	MaxToolCalls int      `toml:"max_tool_calls"` // tool calls per turn (default 100)
 	MaxWall      Duration `toml:"max_wall"`       // wall time per turn (default 30m)
-	MaxTokens    int      `toml:"max_tokens"`     // output tokens per request (default 2048; it comes out of the window)
+	MaxTokens    int      `toml:"max_tokens"`     // output tokens per request (default 2048, 4096 in interactive-v1; it comes out of the window)
 	// TurnTokens and SessionTokens count the tokens the server computes: prefilled plus output (loop.Budget).
 	TurnTokens int `toml:"turn_tokens"` // per turn (default 200000)
 	MaxErrors  int `toml:"max_errors"`  // tool calls in a row ending in an error or a denial (default 8)
@@ -347,7 +347,7 @@ type Run struct {
 	BestOf int `toml:"best_of"`
 	// FitReplyTokens is the reply fit_window's reserve allows for, in max_tokens' place (loop.Config.FitReplyTokens;
 	// docs/measurements/e1-window-estimate-2026-11-30.md). 0, the default, is max_tokens: the reserve as it was before
-	// the setting, so every registered arm and profile is unchanged. It does not change max_tokens. Not in any profile.
+	// the setting, so every registered arm is unchanged. It does not change max_tokens. interactive-v1 sets it (ProfileNumbers).
 	FitReplyTokens int `toml:"fit_reply_tokens"`
 	// Preflight runs the workspace's build check (go build where there is a go.mod) once in the sandbox before a session's
 	// first request; when the environment fails it (the sandbox, a missing toolchain, the network) tack says so and ends that
@@ -373,13 +373,26 @@ const DefaultProfile = "bundle-v1"
 //   - interactive-v1 is bundle-v1 plus lean_results, mask_observations and summarize, and history, the tool that gets
 //     back what those set aside, for the owner's TUI and daemon sessions (docs/design/proposal-interactive-profile-2026-12.md).
 //     It is unmeasured: each of its settings was screened on one-turn tasks only, so it is chosen by name, never a
-//     default, and in no eval arm, and it may change until it is measured.
+//     default, and in no eval arm, and it may change until it is measured. It also sets numbers (ProfileNumbers).
 var Profiles = map[string][]string{
 	"none": nil,
 	"bundle-v1": {"fit_window", "stop_repeats", "result_notes", "instructions_head", "refuse_duplicate_edits", "verify_done",
 		"edit_tolerances"},
 	"interactive-v1": {"fit_window", "stop_repeats", "result_notes", "instructions_head", "refuse_duplicate_edits", "verify_done",
 		"edit_tolerances", "lean_results", "mask_observations", "summarize", "history"},
+}
+
+// ProfileNumbers are the numeric [run] settings a profile sets, by key, when the file does not set them. interactive-v1
+// lets a reply run to 4096 tokens while fit_window keeps reserving 2048, the room the default max_tokens reserves, so
+// longer answers cost no window on an ordinary request; a reply past the reserve takes the margin and then stops at
+// the window (docs/measurements/e1-interactive-live-2026-12-07.md, "What it means").
+var ProfileNumbers = map[string]map[string]int{
+	"interactive-v1": {"max_tokens": 4096, "fit_reply_tokens": 2048},
+}
+
+// profileNumberFields are the numeric settings a profile may set, by their [run] key.
+func (r *Run) profileNumberFields() map[string]*int {
+	return map[string]*int{"max_tokens": &r.MaxTokens, "fit_reply_tokens": &r.FitReplyTokens}
 }
 
 // profileFields are the settings a profile may name, by their [run] key.
@@ -412,7 +425,8 @@ func (r *Run) AppliedProfile() string { return r.applied }
 // set it. An explicit command-line flag beats such a setting (cmd/tack: --instructions whole over instructions_head).
 func (r *Run) FromProfile(key string) bool { return r.fromProfile[key] }
 
-// applyProfile turns on the settings of r's profile that the file did not set itself (defined reports that).
+// applyProfile turns on the settings of r's profile, and sets its numbers, where the file did not set them itself
+// (defined reports that).
 func (r *Run) applyProfile(defined func(key string) bool) error {
 	r.applied = cmp.Or(r.Profile, DefaultProfile)
 	on, ok := Profiles[r.applied]
@@ -425,6 +439,12 @@ func (r *Run) applyProfile(defined func(key string) bool) error {
 		if !defined(k) {
 			*fields[k] = true
 			r.fromProfile[k] = true
+		}
+	}
+	nums := r.profileNumberFields()
+	for k, v := range ProfileNumbers[r.applied] {
+		if !defined(k) {
+			*nums[k] = v
 		}
 	}
 	return nil

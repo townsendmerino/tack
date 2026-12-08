@@ -615,3 +615,59 @@ func TestLoadRecordsTheFileDigest(t *testing.T) {
 		t.Error("a missing file has a digest")
 	}
 }
+
+// TestProfileReplyRoom: interactive-v1 lets a reply run to 4096 tokens while fit_window reserves 2048, the reserve every
+// other profile keeps with the default max_tokens; a value the file gives beats the profile's.
+func TestProfileReplyRoom(t *testing.T) {
+	const server = "main = \"m\"\n[servers.m]\nkind = \"goinfer-remote\"\nurl = \"http://x\"\nmodel = \"q\"\n"
+	cases := []struct {
+		name, run          string
+		maxTokens, reserve int
+	}{
+		{"bundle", "", 2048, 0},
+		{"none", "[run]\nprofile = \"none\"\n", 2048, 0},
+		{"interactive", "[run]\nprofile = \"interactive-v1\"\n", 4096, 2048},
+		{"interactive, file's max_tokens", "[run]\nprofile = \"interactive-v1\"\nmax_tokens = 1024\n", 1024, 2048},
+		{"interactive, file's reserve", "[run]\nprofile = \"interactive-v1\"\nfit_reply_tokens = 3000\n", 4096, 3000},
+	}
+	for _, tc := range cases {
+		c, err := load(t, server+tc.run)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if c.Run.MaxTokens != tc.maxTokens || c.Run.FitReplyTokens != tc.reserve {
+			t.Errorf("%s: max_tokens %d, fit_reply_tokens %d; want %d, %d", tc.name, c.Run.MaxTokens, c.Run.FitReplyTokens,
+				tc.maxTokens, tc.reserve)
+		}
+	}
+}
+
+// TestEveryProfileNumberIsARunSetting: every number a profile sets belongs to a profile and is a numeric [run] key
+// applyProfile can set.
+func TestEveryProfileNumberIsARunSetting(t *testing.T) {
+	var r Run
+	fields := r.profileNumberFields()
+	for name, nums := range ProfileNumbers {
+		if _, ok := Profiles[name]; !ok {
+			t.Errorf("ProfileNumbers names %q, which is not a profile", name)
+		}
+		for k := range nums {
+			p, ok := fields[k]
+			if !ok {
+				t.Errorf("profile %s sets %q, which profileNumberFields lacks", name, k)
+				continue
+			}
+			*p = -7
+			v, tag := reflect.ValueOf(r), ""
+			for i := range v.NumField() {
+				if f := v.Field(i); f.Kind() == reflect.Int && f.Int() == -7 {
+					tag = v.Type().Field(i).Tag.Get("toml")
+				}
+			}
+			*p = 0
+			if tag != k {
+				t.Errorf("profile %s: %q's field is the [run] key %q", name, k, tag)
+			}
+		}
+	}
+}
