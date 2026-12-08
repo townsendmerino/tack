@@ -160,16 +160,19 @@ func TestCheckConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, tc := range map[string]struct {
-		cfg config.Config
-		ok  bool
+		cfg     config.Config
+		history bool
+		ok      bool
 	}{
-		"own state dir":     {config.Config{StateDir: t.TempDir()}, true},
-		"no state dir":      {config.Config{}, false},
-		"the default":       {config.Config{StateDir: def + "/"}, false},
-		"history on":        {config.Config{StateDir: t.TempDir(), Run: config.Run{History: true}}, false},
-		"own and bundle-v1": {config.Config{StateDir: t.TempDir(), Run: config.Run{Profile: "bundle-v1"}}, true},
+		"own state dir":           {config.Config{StateDir: t.TempDir()}, false, true},
+		"no state dir":            {config.Config{}, false, false},
+		"the default":             {config.Config{StateDir: def + "/"}, false, false},
+		"history on":              {config.Config{StateDir: t.TempDir(), Run: config.Run{History: true}}, false, false},
+		"history on, allowed":     {config.Config{StateDir: t.TempDir(), Run: config.Run{History: true}}, true, true},
+		"the default, history ok": {config.Config{StateDir: def, Run: config.Run{History: true}}, true, false},
+		"own and bundle-v1":       {config.Config{StateDir: t.TempDir(), Run: config.Run{Profile: "bundle-v1"}}, false, true},
 	} {
-		if err := checkConfig(&tc.cfg); (err == nil) != tc.ok {
+		if err := checkConfig(&tc.cfg, tc.history); (err == nil) != tc.ok {
 			t.Errorf("%s: err %v", name, err)
 		}
 	}
@@ -239,7 +242,7 @@ func TestCheckedInFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := checkConfig(cfg); err != nil {
+	if err := checkConfig(cfg, false); err != nil {
 		t.Fatal(err)
 	}
 	if cfg.Run.Profile != "bundle-v1" {
