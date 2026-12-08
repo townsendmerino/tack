@@ -2208,6 +2208,7 @@ constrained tool calls with several tools; `serve check`; KV0–KV3 shipped in v
 | G7 | a way to pin a session's KV blocks while its turn is open (or a slot reserved for side jobs), so other requests cannot evict them; verify first what the slot design already guarantees | side jobs without evicting an open turn (§8.3) | P3 |
 | G8 | model download (`pull`) on the admin socket, with progress as JSON events and sha256 verification | the first-run screen (§11.12) | P4 |
 | G9 | a release artifact tack can bundle: a darwin/arm64 Metal `goinfer-serve` with a version tack can check at start | one install (§8.1) | P4 |
+| G10 | a new user message must not change how earlier turns render on the Qwen3.5/3.6 history rule (today the previous turn's assistant messages drop their empty `<think>` block, and the whole turn is prefilled again: 313 s on nobara); `docs/briefs/goinfer-g10-turn-boundary-reuse.md` | the first request of every question after a turn with tool calls | P1 |
 
 **Dependencies, not asks.** goinfer's Metal prefill work (the open gap its `red-october` doc tracks) is the biggest single
 lever on tack's turn time on the Mac. E0's model rows (§15.1) also feed goinfer's own "Picking a model" table, since they
