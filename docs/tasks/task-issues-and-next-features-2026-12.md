@@ -94,7 +94,9 @@ K0 and K1 both change `internal/tui`, so they go one after the other.
   its `suite-v1.txt`, in plan mode under `bundle-v1`, on a daemon of its own. Then `tools/replayinteractive`: its known defects
   are fixed, and it runs search and symbol on ken. It reports the log's own prompt for a
   request byte for byte the log's (owner, 2026-12-07), and on the first driven session its arm A then reproduces the log
-  exactly: 39 of 39 requests, every result and every ending.
+  exactly: 39 of 39 requests, every result and every ending. **Read 2026-12-07**
+  (`docs/measurements/e1-interactive-replay-2026-12-07.md`): on the three reproduced sessions `interactive-v1` never filled
+  the window, at 16k or 32k; answers and time are not measured.
 
 ## 4. Order
 
