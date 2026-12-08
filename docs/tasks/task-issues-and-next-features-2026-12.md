@@ -92,8 +92,9 @@ K0 and K1 both change `internal/tui`, so they go one after the other.
 - **Interactive replay (`proposal-interactive-profile-2026-12.md` item 2):** the old logs lacked exact wire bytes, which
   #277 now records. `tools/drivesessions` makes the sessions: it plays a person through the scripted conversations in
   its `suite-v1.txt`, in plan mode under `bundle-v1`, on a daemon of its own. Then `tools/replayinteractive`: its known defects
-  are fixed, and it runs search and symbol on ken. On the first driven session its arm A matches every turn's ending
-  but not its requests per turn (one result cut differently near the window), so no arm B row is read yet.
+  are fixed, and it runs search and symbol on ken. It reports the log's own prompt for a
+  request byte for byte the log's (owner, 2026-12-07), and on the first driven session its arm A then reproduces the log
+  exactly: 39 of 39 requests, every result and every ending.
 
 ## 4. Order
 

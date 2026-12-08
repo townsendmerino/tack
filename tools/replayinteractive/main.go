@@ -18,6 +18,11 @@
 //     carried the instruction head (fitMeasured). An older log is fitted from arm A's replay at the recorded window, with
 //     the padding chosen by search (fitFor). Either way a line whose slope is outside [minSlope, maxSlope], or whose
 //     intercept is negative, is replaced by a bounded ratio fit, and the report says so.
+//   - Exact prompts: for a log with wire bytes, a replayed request whose bytes equal the log's request in the same place is
+//     that request, and the scripted server reports the log's recorded prompt for it (scripted.recorded; for count_tokens,
+//     whose body lacks the stream field, the bytes plus streamFieldBytes). Only a request that differs gets the map's
+//     estimate, so arm A reproduces the log exactly while it is faithful to it, and arm B is estimated from where it
+//     departs. A map alone is a few hundred tokens off, enough to cut a result differently near the window.
 //   - Pairing: a replayed request is paired with the log's by its place in its turn, which is the same request only
 //     when the turn sent as many requests as the log's (aligned). A turn that did not is left out of the fit and the
 //     residuals, and named.
@@ -261,12 +266,39 @@ type scripted struct {
 	idx           int
 	bytes         []int // the wire bytes of each conversation request of the current turn
 	ranOut        int   // conversation requests of the current turn that came after its last recorded reply
+	// exact reports a request's recorded prompt instead of the map's estimate when its wire bytes equal those of the
+	// log's request in the same place (replayOpt.exact). exactFlags marks, per conversation request of the current
+	// turn, whether it was.
+	exact      bool
+	exactFlags []bool
+}
+
+// streamFieldBytes is what /v1/messages's body has that count_tokens's does not: `,"stream":true`
+// (internal/server/goinfer's toWire). A count_tokens body this much shorter than the log's request is that request.
+const streamFieldBytes = len(`,"stream":true`)
+
+// recorded is the log's prompt for the next conversation request of the turn when a request of n wire bytes is that
+// request: the same place in the turn and the same bytes. The caller holds s.mu.
+func (s *scripted) recorded(n int) (int, bool) {
+	if !s.exact || s.idx >= len(s.turn) {
+		return 0, false
+	}
+	q := s.turn[s.idx]
+	return q.prompt, q.bytes > 0 && q.prompt > 0 && q.bytes == n
+}
+
+// tokens is the prompt reported for a request of n wire bytes: the log's, when recorded finds it, else the map's.
+func (s *scripted) tokens(n int) (int, bool) {
+	if p, ok := s.recorded(n); ok {
+		return p, true
+	}
+	return s.fit.tokens(n), false
 }
 
 func (s *scripted) setTurn(t []recReq) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.turn, s.idx, s.bytes, s.ranOut = t, 0, nil, 0
+	s.turn, s.idx, s.bytes, s.ranOut, s.exactFlags = t, 0, nil, 0, nil
 }
 
 func (s *scripted) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -278,7 +310,8 @@ func (s *scripted) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"id": "replay", "object": "model", "context_window": s.window, "fast_model": "replay-fast"}}})
 	case "/v1/messages/count_tokens":
 		body, _ := io.ReadAll(r.Body)
-		json.NewEncoder(w).Encode(map[string]any{"input_tokens": s.fit.tokens(len(body))})
+		n, _ := s.tokens(len(body) + streamFieldBytes)
+		json.NewEncoder(w).Encode(map[string]any{"input_tokens": n})
 	case "/v1/messages":
 		body, _ := io.ReadAll(r.Body)
 		var req struct {
@@ -294,6 +327,8 @@ func (s *scripted) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.bytes = append(s.bytes, len(body))
+		in, exact := s.tokens(len(body))
+		s.exactFlags = append(s.exactFlags, exact)
 		if s.idx < len(s.turn) {
 			rr := s.turn[s.idx]
 			s.idx++
@@ -451,6 +486,7 @@ type reqRow struct {
 	prompt int // the estimated prompt, tokens
 	bytes  int // the wire bytes
 	turn   int
+	exact  bool // the prompt is the log's recorded one, not an estimate (replayOpt.exact)
 }
 
 // compaction is one compaction the replay made.
@@ -487,6 +523,9 @@ type replayOpt struct {
 	// search, when set, runs the search and symbol calls (ken over the workspace, as the logged session had it). Without
 	// it they are answered with an error result, as the replay's first version answered them.
 	search tools.Searcher
+	// exact gives a replayed request the log's recorded prompt when it is byte for byte the size of the log's request in
+	// the same place, and the map's estimate otherwise (scripted.recorded). Only a log with wire bytes can use it.
+	exact bool
 }
 
 // with is o with the prompt map f and the padding pad.
@@ -515,7 +554,7 @@ func replay(ctx context.Context, rs *recSession, root string, a arm, window int,
 	if err != nil {
 		return nil, err
 	}
-	sv := &scripted{window: window, fit: fit, sumBody: summaryBody(summaryBodyBytes), cutAsRecorded: o.cutAsRecorded}
+	sv := &scripted{window: window, fit: fit, sumBody: summaryBody(summaryBodyBytes), cutAsRecorded: o.cutAsRecorded, exact: o.exact}
 	ts := httptest.NewServer(sv)
 	defer ts.Close()
 	res := &result{arm: a, window: window}
@@ -569,12 +608,13 @@ func replay(ctx context.Context, rs *recSession, root string, a arm, window int,
 			return nil, fmt.Errorf("turn %d: %w", turn, err)
 		}
 		sv.mu.Lock()
-		bs := slices.Clone(sv.bytes)
+		bs, ex := slices.Clone(sv.bytes), slices.Clone(sv.exactFlags)
 		res.ranOut = append(res.ranOut, sv.ranOut > 0)
 		sv.mu.Unlock()
 		for j := range bs {
 			if before+j < len(res.rows) {
 				res.rows[before+j].bytes = bs[j]
+				res.rows[before+j].exact = j < len(ex) && ex[j]
 			}
 		}
 		if len(res.rows) > before {
@@ -764,6 +804,7 @@ type validity struct {
 	edgeTurns           []int    // turns left out of the comparison of endings (see checkValidity)
 	misaligned          []string // turns whose replay sent a different number of requests than the log: turn, log, replay
 	ranOut              []int    // turns whose replay asked for more requests than the log recorded
+	exactRows           int      // rows given the log's recorded prompt, which are left out of the residuals
 }
 
 // ok is the validity check as a whole: the same endings, the same number of requests in every turn, and no turn that
@@ -815,6 +856,10 @@ func checkValidity(rs *recSession, r *result, window, edge int) validity {
 	for _, row := range r.rows {
 		k := idx[row.turn]
 		idx[row.turn]++
+		if row.exact {
+			v.exactRows++
+			continue
+		}
 		if row.turn-1 < len(rs.turns) && al[row.turn-1] && k < len(rs.turns[row.turn-1].reqs) {
 			d := row.prompt - rs.turns[row.turn-1].reqs[k].prompt
 			if d < 0 {
@@ -868,7 +913,14 @@ func report(w io.Writer, rs *recSession, r *result) {
 		}
 	}
 	fmt.Fprintf(w, "- turns ended: %s; each turn's last request: %v\n", strings.Join(ends, ", "), r.endAt)
-	fmt.Fprintf(w, "- requests with an estimated prompt at or above 90%% of the window: %d of %d\n", at90, len(r.rows))
+	exact := 0
+	for _, row := range r.rows {
+		if row.exact {
+			exact++
+		}
+	}
+	fmt.Fprintf(w, "- requests byte for byte the log's, given its recorded prompt: %d of %d; the rest are the map's estimates\n", exact, len(r.rows))
+	fmt.Fprintf(w, "- requests with a prompt at or above 90%% of the window: %d of %d\n", at90, len(r.rows))
 	fmt.Fprintf(w, "- tool results replaced with a \"not shown\" note: %d\n", r.notShown)
 	if len(r.comps) == 0 {
 		fmt.Fprintln(w, "- compactions: none")
@@ -933,7 +985,7 @@ func run(args []string, w io.Writer) int {
 			return 1
 		}
 		ws := cmpOr(*root, rs.root)
-		ropt := replayOpt{cutAsRecorded: *asRecorded}
+		ropt := replayOpt{cutAsRecorded: *asRecorded, exact: rs.measured()}
 		if *kenMode != "off" {
 			k, err := kensearch.Open(ctx, ws, kensearch.Options{Mode: *kenMode, Snapshot: true, Log: io.Discard})
 			if err != nil {
@@ -966,8 +1018,8 @@ func run(args []string, w io.Writer) int {
 		if rs.measured() {
 			sample = "all in-sample: the map was fitted on every recorded request"
 		}
-		fmt.Fprintf(w, "\n### Validity: arm A at %d against the log\n\n- stop reasons: log %v, replay %v (same: %v; turns left out as within %d%% of the window: %v)\n- prompt fit residuals against the recorded prompts, %d paired requests (%s): median %d tokens, largest %d\n- tool-result byte sizes against the recorded ones: %d paired, %d differ, %d recorded with no replay counterpart\n",
-			recs[i], v.stopsLog, v.stopsRepl, v.sameStops, *edge, v.edgeTurns, v.paired, sample, v.medErr, v.maxErr, v.resultsPaired, v.resultsDiffer, v.resultsMissing)
+		fmt.Fprintf(w, "\n### Validity: arm A at %d against the log\n\n- stop reasons: log %v, replay %v (same: %v; turns left out as within %d%% of the window: %v)\n- requests byte for byte the log's, given its recorded prompt: %d; prompt fit residuals over the other paired requests, %d (%s): median %d tokens, largest %d\n- tool-result byte sizes against the recorded ones: %d paired, %d differ, %d recorded with no replay counterpart\n",
+			recs[i], v.stopsLog, v.stopsRepl, v.sameStops, *edge, v.edgeTurns, v.exactRows, v.paired, sample, v.medErr, v.maxErr, v.resultsPaired, v.resultsDiffer, v.resultsMissing)
 		for _, d := range v.differing {
 			fmt.Fprintf(w, "  - %s\n", d)
 		}
