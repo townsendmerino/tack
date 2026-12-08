@@ -96,7 +96,9 @@ K0 and K1 both change `internal/tui`, so they go one after the other.
   request byte for byte the log's (owner, 2026-12-07), and on the first driven session its arm A then reproduces the log
   exactly: 39 of 39 requests, every result and every ending. **Read 2026-12-07**
   (`docs/measurements/e1-interactive-replay-2026-12-07.md`): on the three reproduced sessions `interactive-v1` never filled
-  the window, at 16k or 32k; answers and time are not measured.
+  the window, at 16k or 32k; answers and time are not measured. **Run live 2026-12-07**
+  (`docs/measurements/e1-interactive-live-2026-12-07.md`): 15 of 20 prompts answered against 8 under `bundle-v1`, none
+  ending `window_full`, in 2 h 15 min against 68 min; the goinfer conversation ran out of time.
 
 ## 4. Order
 
