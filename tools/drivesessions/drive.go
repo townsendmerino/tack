@@ -24,6 +24,7 @@ type convResult struct {
 	Name      string          `json:"name"`
 	Repo      string          `json:"repo"`
 	Rev       string          `json:"rev"`
+	Scripted  int             `json:"scripted"` // the prompts the suite gives it, sent or not
 	Workspace string          `json:"workspace"`
 	Session   proto.SessionID `json:"session,omitempty"`
 	Turns     []turnResult    `json:"turns"`
@@ -50,7 +51,7 @@ const cancelWait = 2 * time.Minute
 // ask none. A turn that ends halted, or runs past opt.TurnCap and does not end within cancelWait of its cancel, ends
 // the conversation; any other stop reason goes on to the next prompt, as a person would.
 func driveConversation(cl *core.Client, events <-chan proto.SessionEventParams, conv conversation, ws string, opt driveOptions, log io.Writer) convResult {
-	res := convResult{Name: conv.Name, Repo: conv.Repo, Rev: conv.Rev, Workspace: ws, Turns: []turnResult{}}
+	res := convResult{Name: conv.Name, Repo: conv.Repo, Rev: conv.Rev, Scripted: len(conv.Prompts), Workspace: ws, Turns: []turnResult{}}
 	var sess proto.SessionNewResult
 	if err := cl.Call(proto.MethodSessionNew, proto.SessionNewParams{Workspace: ws, Model: "main", Mode: proto.ModePlan}, &sess); err != nil {
 		res.Err = "session/new: " + err.Error()

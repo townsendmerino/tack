@@ -117,7 +117,7 @@ func (h hang) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // TestDriveTurnCap: a turn past its cap is cancelled, recorded as "cap", and stops its conversation, without stopping
-// the conversations after it.
+// the conversations after it; the prompts it never sent still count in Scripted.
 func TestDriveTurnCap(t *testing.T) {
 	h := hang{goinfertest.NewScripted("m", 16384), make(chan struct{})}
 	cl, events := startCore(t, h)
@@ -126,7 +126,7 @@ func TestDriveTurnCap(t *testing.T) {
 	o.TurnCap = 300 * time.Millisecond
 	conv := conversation{Name: "c", Repo: "r", Rev: "v", Prompts: []string{"one", "two"}}
 	res := driveConversation(cl, events, conv, workspace(t), o, io.Discard)
-	if len(res.Turns) != 1 || res.Turns[0].Stop != "cap" || !strings.Contains(res.Err, "ran past") || res.fatal {
+	if len(res.Turns) != 1 || res.Turns[0].Stop != "cap" || !strings.Contains(res.Err, "ran past") || res.fatal || res.Scripted != 2 {
 		t.Fatalf("got %+v", res)
 	}
 }

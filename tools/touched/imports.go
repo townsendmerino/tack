@@ -198,6 +198,9 @@ var tackLayers = map[string]allow{
 		Imports: []string{"internal/config", "internal/core", "internal/daemon", "internal/proto", "tools/gate"},
 		Tests:   []string{"internal/loop", "internal/models", "internal/server/goinfer/goinfertest", "internal/store"},
 	},
+	"tools/gradeanswers": {
+		Imports: []string{"tools/gate"},
+	},
 	"tools/historycheck": {
 		Imports: []string{"internal/daemon", "internal/proto", "tools/gate"},
 	},

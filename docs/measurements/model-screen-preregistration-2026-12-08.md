@@ -46,11 +46,20 @@ amend instead:
 
 `tools/drivesessions` with `suite-v1.txt` (4 conversations, 20 prompts), plan mode, `-turn 20m`, one run per arm.
 
-- **Answered:** prompts whose turn ends `end_turn` (a `max_tokens` turn counts if its text has at least 1,000 characters).
-- **Grounded rate:** over all answered prompts, of the code names the answer puts in backticks that look like a path
-  (contains `/` or ends in a source extension) or an identifier (`[A-Za-z_][A-Za-z0-9_.]*`, 4+ characters), the share that
-  occur in the conversation's clone at its pinned rev (`git grep -F`, paths by existence). The grader is a Go command
-  written and break-tested before any arm runs; it never sees which arm wrote an answer.
+- **Answered:** of the suite's 20 prompts, those whose last reply ends `end_turn`, or `max_tokens` with at least 1,000
+  characters of text. A prompt never sent (its conversation stopped early) is not answered.
+- **Grounded rate:** `tools/gradeanswers` (rules in its `classify` and `repo.grounded`; amended 2026-12-08, before any
+  arm ran, to state them exactly). Over the answered prompts, the inline-backtick spans outside fenced blocks:
+  - skipped: a span with a space or starting `-` (a command or flag), and a plain lower-case word (`search`);
+  - a **path** contains `/` or ends in a source extension; a `:line` suffix and `./` are dropped. It is grounded when a
+    tracked file or directory is it or ends in `/`+it, or else when its text occurs in a tracked file (an import path);
+  - an **identifier** matches `[A-Za-z_][A-Za-z0-9_.]*`, has 4+ characters and an upper-case letter, digit, `_` or `.`;
+    a trailing `()` is dropped. It is grounded when each dot-separated part occurs as a whole word (`git grep -w`'s
+    sense) in a tracked text file, so `Index.searchCore` matches a method `searchCore` on `Index`;
+  - the prompts that ask for a plan (`ken-search-path` 4 and 5, `tack-compaction` 6) count toward answered, but their
+    spans are not graded: a plan's new names are meant not to exist yet.
+
+  The grader reads only the manifest, the events and the clones; it never sees which arm wrote an answer.
 - **Time:** median wall time per answered prompt, and the run's total.
 - Each conversation records load average and free memory at its start; a conversation started at load over 4 is void
   and re-run once.
