@@ -55,7 +55,7 @@ func daemonCmd(args []string, stdout, stderr io.Writer) int {
 	if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 {
 		return exitUsage
 	}
-	cfg, path, stateDir, err := loadConfig(*cfgPath)
+	cfg, path, stateDir, err := daemonConfig(*cfgPath)
 	if err != nil {
 		fmt.Fprintln(stderr, "tack daemon:", err)
 		return exitError
@@ -97,9 +97,22 @@ func daemonCmd(args []string, stdout, stderr io.Writer) int {
 	return exitUsage // not reached: sub was checked first
 }
 
-// loadConfig reads the config at path (the default when empty) and returns it with its path and tack's state
-// directory.
-func loadConfig(path string) (*config.Config, string, string, error) {
+// daemonConfig is loadConfig for the daemon and the commands that speak for it (doctor, the TUI, tack run --daemon):
+// a config that names no profile gets config.SessionProfile.
+func daemonConfig(path string) (*config.Config, string, string, error) {
+	return loadConfig(path, config.LoadSession)
+}
+
+// taskConfig is loadConfig for a command that runs a task in its own process: a config that names no profile gets
+// config.DefaultProfile.
+func taskConfig(path string) (*config.Config, string, string, error) {
+	return loadConfig(path, config.Load)
+}
+
+// loadConfig reads the config at path (the default when empty) with load and returns it with its path and tack's
+// state directory. load is config.LoadSession where the config is the daemon's (its sessions' profile defaults to
+// config.SessionProfile) and config.Load for a task tack runs in its own process.
+func loadConfig(path string, load func(string) (*config.Config, error)) (*config.Config, string, string, error) {
 	if path == "" {
 		p, err := config.Path()
 		if err != nil {
@@ -110,7 +123,7 @@ func loadConfig(path string) (*config.Config, string, string, error) {
 	if abs, err := filepath.Abs(path); err == nil {
 		path = abs // a spawned daemon is given it, and runs from another directory
 	}
-	cfg, err := config.Load(path)
+	cfg, err := load(path)
 	if err != nil {
 		return nil, "", "", err
 	}

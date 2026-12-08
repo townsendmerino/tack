@@ -53,7 +53,7 @@ func fixCmd(args []string, stdout, stderr io.Writer) int {
 		return exitUsage
 	}
 	test := strings.TrimSpace(fs.Arg(0))
-	cfg, path, stateDir, err := loadConfig(*cfgPath)
+	cfg, path, stateDir, err := taskConfig(*cfgPath)
 	if err != nil {
 		fmt.Fprintln(stderr, "tack fix:", err)
 		return exitError

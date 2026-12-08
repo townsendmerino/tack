@@ -84,7 +84,7 @@ func startMode(flagMode string, cfg *config.Config) (proto.Mode, error) {
 // earlier sessions opens on the start picker (pick.go); else it opens a new session in the mode startMode gives. It answers
 // permission questions (a, s, d), cancels a turn with Esc and completes `@` paths. A lost connection ends the screen.
 func tuiCmd(flagMode string, stdout, stderr io.Writer) int {
-	cfg, path, stateDir, err := loadConfig("")
+	cfg, path, stateDir, err := daemonConfig("")
 	if err != nil {
 		fmt.Fprintln(stderr, "tack:", err)
 		return exitError

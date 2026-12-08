@@ -37,7 +37,7 @@ func serveCmd(args []string, stdout, stderr io.Writer) int {
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
 		return exitUsage
 	}
-	cfg, path, stateDir, err := loadConfig(*cfgPath)
+	cfg, path, stateDir, err := taskConfig(*cfgPath)
 	if err != nil {
 		fmt.Fprintln(stderr, "tack serve:", err)
 		return exitError

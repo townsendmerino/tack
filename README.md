@@ -15,7 +15,9 @@ well.
 
 **What works today.** `tack run` answers questions about a repository and makes edits with a local model, with shell
 commands under a macOS sandbox, through a per-user daemon. Its loop runs by default with the bundle of loop changes, measured
-only under the E1 calibration conditions (`[run] profile = "bundle-v1"`; `none` turns it off). An
+only under the E1 calibration conditions (`[run] profile = "bundle-v1"`; `none` turns it off). Conversations the daemon
+serves (the terminal UI, `tack run --daemon`) default instead to `interactive-v1`, which compacts long history so later
+turns still fit; it is not yet measured (ADR-013). An
 edit task's `done` waits for a build or test (Go's, or pytest, npm, cargo or make test); a workspace with another
 check declares it in `[[verify]]`. The terminal UI (`tack` on a terminal) runs turns with
 inline approvals, mode changes, `/` commands and todos, changes and inspector panes, and opens on a picker of the

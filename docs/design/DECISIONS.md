@@ -360,3 +360,24 @@ and tack edits the body. A line no statement names stays, byte for byte.
 3. A new line naming a path or symbol tack has not seen is counted, not dropped.
 
 **Consequences.** Lines can now stay too long instead of vanishing, so M1 counts stale lines as well as lost ones.
+
+## ADR-013 — The daemon's sessions default to `interactive-v1`; a task tack runs itself keeps `bundle-v1`
+
+**Status:** decided 2026-12-07 (owner). Built (`internal/config/config.go:SessionProfile`, `config.LoadSession`,
+`cmd/tack/daemon.go:daemonConfig`).
+
+**Decision.** A config that names no `[run] profile` gets `interactive-v1` when the daemon loads it, so the TUI, `tack run
+--daemon` and every other client's conversations get it, and `bundle-v1` when tack runs a task in its own process (`tack
+run`, `tack fix`). A profile the file names wins in both. The eval and pilot runners pin `none`, so no registered arm
+moves.
+
+**Why without a registered screen.** CLAUDE.md asks for one before a default moves; the owner chose not to wait. On the
+driven suite, `bundle-v1` answered 8 of 20 prompts and ended 12 at a full window; `interactive-v1` answered 15 and filled
+the window in none (`docs/measurements/e1-interactive-live-2026-12-07.md`). That is one run on one model, not interleaved,
+so the evidence is weak. But the alternative is a conversation that stops answering. On one-turn tasks the same settings
+raised no pass rate and cost time (C9, C10, C12; `docs/design/proposal-interactive-profile-2026-12.md` §4), which is why a
+task tack runs itself keeps `bundle-v1`.
+
+**Consequences.** A daemon session waits longer for a compaction's summary and the cold prefill after it. `interactive-v1`
+stays unmeasured and may change until it is measured. `tools/drivesessions` loads its config as the daemon does, and its
+example config names `bundle-v1`, so its logs stay replayable.

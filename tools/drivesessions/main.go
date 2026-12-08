@@ -78,7 +78,7 @@ func run(cfgPath, suitePath, outDir, tackBin string, allowHistory bool, opt driv
 	if err != nil {
 		return nil, err
 	}
-	cfg, err := config.Load(cfgPath)
+	cfg, err := config.LoadSession(cfgPath) // the daemon it starts loads it so
 	if err != nil {
 		return nil, err
 	}

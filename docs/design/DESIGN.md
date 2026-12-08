@@ -521,7 +521,7 @@ Around the turn:
 - **Profiles.** `[run] profile` names a measured combination of the loop's on-or-off settings
   (`internal/config/config.go:Profiles`). `bundle-v1` is the bundle as calibration §12.25 adopted it: `fit_window`,
   `stop_repeats`, `result_notes`, `instructions_head`, `refuse_duplicate_edits`, `verify_done` and `edit_tolerances`.
-  A config with no profile gets `bundle-v1`, measured only under the E1 calibration conditions (Qwen3-8B at 16k, Go
+  A config with no profile gets `bundle-v1` for a task tack runs itself (the daemon's sessions get `interactive-v1`, below), measured only under the E1 calibration conditions (Qwen3-8B at 16k, Go
   edit tasks in auto mode, the pilot's budgets and sampling); `none` turns all seven off. A setting the file gives
   overrides its profile's value. `snapshots` is its own setting, on by default; every other switch stays off unless
   set. A measured profile is never edited; a changed combination gets a new name. The E1 runners pin `none` and name
@@ -529,8 +529,9 @@ Around the turn:
   2026-11-30).
   - **`interactive-v1`** is `bundle-v1` plus `lean_results`, `mask_observations`, `summarize` and `history` (the tool that looks back at what the other two set aside), for the owner's
     TUI and daemon sessions, where each turn starts from the turns before it (`docs/design/proposal-interactive-profile-2026-12.md`;
-    Francis, 2026-12-01). It is chosen by name (`[run] profile = "interactive-v1"`), is never a default and is in no
-    eval arm: the three were screened on one-turn tasks only, and no interactive measurement exists. Explicit settings
+    Francis, 2026-12-01). It is the default for the daemon's sessions, while a task tack runs in its own process (`tack run`,
+    `tack fix`) defaults to `bundle-v1` (ADR-013; `config.LoadSession`). It is in no eval arm: the three were screened on
+    one-turn tasks only, and no registered interactive measurement exists. Explicit settings
     still override it. It also sets `max_tokens = 4096` with `fit_reply_tokens = 2048`, so a reply may run twice as
     long while `fit_window` reserves what it did (Francis, 2026-12-07). The window is the server's, not the profile's. It is unmeasured, and may change until it is
     measured; a measured profile is never edited.

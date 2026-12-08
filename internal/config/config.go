@@ -209,7 +209,8 @@ type Ken struct {
 // is a switch those checks see. A setting that is not a switch takes another type (Snapshots is a *bool).
 type Run struct {
 	// Profile is the profile the file names (Profiles), empty when it names none. Load applies it, or DefaultProfile
-	// when it is empty, and leaves this field as the file wrote it: the profile applied is AppliedProfile. A setting the
+	// when it is empty (LoadSession: SessionProfile), and leaves this field as the file wrote it: the profile applied is
+	// AppliedProfile. A setting the
 	// file gives explicitly overrides its profile's value, so a setting below marked "In bundle-v1" is on unless the file
 	// sets it to false or names another profile.
 	Profile      string   `toml:"profile"`
@@ -360,9 +361,13 @@ type Run struct {
 	fromProfile map[string]bool
 }
 
-// DefaultProfile is the profile a config with no [run] profile gets: the measured bundle of loop changes, under the E1
-// calibration conditions (Profiles).
+// DefaultProfile is the profile a config with no [run] profile gets for a task tack runs in its own process (tack run,
+// tack fix): the measured bundle of loop changes, under the E1 calibration conditions (Profiles).
 const DefaultProfile = "bundle-v1"
+
+// SessionProfile is the profile a config with no [run] profile gets for the daemon's sessions (LoadSession), where
+// each turn starts from the turns before it (ADR-013).
+const SessionProfile = "interactive-v1"
 
 // Profiles are the named profiles, each the [run] settings it turns on; a setting it does not list stays as the file
 // sets it.
@@ -372,8 +377,8 @@ const DefaultProfile = "bundle-v1"
 //   - none is the do-nothing arm, which the E1 runners pin (pilot.TackConfig).
 //   - interactive-v1 is bundle-v1 plus lean_results, mask_observations and summarize, and history, the tool that gets
 //     back what those set aside, for the owner's TUI and daemon sessions (docs/design/proposal-interactive-profile-2026-12.md).
-//     It is unmeasured: each of its settings was screened on one-turn tasks only, so it is chosen by name, never a
-//     default, and in no eval arm, and it may change until it is measured. It also sets numbers (ProfileNumbers).
+//     It is SessionProfile, the daemon's default, and in no eval arm. It is unmeasured: each of its settings was
+//     screened on one-turn tasks only, so it may change until it is measured. It also sets numbers (ProfileNumbers).
 var Profiles = map[string][]string{
 	"none": nil,
 	"bundle-v1": {"fit_window", "stop_repeats", "result_notes", "instructions_head", "refuse_duplicate_edits", "verify_done",
@@ -418,7 +423,7 @@ func (r *Run) On() []string {
 	return on
 }
 
-// AppliedProfile is the profile Load applied: the file's, or DefaultProfile when it names none.
+// AppliedProfile is the profile Load or LoadSession applied: the file's, or their default when it names none.
 func (r *Run) AppliedProfile() string { return r.applied }
 
 // FromProfile reports whether the [run] setting key is on because the applied profile turned it on, not because the file
@@ -427,8 +432,8 @@ func (r *Run) FromProfile(key string) bool { return r.fromProfile[key] }
 
 // applyProfile turns on the settings of r's profile, and sets its numbers, where the file did not set them itself
 // (defined reports that).
-func (r *Run) applyProfile(defined func(key string) bool) error {
-	r.applied = cmp.Or(r.Profile, DefaultProfile)
+func (r *Run) applyProfile(defined func(key string) bool, def string) error {
+	r.applied = cmp.Or(r.Profile, def)
 	on, ok := Profiles[r.applied]
 	if !ok {
 		return fmt.Errorf("run.profile = %q is not a profile (%s)", r.applied, strings.Join(slices.Sorted(maps.Keys(Profiles)), ", "))
@@ -497,8 +502,15 @@ func StateDir() (string, error) {
 	return filepath.Join(home, ".local", "state", "tack"), nil
 }
 
-// Load reads and validates the file at path, applying defaults.
-func Load(path string) (*Config, error) {
+// Load reads and validates the file at path, applying defaults, for a task tack runs in its own process: a file that
+// names no profile gets DefaultProfile.
+func Load(path string) (*Config, error) { return loadWith(path, DefaultProfile) }
+
+// LoadSession is Load for the daemon, whose sessions are conversations: a file that names no profile gets
+// SessionProfile.
+func LoadSession(path string) (*Config, error) { return loadWith(path, SessionProfile) }
+
+func loadWith(path, defaultProfile string) (*Config, error) {
 	var c Config
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -525,7 +537,7 @@ func Load(path string) (*Config, error) {
 	} else if t := c.Guard.TripwireThreshold; t < 1 || t > 100 {
 		return nil, fmt.Errorf("config %s: [guard] tripwire_threshold: %d is not between 1 and 100", path, t)
 	}
-	if err := c.Run.applyProfile(func(k string) bool { return md.IsDefined("run", k) }); err != nil {
+	if err := c.Run.applyProfile(func(k string) bool { return md.IsDefined("run", k) }, defaultProfile); err != nil {
 		return nil, fmt.Errorf("config %s: %w", path, err)
 	}
 	if err := c.validate(); err != nil {
