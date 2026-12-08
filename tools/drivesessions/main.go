@@ -4,11 +4,12 @@
 // (docs/design/proposal-interactive-profile-2026-12.md §6, step 2): sessions recorded on a build whose request.sent
 // carries the request's wire bytes, with read-only tools only.
 //
-//		go run ./tools/drivesessions -config FILE -suite FILE -out DIR [-tack PATH] [-turn 20m] [-gap 0s] [-heartbeat 1m]
+//		go run ./tools/drivesessions -config FILE -suite FILE -out DIR [-tack PATH] [-turn 20m] [-gap 0s] [-heartbeat 1m] [-history]
 //
 //	  - -config is the daemon's config.toml. Its state_dir must be set, and must not be tack's default state directory,
-//	    so the driven sessions never mix with the owner's. Its [run] history must be off: the replay refuses a log that
-//	    called history. Use profile = "bundle-v1" for logs the replay reads as its arm A.
+//	    so the driven sessions never mix with the owner's. Its [run] history must be off unless -history is given: the
+//	    replay refuses a log that called history. Use profile = "bundle-v1" for logs the replay reads as its arm A, and
+//	    -history with profile = "interactive-v1" for a live run of that profile, whose logs are not for the replay.
 //	  - -suite is the conversations (parseSuite): each a repo, a rev and its prompts.
 //	  - -out receives work/NAME, the clone each conversation runs in; daemon.log, when this command starts the daemon;
 //	    and manifest.json, written after every conversation, naming each session and its events.jsonl.
@@ -44,12 +45,13 @@ func main() {
 	turnCap := flag.Duration("turn", 20*time.Minute, "the most one turn may take before it is cancelled")
 	gap := flag.Duration("gap", 0, "the pause between a turn's end and the next prompt")
 	heartbeat := flag.Duration("heartbeat", time.Minute, "how often a running turn writes a progress line")
+	history := flag.Bool("history", false, "allow [run] history (interactive-v1): the logs are then not for tools/replayinteractive")
 	flag.Parse()
 	if *cfgPath == "" || *suitePath == "" || *outDir == "" || *heartbeat <= 0 || *turnCap <= 0 {
 		flag.Usage()
 		os.Exit(2)
 	}
-	cells, err := run(*cfgPath, *suitePath, *outDir, *tackBin, driveOptions{TurnCap: *turnCap, Gap: *gap, Heartbeat: *heartbeat, Started: time.Now()})
+	cells, err := run(*cfgPath, *suitePath, *outDir, *tackBin, *history, driveOptions{TurnCap: *turnCap, Gap: *gap, Heartbeat: *heartbeat, Started: time.Now()})
 	if err != nil {
 		cells = append(cells, gate.Cell{Name: "setup", Outcome: gate.Inconclusive, Detail: err.Error()})
 	}
@@ -71,7 +73,7 @@ type manifest struct {
 	} `json:"conversations"`
 }
 
-func run(cfgPath, suitePath, outDir, tackBin string, opt driveOptions) ([]gate.Cell, error) {
+func run(cfgPath, suitePath, outDir, tackBin string, allowHistory bool, opt driveOptions) ([]gate.Cell, error) {
 	cfgPath, err := filepath.Abs(cfgPath) // the daemon is given it, and runs from another directory
 	if err != nil {
 		return nil, err
@@ -80,7 +82,7 @@ func run(cfgPath, suitePath, outDir, tackBin string, opt driveOptions) ([]gate.C
 	if err != nil {
 		return nil, err
 	}
-	if err := checkConfig(cfg); err != nil {
+	if err := checkConfig(cfg, allowHistory); err != nil {
 		return nil, fmt.Errorf("%s: %w", cfgPath, err)
 	}
 	b, err := os.ReadFile(suitePath)
@@ -169,8 +171,9 @@ func run(cfgPath, suitePath, outDir, tackBin string, opt driveOptions) ([]gate.C
 	return cells, writeManifest(outDir, m)
 }
 
-// checkConfig refuses a config whose sessions would land in the owner's store, or whose logs the replay cannot read.
-func checkConfig(cfg *config.Config) error {
+// checkConfig refuses a config whose sessions would land in the owner's store, or, unless allowHistory, whose logs the
+// replay cannot read.
+func checkConfig(cfg *config.Config, allowHistory bool) error {
 	def, err := config.StateDir()
 	if err != nil {
 		return err
@@ -178,8 +181,8 @@ func checkConfig(cfg *config.Config) error {
 	if cfg.StateDir == "" || filepath.Clean(cfg.StateDir) == filepath.Clean(def) {
 		return errors.New("state_dir must name a directory of the driver's own, not tack's default: the driven sessions must not mix with the owner's")
 	}
-	if cfg.Run.History {
-		return errors.New("[run] history is on: the replay refuses a log that called history; use profile = \"bundle-v1\"")
+	if cfg.Run.History && !allowHistory {
+		return errors.New("[run] history is on: the replay refuses a log that called history; use profile = \"bundle-v1\", or -history for a run not meant for the replay")
 	}
 	return nil
 }
