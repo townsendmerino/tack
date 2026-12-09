@@ -5,6 +5,9 @@
 **Status: registered 2026-12-08 (owner: thresholds agreed); amended before any arm ran ("Amendment 1"); G10 landed in goinfer 3dc3d21bb** (`docs/briefs/goinfer-g10-turn-boundary-reuse.md`), so that every arm runs on a build that keeps the prefix across a new question (owner, 2026-12-08). It settles a direction (which model the daemon's sessions use on nobara), so it is
 registered before any run (CLAUDE.md, "Rigor matched to stakes"). The desk survey behind the arms is in "Why these arms".
 
+**Result (2026-12-09):** `docs/measurements/model-screen-2026-12-08.md`. C was dropped at step 0; the screen was stopped
+after 10 of the 20 prompts, with B at none answered and A at 7, so the rule below was not applied; A stays.
+
 ## Question
 
 Does a model that prefills faster than Qwen3.6-35B-A3B answer the driven suite as well, in less time?
