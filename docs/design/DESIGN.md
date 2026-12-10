@@ -983,17 +983,14 @@ tool-use smoke set compares this merged set against the split one before it is f
       - Ending a spawn cancels its open requests and tunnels.
     - The same proxy serves `go mod download` and `git fetch` over HTTPS once a rule allows `proxy.golang.org` or
       `github.com`. SSH is not proxied, so git over SSH stays denied.
-  - **Loopback is allowed, except to what was already listening** (ADR-005; built after the calibration baseline,
-    `e1-calibration-preregistration-2026-10-18.md` §4.3).
-    - A command may bind, accept and connect on loopback, so tests that start a local server (`httptest`) run.
-    - Every loopback port already listening when the command starts is denied to it. This covers the owner's local
-      services, such as an editor's helper servers, ssh forwards and an ssh SOCKS proxy, any of which could reach
-      the outside network.
-    - Everything off loopback stays denied. Escape tests prove it, each red first: an outside address, a pre-existing
-      listener, an ssh SOCKS proxy, and DNS and UDP.
-    - **Known gap, accepted by the owner (2026-10-18):** a listener started outside the sandbox *while* a command runs
-      is reachable from that command, because its port was not listening when the command's profile was built.
-      `TestLoopbackGap_ListenerStartedDuringCommand` demonstrates it and lands with the change.
+  - **Loopback is denied too.** The profile is `(deny network*)`, and `internal/sandbox/sandbox_test.go:TestEscapes`
+    proves a command cannot reach a local listener.
+    - ADR-005 chose to allow loopback, except ports already listening when a command starts. The owner held it on
+      2026-10-21, so none of it is on `main`: Seatbelt cannot restrict listening to 127.0.0.1, and a test server inside
+      the sandbox was reachable from another machine
+      (`docs/measurements/e1-calibration-c6-43-held-2026-10-21.md`; the code is on branch `c6-43-loopback`).
+    - **The cost:** a test that starts a local server (`httptest`) cannot listen, and fails in the sandbox.
+    - **Open:** run `go test` outside Seatbelt, in a VM, or under a port-scoped firewall rule.
   - **tack itself is out of reach.** The profile denies tack's socket, lock, token, state directory and config, so a
     command cannot approve its own request, change the mode, lift a halt or read transcripts. Methods that change
     permissions, mode, trust or halt state also require the token in `client.token`, which only unsandboxed clients can
