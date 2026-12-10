@@ -24,6 +24,7 @@ import (
 	"github.com/townsendmerino/tack/internal/proto"
 	"github.com/townsendmerino/tack/internal/server"
 	"github.com/townsendmerino/tack/internal/server/goinfer/goinfertest"
+	"github.com/townsendmerino/tack/internal/testgit"
 )
 
 // With TACK_FAKE_GOINFER=1 this test binary is a small goinfer-serve: it refuses an -ctx above TACK_FAKE_MAX_CTX,
@@ -54,6 +55,7 @@ func TestMain(m *testing.M) {
 		fakeServe(os.Args[1:])
 		return
 	}
+	testgit.Isolate()
 	os.Exit(m.Run())
 }
 

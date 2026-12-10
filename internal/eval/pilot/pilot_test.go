@@ -15,6 +15,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/townsendmerino/tack/internal/testgit"
 )
 
 // With TACK_FAKE_OPENCODE set, this test binary is opencode: it records its args, cwd and XDG dirs, prints two JSON
@@ -32,6 +34,7 @@ func TestMain(m *testing.M) {
 	}
 	switch os.Getenv("TACK_FAKE_OPENCODE") {
 	case "":
+		testgit.Isolate()
 		os.Exit(m.Run())
 	case "child":
 		time.Sleep(time.Hour)

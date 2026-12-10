@@ -92,8 +92,8 @@ func (t editTool) byLines(ctx context.Context, ws *Workspace, given string, star
 		return ws.pathError(given, err)
 	}
 	cur := string(data)
-	a, b, ok := lineRange(cur, start, end)
-	sa, sb, sok := lineRange(shown.content, start, end)
+	a, b, ok := LineRange(cur, start, end)
+	sa, sb, sok := LineRange(shown.content, start, end)
 	if !ok || !sok {
 		return errorf("%q no longer has lines %d-%d; read it again", given, start, end)
 	}

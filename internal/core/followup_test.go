@@ -856,6 +856,91 @@ func TestAFollowupWhoseQueuingFailsNeverRuns(t *testing.T) {
 	}
 }
 
+// TestAFollowupWhoseResolutionCannotBeRecordedStaysQueued: a send, and a drop, whose followup.resolved append fails are
+// refused and leave the follow-up queued, as the log still says. A send that went on would be run again by a reopened
+// session; a drop that went on would come back with it.
+func TestAFollowupWhoseResolutionCannotBeRecordedStaysQueued(t *testing.T) {
+	for _, action := range []string{proto.FollowupSend, proto.FollowupDrop} {
+		f := newFixture(t, goinfertest.Says("must not run"))
+		sid := f.session(t)
+		f.client.Call(proto.MethodSessionSubscribe, proto.SessionSubscribeParams{Session: sid}, nil)
+		s := f.sessionOf(t, sid)
+		s.mu.Lock()
+		s.ending = 99 // a turn is ending, so the follow-up is queued, not started
+		s.mu.Unlock()
+		if _, err := s.queueFollowup(text("keep me"), false, true); err != nil {
+			t.Fatal(err)
+		}
+		s.mu.Lock()
+		s.ending = 0
+		s.mu.Unlock()
+		s.beforeAside = func(typ proto.EventType) error {
+			if typ == proto.EvFollowupResolved {
+				return errors.New("disk full")
+			}
+			return nil
+		}
+		_, perr := f.core.followup(proto.SessionFollowupParams{Session: sid, ID: "f1", Action: action})
+		if perr == nil {
+			t.Errorf("%s: not refused", action)
+		}
+		s.mu.Lock()
+		left := len(s.queue.items)
+		s.mu.Unlock()
+		if left != 1 {
+			t.Errorf("%s: %d follow-ups queued; want 1", action, left)
+		}
+		f.noTurnStarts(t, action+": the follow-up ran")
+	}
+}
+
+// TestARefusedSendThatCannotBeRequeuedSaysSo: a send whose turn is refused after followup.resolved was recorded, and
+// whose followup.queued then fails, keeps the follow-up and tells the subscribers, with its text, that the log lost it.
+func TestARefusedSendThatCannotBeRequeuedSaysSo(t *testing.T) {
+	f := newFixture(t, goinfertest.Says("must not run"))
+	sid := f.session(t)
+	f.client.Call(proto.MethodSessionSubscribe, proto.SessionSubscribeParams{Session: sid}, nil)
+	s := f.sessionOf(t, sid)
+	s.mu.Lock()
+	s.ending = 99
+	s.mu.Unlock()
+	if _, err := s.queueFollowup(text("lost words"), false, true); err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	s.ending, s.running = 0, true // the prompt that sends it is refused: busy
+	s.mu.Unlock()
+	s.beforeAside = func(typ proto.EventType) error {
+		if typ == proto.EvFollowupQueued {
+			return errors.New("disk full")
+		}
+		return nil
+	}
+	_, perr := f.core.sendFollowup(s, "f1", false)
+	s.mu.Lock()
+	s.running = false
+	left := len(s.queue.items)
+	s.mu.Unlock()
+	if perr == nil || left != 1 {
+		t.Fatalf("a refused send: %v, %d queued; want refused and 1", perr, left)
+	}
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case ev := <-f.events:
+			if ev.Type != proto.EvError {
+				continue
+			}
+			if !strings.Contains(string(ev.Payload), "lost words") {
+				t.Fatalf("the error leaves out the text: %s", ev.Payload)
+			}
+			return
+		case <-deadline:
+			t.Fatal("no error event")
+		}
+	}
+}
+
 // waitBlockedOnLock waits until a goroutine whose stack holds one of fns is parked on a sync.Mutex, which is where a
 // sender ends up whether it waits for the queuing or has taken the follow-up and waits to record it. It fails the test
 // after a few seconds, so a sender that never gets there cannot let the test pass.

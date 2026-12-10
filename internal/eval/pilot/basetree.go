@@ -52,6 +52,22 @@ func BaseTree(mirrors, repo, base string) (map[string]string, error) {
 	return t, nil
 }
 
+// Extract writes repo's tree at rev from the bare mirror <mirrors>/<repo>.git into dir.
+func Extract(mirrors, repo, rev, dir string) error {
+	var out bytes.Buffer
+	cmd := exec.Command("git", "--git-dir", filepath.Join(mirrors, repo+".git"), "archive", "--format=tar", rev)
+	cmd.Stdout = &out
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("git archive %s %s: %w", repo, rev, err)
+	}
+	x := exec.Command("tar", "-x", "-C", dir)
+	x.Stdin = &out
+	if b, err := x.CombinedOutput(); err != nil {
+		return fmt.Errorf("tar: %v: %s", err, b)
+	}
+	return nil
+}
+
 // cleanPath is a tool's path argument as a BaseTree key.
 func cleanPath(p string) string {
 	return strings.TrimPrefix(path.Clean(strings.TrimPrefix(p, "./")), "/")

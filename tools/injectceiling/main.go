@@ -10,13 +10,11 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"flag"
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -121,7 +119,7 @@ func measure(ctx context.Context, mirrors, modelDir string, budget int, suite st
 		return r, err
 	}
 	defer os.RemoveAll(tmp)
-	if err := archive(mirrors, t.Repo, t.Base, tmp); err != nil {
+	if err := pilot.Extract(mirrors, t.Repo, t.Base, tmp); err != nil {
 		return r, err
 	}
 	r.idents = identifiers(t.Statement)
@@ -164,22 +162,6 @@ func measure(ctx context.Context, mirrors, modelDir string, budget int, suite st
 		}
 	}
 	return r, nil
-}
-
-// archive writes repo's tree at rev into dir.
-func archive(mirrors, repo, rev, dir string) error {
-	var out bytes.Buffer
-	cmd := exec.Command("git", "--git-dir", filepath.Join(mirrors, repo+".git"), "archive", "--format=tar", rev)
-	cmd.Stdout = &out
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("git archive %s %s: %w", repo, rev, err)
-	}
-	x := exec.Command("tar", "-x", "-C", dir)
-	x.Stdin = &out
-	if b, err := x.CombinedOutput(); err != nil {
-		return fmt.Errorf("tar: %v: %s", err, b)
-	}
-	return nil
 }
 
 var (

@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 
@@ -90,6 +91,7 @@ func Run(o Options) ([]gate.Cell, plan, error) {
 		rules = &tackRules
 	}
 	cells = append(cells, checkImports(o.Root, rules, len(pl.Build) > 0)...)
+	cells = append(cells, checkGitIsolation(o.Root, len(pl.Build) > 0)...)
 	for _, goos := range goosTargets {
 		cells = append(cells, checkGo(o.Root, goos, "build", pl.Build)...)
 		cells = append(cells, checkGo(o.Root, goos, "vet", pl.Build)...)
@@ -309,7 +311,7 @@ func checkTests(root string, pkgs []string, timeout string, log io.Writer) []gat
 	args = append(args, "-timeout", testTimeout(timeout, sandbox))
 	cmd := exec.Command("go", append(args, pkgs...)...)
 	cmd.Dir = root
-	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
+	cmd.Env = append(testEnviron(os.Environ()), "CGO_ENABLED=0")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	stdout, err := cmd.StdoutPipe()
@@ -444,6 +446,12 @@ func sandboxTestPackages(root string, pkgs []string) ([]string, error) {
 	}
 	sort.Strings(names)
 	return names, nil
+}
+
+// testEnviron is env without its GIT_* variables, for the tests: a git hook exports GIT_DIR, which would point the git
+// commands the tests run, `git init` among them, at the repository being pushed.
+func testEnviron(env []string) []string {
+	return slices.DeleteFunc(slices.Clone(env), func(kv string) bool { return strings.HasPrefix(kv, "GIT_") })
 }
 
 // listPackages runs `go list -e -json ./...` with GOOS set when goos is non-empty.

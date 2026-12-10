@@ -9,14 +9,12 @@
 package main
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"flag"
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -88,7 +86,7 @@ func measure(ctx context.Context, mirrors, suite string, t pilot.Task, dump stri
 		return r, err
 	}
 	defer os.RemoveAll(tmp)
-	if err := archive(mirrors, t.Repo, t.Base, tmp); err != nil {
+	if err := pilot.Extract(mirrors, t.Repo, t.Base, tmp); err != nil {
 		return r, err
 	}
 	head := core.InstructionHead(tmp, headWindow)
@@ -143,21 +141,6 @@ func rowLists(m, file, name string) bool {
 
 func wholeWord(text, w string) bool {
 	return w != "" && regexp.MustCompile(`\b`+regexp.QuoteMeta(w)+`\b`).MatchString(text)
-}
-
-func archive(mirrors, repo, rev, dir string) error {
-	var out bytes.Buffer
-	cmd := exec.Command("git", "--git-dir", filepath.Join(mirrors, repo+".git"), "archive", "--format=tar", rev)
-	cmd.Stdout = &out
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("git archive %s %s: %w", repo, rev, err)
-	}
-	x := exec.Command("tar", "-x", "-C", dir)
-	x.Stdin = &out
-	if b, err := x.CombinedOutput(); err != nil {
-		return fmt.Errorf("tar: %v: %s", err, b)
-	}
-	return nil
 }
 
 func yes(b bool) string {

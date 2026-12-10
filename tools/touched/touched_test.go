@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -219,5 +220,12 @@ func TestEscapeCells(t *testing.T) {
 				t.Errorf("%s: %q is %s, want INCONCLUSIVE", c.name, cell.Name, cell.Outcome)
 			}
 		}
+	}
+}
+
+func TestTestsGetNoGitVariables(t *testing.T) {
+	got := testEnviron([]string{"PATH=/bin", "GIT_DIR=/r/.git", "GIT_WORK_TREE=/r", "GITHUB_ACTIONS=true", "HOME=/h"})
+	if want := []string{"PATH=/bin", "GITHUB_ACTIONS=true", "HOME=/h"}; !slices.Equal(got, want) {
+		t.Errorf("testEnviron = %q, want %q", got, want)
 	}
 }

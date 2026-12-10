@@ -623,7 +623,7 @@ func extractTackToolSpans(name string, rawInput json.RawMessage, outcome string,
 func applyTrackedEdit(tf *trackedFile, pth, oldStr, newStr string, repAll bool, symbol string, startLine, endLine int, cleanResult string) []LineSpan {
 	cur := tf.content
 	if startLine > 0 && endLine >= startLine {
-		a, b, ok := editByteRange(cur, startLine, endLine)
+		a, b, ok := tools.LineRange(cur, startLine, endLine)
 		if !ok {
 			return tf.mapRange(pth, startLine, endLine)
 		}
@@ -637,7 +637,7 @@ func applyTrackedEdit(tf *trackedFile, pth, oldStr, newStr string, repAll bool, 
 		if m := editReplacedRe.FindStringSubmatch(cleanResult); m != nil {
 			s, _ := strconv.Atoi(m[1])
 			e, _ := strconv.Atoi(m[2])
-			a, b, ok := editByteRange(cur, s, e)
+			a, b, ok := tools.LineRange(cur, s, e)
 			if !ok {
 				return tf.mapRange(pth, s, e)
 			}
@@ -1022,35 +1022,4 @@ func byteSpanToLines(content string, startByte, endByte int) (startLine, endLine
 	}
 	endLine = strings.Count(content[:endTrim], "\n") + 1
 	return startLine, max(endLine, startLine)
-}
-
-func editByteRange(content string, start, end int) (int, int, bool) {
-	if start < 1 || end < start {
-		return 0, 0, false
-	}
-	a, line := 0, 1
-	for line < start {
-		i := strings.IndexByte(content[a:], '\n')
-		if i < 0 {
-			return 0, 0, false
-		}
-		a += i + 1
-		line++
-	}
-	b := a
-	for ; line <= end; line++ {
-		if b >= len(content) {
-			return 0, 0, false
-		}
-		i := strings.IndexByte(content[b:], '\n')
-		if i < 0 {
-			if line < end {
-				return 0, 0, false
-			}
-			b = len(content)
-			break
-		}
-		b += i + 1
-	}
-	return a, b, true
 }

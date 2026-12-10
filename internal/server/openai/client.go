@@ -164,7 +164,7 @@ func (c *Client) Stream(ctx context.Context, req server.Request, onDelta func(se
 		return nil, err
 	}
 	out.Usage.Wall = c.now().Sub(start)
-	markMalformed(out, req.Tools)
+	server.MarkMalformed(out, req.Tools)
 	return out, nil
 }
 
@@ -340,33 +340,6 @@ func parseStream(body io.Reader, onDelta func(server.Delta)) (*server.Response, 
 	return out, nil
 }
 
-// markMalformed marks the tool calls the loop cannot run: a tool not offered, or arguments that are not a JSON object.
-func markMalformed(r *server.Response, tools []server.Tool) {
-	offered := map[string]bool{}
-	for _, t := range tools {
-		offered[t.Name] = true
-	}
-	for _, b := range r.Content {
-		if b.Type != "tool_use" {
-			continue
-		}
-		var obj map[string]json.RawMessage
-		why := ""
-		switch {
-		case !offered[b.Name]:
-			why = fmt.Sprintf("no tool named %q", b.Name)
-		case json.Unmarshal(b.Input, &obj) != nil:
-			why = "input is not a JSON object"
-		}
-		if why != "" {
-			if r.Malformed == nil {
-				r.Malformed = map[string]string{}
-			}
-			r.Malformed[b.ID] = why
-		}
-	}
-}
-
 // Models implements server.Server: GET /v1/models. context_window and fast_model are goinfer's additions, absent
 // elsewhere.
 func (c *Client) Models(ctx context.Context) ([]server.ModelInfo, error) {
@@ -383,19 +356,9 @@ func (c *Client) Models(ctx context.Context) ([]server.ModelInfo, error) {
 	if resp.StatusCode != http.StatusOK {
 		return nil, readError(resp)
 	}
-	var out struct {
-		Data []struct {
-			ID            string `json:"id"`
-			ContextWindow int    `json:"context_window"`
-			FastModel     string `json:"fast_model"`
-		} `json:"data"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+	ms, err := server.DecodeModels(resp.Body)
+	if err != nil {
 		return nil, fmt.Errorf("openai: /v1/models: %w", err)
-	}
-	var ms []server.ModelInfo
-	for _, d := range out.Data {
-		ms = append(ms, server.ModelInfo{ID: d.ID, ContextWindow: d.ContextWindow, FastModel: d.FastModel})
 	}
 	return ms, nil
 }

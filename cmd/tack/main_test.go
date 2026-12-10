@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/townsendmerino/tack/internal/shell"
+	"github.com/townsendmerino/tack/internal/testgit"
 )
 
 // TestMain lets this test binary stand in for tack's own: an edit kit starts `<exe> shell` for each command, the A1
@@ -21,5 +22,6 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(dispatch(os.Args[1:], os.Stdout, os.Stderr))
 	}
+	testgit.Isolate()
 	os.Exit(m.Run())
 }
