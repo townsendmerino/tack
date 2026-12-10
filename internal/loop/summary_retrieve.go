@@ -41,10 +41,8 @@ func openThreads(body string, a Anchors) []string {
 		if q == "" || strings.EqualFold(q, "(none)") || len(qs) == retrieveQueries {
 			return
 		}
-		for _, have := range qs {
-			if have == q {
-				return
-			}
+		if slices.Contains(qs, q) {
+			return
 		}
 		qs = append(qs, cut(q, 200))
 	}

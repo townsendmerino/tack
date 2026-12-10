@@ -55,7 +55,7 @@ type Holder struct {
 	Stopping bool `json:"stopping,omitempty"`
 	// Until, while stopping, is when the daemon expects to have let go of the lock: when its listener closed, plus its
 	// shutdown's grace and the time to record and close (DrainWait). A start waits for it that long (takeLock).
-	Until time.Time `json:"until,omitempty"`
+	Until time.Time `json:"until"`
 }
 
 // HeldError is Acquire finding another daemon holding the lock. Holder is that daemon's record, zero when it is not
@@ -207,9 +207,6 @@ func (l *Lock) SetShutdown(d time.Duration) {
 	defer l.holderMu.Unlock()
 	l.stopFor = d
 }
-
-// Dir is the state directory the lock is in.
-func (l *Lock) Dir() string { return l.dir }
 
 // Release removes the holder record, closes the socket Listen bound, then drops the lock. The order matters:
 //   - the record goes first, so a client that finds the socket gone and starts a daemon finds no holder named, and
@@ -435,7 +432,7 @@ func checkPath(abs string) (string, error) {
 // components splits a path into its names, dropping empty ones and ".", keeping "..".
 func components(p string) []string {
 	var out []string
-	for _, c := range strings.Split(p, string(filepath.Separator)) {
+	for c := range strings.SplitSeq(p, string(filepath.Separator)) {
 		if c != "" && c != "." {
 			out = append(out, c)
 		}

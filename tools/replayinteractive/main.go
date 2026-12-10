@@ -899,7 +899,7 @@ func checkValidity(rs *recSession, r *result, window, edge int) validity {
 }
 
 // report writes one replay's tables.
-func report(w io.Writer, rs *recSession, r *result) {
+func report(w io.Writer, r *result) {
 	fmt.Fprintf(w, "\n### %s, window %d\n\n", r.arm.name, r.window)
 	at90 := 0
 	for _, row := range r.rows {
@@ -1043,7 +1043,7 @@ func run(args []string, w io.Writer) int {
 					fmt.Fprintln(w, gate.Verdict(gate.Fail, "replayinteractive: "+err.Error()))
 					return 1
 				}
-				report(w, rs, r)
+				report(w, r)
 			}
 		}
 	}

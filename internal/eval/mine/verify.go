@@ -196,12 +196,8 @@ func Choose(verified []Candidate, pilotN, pilotCap int, exclude map[string]bool)
 	return pilot, e1Order
 }
 
-// Take is the first n of an ordered list, at most cap from any one repository, in the list's order.
-func Take(ordered []Candidate, n, cap int) []Candidate {
-	got, _ := take(ordered, n, cap)
-	return got
-}
-
+// take splits an ordered list into its first n, at most cap from any one repository, and the rest, each in the list's
+// order.
 func take(from []Candidate, n, cap int) (got, rest []Candidate) {
 	per := map[string]int{}
 	for _, c := range from {

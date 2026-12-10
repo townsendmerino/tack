@@ -34,7 +34,7 @@ func TestAHaltWhileTheModelLoadsIsAHalt(t *testing.T) {
 	ctx, cancel := context.WithCancelCause(context.Background())
 	go func() {
 		<-src.started
-		cancel(&halt.Halted{DaemonHalted: proto.DaemonHalted{Trigger: proto.HaltByCommand, By: "test"}})
+		cancel(&halt.Halted{Trigger: proto.HaltByCommand, By: "test"})
 	}()
 	reason, err := h.sess.Turn(ctx, "go")
 	var types []proto.EventType

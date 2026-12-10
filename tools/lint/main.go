@@ -1,4 +1,4 @@
-// Command lint runs staticcheck over the module for GOOS darwin and linux, after proving staticcheck is analysing:
+// Command lint runs staticcheck over the module for GOOS darwin and linux (darwin also with the sandboxtest tag), after proving staticcheck is analysing:
 // the binary must be the pinned version, and the canary package (tools/lint/canary) must produce its U1000 finding for
 // each target. It ends with one VERDICT line and exits 0 (PASS), 1 (FAIL) or 2 (INCONCLUSIVE).
 //

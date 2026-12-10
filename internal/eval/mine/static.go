@@ -253,7 +253,7 @@ func namedTests(r Repo, parent, commit string, testFiles []string) (tests, pkgs,
 			for _, l := range changed {
 				if l >= from && l <= to {
 					tests = append(tests, fd.Name.Name)
-					literals = append(literals, stringLiterals(fd, src, fset)...)
+					literals = append(literals, stringLiterals(fd, fset)...)
 					found = true
 					break
 				}
@@ -342,7 +342,7 @@ const minLiteral = 20
 
 // stringLiterals is every string literal of at least minLiteral characters in a function's body, as its value and,
 // when that differs, as written in the source (so an escaped literal matches the fix's source text either way).
-func stringLiterals(fd *ast.FuncDecl, src string, fset *token.FileSet) []string {
+func stringLiterals(fd *ast.FuncDecl, fset *token.FileSet) []string {
 	var out []string
 	ast.Inspect(fd, func(n ast.Node) bool {
 		lit, ok := n.(*ast.BasicLit)

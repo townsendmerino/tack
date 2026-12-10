@@ -111,7 +111,8 @@ func ParseSections(content string) []Section {
 		text  string
 	}
 	for i := range lines {
-		level, text := 0, ""
+		var level int
+		var text string
 		switch {
 		case i == 0 && kinds[0] != mdHeadingATX && !(kinds[0] == mdText && len(lines) > 1 && kinds[1] == mdSetextUnderline):
 			out = append(out, Section{StartLine: 1})
@@ -1147,8 +1148,8 @@ func (in *Instructions) Masked(ids []string) {
 // Drop takes back the newest note still in the window with id: the loop calls it when the note did not fit the room
 // left with the call's result, so the result never carried it.
 func (in *Instructions) Drop(id string) {
-	for k := len(in.notes) - 1; k >= 0; k-- {
-		if in.notes[k].live && in.notes[k].id == id {
+	for k, v := range slices.Backward(in.notes) {
+		if v.live && v.id == id {
 			in.free(k)
 			return
 		}

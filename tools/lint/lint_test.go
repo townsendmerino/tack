@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/townsendmerino/tack/tools/gate"
@@ -58,5 +59,35 @@ func TestBrokenStaticcheckIsInconclusive(t *testing.T) {
 	}
 	if r := gate.Reconcile(cells); r.Outcome != gate.Inconclusive {
 		t.Errorf("run = %s, want INCONCLUSIVE", r.Outcome)
+	}
+}
+
+// TestEscapeTagFilesAreAnalysed runs the gate with a "staticcheck" that passes everything but a run with the
+// sandboxtest tag: only the darwin cell for that tag may fail, so the tag is really passed.
+func TestEscapeTagFilesAreAnalysed(t *testing.T) {
+	gomod, err := os.ReadFile(filepath.Join("..", "..", pinGoMod))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pin, err := pinnedVersion(string(gomod))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake := filepath.Join(t.TempDir(), "staticcheck")
+	script := "#!/bin/sh\ncase \"$*\" in\n" +
+		"-version) echo 'staticcheck (" + pin + ")' ;;\n" +
+		"*" + canaryTag + "*) echo 'canary.go: " + canaryFinding + "'; exit 1 ;;\n" +
+		"*" + escapeTag + "*) echo planted; exit 1 ;;\nesac\n"
+	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var failed []string
+	for _, c := range checks(filepath.Join("..", ".."), fake) {
+		if c.Outcome != gate.OK {
+			failed = append(failed, c.Name)
+		}
+	}
+	if want := []string{"staticcheck/darwin+" + escapeTag}; !slices.Equal(failed, want) {
+		t.Errorf("failed cells = %q, want %q", failed, want)
 	}
 }

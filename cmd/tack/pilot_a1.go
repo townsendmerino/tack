@@ -152,7 +152,7 @@ func (r remote) serveCmdArgs() []string {
 // withRemoteServer holds this Mac's timing lock and runs fn against the pilot's server on r.host: pilot-serve over one
 // ssh connection, its port forwarded to a loopback port here over another. The server's log is mirrored into
 // out/goinfer-serve.log as it is written, and the capture records every request here, with its client-side timing.
-func withRemoteServer(ctx context.Context, r remote, out string, log io.Writer, fn func(pilot.Server, string, *pilot.Capture) error) error {
+func withRemoteServer(r remote, out string, log io.Writer, fn func(pilot.Server, string, *pilot.Capture) error) error {
 	lockPath, err := eval.TimingLockPath()
 	if err != nil {
 		return err
@@ -273,7 +273,7 @@ func a1Cmd(ctx context.Context, ts []pilot.Task, mirrors, out string, capD time.
 		fmt.Fprintln(stderr, "tack eval pilot:", err)
 		return exitUsage
 	}
-	err = withRemoteServer(ctx, r, out, stderr, func(srv pilot.Server, serveLog string, capture *pilot.Capture) error {
+	err = withRemoteServer(r, out, stderr, func(srv pilot.Server, serveLog string, capture *pilot.Capture) error {
 		if r.cellCheck {
 			state, void := hostCell(r.host, r.allowBattery)(ctx)
 			fmt.Fprintf(stdout, "cell: %s\nvoid: %q\nfit: %s\n", state, void, srv.Fit)

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -569,8 +570,8 @@ func (k *Knowledge) Masked(ids []string) {
 // Drop takes back the newest note still in the window with id: the loop calls it when the note did not fit the room
 // left with the call's result.
 func (k *Knowledge) Drop(id string) {
-	for n := len(k.notes) - 1; n >= 0; n-- {
-		if k.notes[n].live && k.notes[n].id == id {
+	for n, v := range slices.Backward(k.notes) {
+		if v.live && v.id == id {
 			k.free(n)
 			return
 		}

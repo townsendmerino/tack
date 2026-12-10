@@ -16,6 +16,7 @@ const (
 	canaryTag     = "tack_staticcheck_canary"
 	canaryPkg     = "./tools/lint/canary"
 	pinGoMod      = ".github/actions/staticcheck/go.mod"
+	escapeTag     = "sandboxtest" // the escape tests' files, which build only for darwin
 )
 
 var goosTargets = []string{"darwin", "linux"}
@@ -40,7 +41,8 @@ func canaryFired(out string) bool {
 	return strings.Contains(out, "canary.go") && strings.Contains(out, canaryFinding)
 }
 
-// checks returns the gate: the pinned version, then for each GOOS the canary and the real run. The real run is only
+// checks returns the gate: the pinned version, then for each GOOS the canary and the real runs (darwin has a second,
+// with the escape tests' build tag). A real run is only
 // judged when that GOOS's canary fired; otherwise a clean result means nothing and the cell is INCONCLUSIVE.
 func checks(root, bin string) []gate.Cell {
 	var cells []gate.Cell
@@ -79,17 +81,29 @@ func checks(root, bin string) []gate.Cell {
 		}
 		cells = append(cells, can)
 
-		full := gate.Cell{Name: "staticcheck/" + goos}
-		out, err := runIn(root, env, bin, "./...")
-		switch {
-		case can.Outcome != gate.OK:
-			full.Outcome, full.Detail = gate.Inconclusive, "not judged: the canary did not fire"
-		case err != nil:
-			full.Outcome, full.Detail = gate.Fail, out
-		default:
-			full.Outcome = gate.OK
+		runs := []struct {
+			name string
+			args []string
+		}{{"staticcheck/" + goos, []string{"./..."}}}
+		if goos == "darwin" {
+			runs = append(runs, struct {
+				name string
+				args []string
+			}{"staticcheck/" + goos + "+" + escapeTag, []string{"-tags", escapeTag, "./..."}})
 		}
-		cells = append(cells, full)
+		for _, r := range runs {
+			full := gate.Cell{Name: r.name}
+			out, err := runIn(root, env, bin, r.args...)
+			switch {
+			case can.Outcome != gate.OK:
+				full.Outcome, full.Detail = gate.Inconclusive, "not judged: the canary did not fire"
+			case err != nil:
+				full.Outcome, full.Detail = gate.Fail, out
+			default:
+				full.Outcome = gate.OK
+			}
+			cells = append(cells, full)
+		}
 	}
 	return cells
 }
