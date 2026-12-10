@@ -11,9 +11,7 @@
 package main
 
 import (
-	"archive/tar"
 	"bufio"
-	"bytes"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -45,37 +43,6 @@ type editIn struct {
 
 // tally is one tolerance's count over the runs.
 type tally struct{ calls, distinct, parses, onFix, ambiguous int }
-
-var trees = map[string]map[string]string{} // repo@base -> path -> content
-
-// tree is every regular file of repo at base, from its mirror.
-func tree(mirrors, repo, base string) (map[string]string, error) {
-	k := repo + "@" + base
-	if t, ok := trees[k]; ok {
-		return t, nil
-	}
-	out, err := exec.Command("git", "--git-dir", filepath.Join(mirrors, repo+".git"), "archive", base).Output()
-	if err != nil {
-		return nil, fmt.Errorf("git archive %s: %w", k, err)
-	}
-	t := map[string]string{}
-	tr := tar.NewReader(bytes.NewReader(out))
-	for {
-		h, err := tr.Next()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return nil, err
-		}
-		if h.Typeflag == tar.TypeReg && h.Size < 4<<20 {
-			b, _ := io.ReadAll(tr)
-			t[h.Name] = string(b)
-		}
-	}
-	trees[k] = t
-	return t, nil
-}
 
 var hunkRe = regexp.MustCompile(`^@@ -(\d+)(?:,(\d+))? `)
 
@@ -141,7 +108,7 @@ func main() {
 			if rec.Rep > 0 {
 				name = fmt.Sprintf("%s-%d", rec.Run.Arm, rec.Rep)
 			}
-			base, err := tree(*mirrors, rec.Repo, rec.Base)
+			base, err := pilot.BaseTree(*mirrors, rec.Repo, rec.Base)
 			if err != nil {
 				fmt.Println(gate.Verdict(gate.Inconclusive, "replaytolerant: "+err.Error()))
 				os.Exit(2)

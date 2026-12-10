@@ -12,9 +12,7 @@
 package main
 
 import (
-	"archive/tar"
 	"bufio"
-	"bytes"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -22,7 +20,6 @@ import (
 	"go/token"
 	"io"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"sort"
@@ -39,36 +36,6 @@ type editIn struct {
 	NewString  string `json:"new_string"`
 	ReplaceAll bool   `json:"replace_all"`
 	Content    string `json:"content"`
-}
-
-var trees = map[string]map[string]string{}
-
-func tree(mirrors, repo, base string) (map[string]string, error) {
-	k := repo + "@" + base
-	if t, ok := trees[k]; ok {
-		return t, nil
-	}
-	out, err := exec.Command("git", "--git-dir", filepath.Join(mirrors, repo+".git"), "archive", base).Output()
-	if err != nil {
-		return nil, fmt.Errorf("git archive %s: %w", k, err)
-	}
-	t := map[string]string{}
-	tr := tar.NewReader(bytes.NewReader(out))
-	for {
-		h, err := tr.Next()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return nil, err
-		}
-		if h.Typeflag == tar.TypeReg && h.Size < 4<<20 {
-			b, _ := io.ReadAll(tr)
-			t[h.Name] = string(b)
-		}
-	}
-	trees[k] = t
-	return t, nil
 }
 
 func clean(p string) string { return strings.TrimPrefix(path.Clean(strings.TrimPrefix(p, "./")), "/") }
@@ -263,7 +230,7 @@ func main() {
 			if rec.Rep > 0 {
 				name = fmt.Sprintf("%s-%d", rec.Run.Arm, rec.Rep)
 			}
-			base, err := tree(*mirrors, rec.Repo, rec.Base)
+			base, err := pilot.BaseTree(*mirrors, rec.Repo, rec.Base)
 			if err != nil {
 				continue
 			}

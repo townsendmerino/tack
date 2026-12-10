@@ -547,12 +547,12 @@ func TestLineRange(t *testing.T) {
 		want       string
 		ok         bool
 	}{{1, 1, "a\n", true}, {2, 3, "bb\nccc\n", true}, {3, 3, "ccc\n", true}, {3, 4, "", false}, {0, 1, "", false}, {2, 1, "", false}} {
-		a, b, ok := lineRange(c, tc.start, tc.end)
+		a, b, ok := LineRange(c, tc.start, tc.end)
 		if ok != tc.ok || ok && c[a:b] != tc.want {
-			t.Errorf("lineRange(%d, %d) = %q, %v", tc.start, tc.end, c[a:b], ok)
+			t.Errorf("LineRange(%d, %d) = %q, %v", tc.start, tc.end, c[a:b], ok)
 		}
 	}
-	if a, b, ok := lineRange("x\ny", 2, 2); !ok || "x\ny"[a:b] != "y" {
+	if a, b, ok := LineRange("x\ny", 2, 2); !ok || "x\ny"[a:b] != "y" {
 		t.Error("a last line without a newline")
 	}
 }

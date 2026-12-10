@@ -85,12 +85,16 @@ func (s *Searcher) Search(ctx context.Context, query string, k int) ([]tools.Hit
 	if err != nil {
 		return nil, err
 	}
+	return toHits(hits), nil
+}
+
+func toHits(hits []engine.Hit) []tools.Hit {
 	out := make([]tools.Hit, len(hits))
 	for i, h := range hits {
 		out[i] = tools.Hit{File: h.File, StartLine: h.StartLine, EndLine: h.EndLine, Text: h.Text, Hash: h.Hash,
 			Score: h.Score, Rank: h.Rank, Gen: h.Gen}
 	}
-	return out, nil
+	return out
 }
 
 // Relates says whether this index can answer Related: ken's semantic and hybrid modes hold the Model2Vec vectors
@@ -104,12 +108,7 @@ func (s *Searcher) Related(ctx context.Context, path string, line, k int) ([]too
 	if err != nil {
 		return nil, err
 	}
-	out := make([]tools.Hit, len(hits))
-	for i, h := range hits {
-		out[i] = tools.Hit{File: h.File, StartLine: h.StartLine, EndLine: h.EndLine, Text: h.Text, Hash: h.Hash,
-			Score: h.Score, Rank: h.Rank, Gen: h.Gen}
-	}
-	return out, nil
+	return toHits(hits), nil
 }
 
 // Generation is the index generation ken last published (K4's counter).

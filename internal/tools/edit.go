@@ -275,7 +275,7 @@ func (t editTool) bySymbol(ctx context.Context, ws *Workspace, given, symbol, ne
 	if d.DocLine > 0 && d.DocLine < start && strings.HasPrefix(strings.TrimSpace(newText), "//") {
 		start = d.DocLine
 	}
-	a, b, ok := lineRange(cur, start, d.EndLine)
+	a, b, ok := LineRange(cur, start, d.EndLine)
 	if !ok {
 		return errorf("the index puts %s at lines %d-%d, past the end of %q; read it again", d.Name, start, d.EndLine, given)
 	}
@@ -321,9 +321,9 @@ func (t editTool) bySymbol(ctx context.Context, ws *Workspace, given, symbol, ne
 		start, end)}
 }
 
-// lineRange is the byte range of lines start..end (1-based, inclusive) in content, with the last line's newline, and
+// LineRange is the byte range of lines start..end (1-based, inclusive) in content, with the last line's newline, and
 // false when the lines are not all there.
-func lineRange(content string, start, end int) (int, int, bool) {
+func LineRange(content string, start, end int) (int, int, bool) {
 	if start < 1 || end < start {
 		return 0, 0, false
 	}
