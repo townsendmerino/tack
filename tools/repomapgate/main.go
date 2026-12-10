@@ -10,6 +10,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"flag"
 	"fmt"
@@ -121,9 +122,11 @@ func measure(ctx context.Context, mirrors, suite string, t pilot.Task, dump stri
 	}
 	if dump != "" {
 		name := fmt.Sprintf("%s-%02d", suite, t.N)
-		os.MkdirAll(dump, 0o755)
-		os.WriteFile(filepath.Join(dump, name+".map.txt"), []byte(m), 0o644)
-		os.WriteFile(filepath.Join(dump, name+".head.txt"), []byte(head), 0o644)
+		if err := cmp.Or(os.MkdirAll(dump, 0o755),
+			os.WriteFile(filepath.Join(dump, name+".map.txt"), []byte(m), 0o644),
+			os.WriteFile(filepath.Join(dump, name+".head.txt"), []byte(head), 0o644)); err != nil {
+			return r, fmt.Errorf("dump: %w", err)
+		}
 	}
 	return r, nil
 }

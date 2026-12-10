@@ -178,12 +178,13 @@ func TestChooseIsFixedDisjointAndCapped(t *testing.T) {
 			t.Fatalf("e1 is not in stage 3's order at %d", i)
 		}
 	}
-	// Take applies E1's cap when N is set.
+	// take applies E1's cap when N is set.
 	per = map[string]int{}
-	for _, c := range Take(e1, 25, 12) {
+	capped, _ := take(e1, 25, 12)
+	for _, c := range capped {
 		per[c.Repo]++
 	}
 	if per["goinfer"] != 12 {
-		t.Fatalf("Take gave %d goinfer tasks, cap 12", per["goinfer"])
+		t.Fatalf("take gave %d goinfer tasks, cap 12", per["goinfer"])
 	}
 }

@@ -89,7 +89,8 @@ func bestOfWith(ctx context.Context, k int, ws string, v verifier, attempt func(
 		if err == nil && len(v.counted(ch)) > 0 {
 			snap, err = takeSnapshot(ws, ch) // before verification, which runs the attempt's tests in the tree
 		}
-		ok, why := false, ""
+		var ok bool
+		var why string
 		switch head, herr := gitOut(ws, "rev-parse", "HEAD"); {
 		case herr != nil || head != base:
 			why, snap = "the attempt moved HEAD", nil

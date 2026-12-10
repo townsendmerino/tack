@@ -643,3 +643,13 @@ func TestSummarizeNothingIsInconclusive(t *testing.T) {
 		t.Fatalf("exit %d:\n%s", exit, buf.String())
 	}
 }
+
+// p0Tool returns the frozen schema of the named tool.
+func p0Tool(name string) (server.Tool, bool) {
+	for _, t := range p0Tools {
+		if t.Name == name {
+			return t, true
+		}
+	}
+	return server.Tool{}, false
+}

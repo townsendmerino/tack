@@ -226,10 +226,6 @@ func namedChanges(p, before, after string, isNamed func(string) bool) []string {
 // files]) and none ran one. Packages without the named test saying so beside one that ran it is a run.
 func RanNoTests(output string) bool { return ranNothing(output) }
 
-// IsTestFile reports whether the path, relative to the repository, is a test file, as the test-change report and a
-// snapshot read it: by its name, or by a directory it is in.
-func IsTestFile(p string) bool { return isTestFile(p) }
-
 // IsTestInput reports whether a change to the path, relative to the repository, is a change a snapshot watches: a test
 // file, or one of guardConfigs. Under tack fix's best_of such a change does not qualify an attempt.
 func IsTestInput(p string) bool {

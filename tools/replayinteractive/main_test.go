@@ -505,7 +505,7 @@ func sentLog(t *testing.T, root string, paths []string, prompts, sent []int, end
 	}
 	var out []string
 	req := 0
-	for _, l := range strings.Split(strings.TrimRight(string(b), "\n"), "\n") {
+	for l := range strings.SplitSeq(strings.TrimRight(string(b), "\n"), "\n") {
 		if strings.Contains(l, `"type":"assistant.message"`) {
 			out = append(out, ev(0, "request.sent", proto.RequestSent{Request: req + 1, Server: "s", Model: "m", Bytes: sent[req]}))
 			req++
@@ -589,7 +589,7 @@ func TestRunningPastTheScriptIsMarkedAndInvalid(t *testing.T) {
 		t.Fatalf("endings %v and %v: this test needs them equal, so only the new checks can fail it", v.stopsLog, v.stopsRepl)
 	}
 	var out bytes.Buffer
-	report(&out, rs, r)
+	report(&out, r)
 	if !strings.Contains(out.String(), "script ran out") {
 		t.Fatalf("report does not mark the turn:\n%s", out.String())
 	}

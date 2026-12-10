@@ -145,7 +145,7 @@ func (f fixRun) run(ctx context.Context, stdout, stderr io.Writer) int {
 	g := testGuard{snap: snap, isNamed: namedTests(test)}
 	prompt := fixPrompt(f.test, f.task, res.Output)
 	one := func(_ int, out io.Writer) int { return f.attempt(prompt, out) }
-	code := 0
+	var code int
 	if f.bestOf > 1 {
 		code = bestOfWith(ctx, f.bestOf, f.ws, testVerifier(f.edit, f.test, g), one, stdout, stderr)
 	} else {

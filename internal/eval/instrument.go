@@ -36,13 +36,3 @@ var p0Tools = []server.Tool{
 func p0UserText(workspaceRoot, text string) string {
 	return "Repository: " + filepath.Base(workspaceRoot) + "\n\n" + text
 }
-
-// p0Tool returns the frozen schema of the named tool.
-func p0Tool(name string) (server.Tool, bool) {
-	for _, t := range p0Tools {
-		if t.Name == name {
-			return t, true
-		}
-	}
-	return server.Tool{}, false
-}

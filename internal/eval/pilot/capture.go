@@ -98,7 +98,7 @@ func StartCapture(upstream string) (*Capture, error) {
 		body, _ := io.ReadAll(r.Body)
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		start := time.Now()
-		resp, meta, n := c.open(r, body)
+		resp, meta, n := c.open(body)
 		c.mu.Lock()
 		last := c.last
 		c.mu.Unlock()
@@ -154,7 +154,7 @@ func (c *Capture) Close() error { return c.srv.Close() }
 
 // open writes a request's body and returns the file its response body is teed into, the meta path, and the
 // request's number in the run (0 when nothing is being recorded).
-func (c *Capture) open(r *http.Request, body []byte) (*os.File, string, int) {
+func (c *Capture) open(body []byte) (*os.File, string, int) {
 	c.mu.Lock()
 	if c.dir == "" {
 		c.mu.Unlock()

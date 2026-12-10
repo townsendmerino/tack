@@ -168,8 +168,7 @@ func daemonRun(cfg *config.Config, cfgPath, stateDir string, stderr io.Writer) i
 			halt.Watch(coreCtx, stateDir, halt.Interval, c.Halt, c.Resume)
 		},
 	})
-	var he *daemon.HeldError
-	if errors.As(err, &he) {
+	if _, ok := errors.AsType[*daemon.HeldError](err); ok {
 		fmt.Fprintf(stderr, "tack daemon: %v; not starting another\n", err)
 		return exitOK
 	}
