@@ -644,6 +644,8 @@ func runOne(ctx context.Context, o Options, t Task, arm Arm, rep int) (rec Recor
 	// The repository copy goes once the run is graded, or voided before the model ran: diff.patch keeps what changed,
 	// and the mirror at Base rebuilds the rest.
 	defer os.RemoveAll(repo)
+	// tack's checkpoint repositories, copies of that repository, go with it; its session logs stay.
+	defer os.RemoveAll(filepath.Join(TackDir(dir), "state", "shadows"))
 	if err := PrepareRepo(mirror, t.Base, repo); err != nil {
 		return fail(fmt.Errorf("prepare: %w", err))
 	}
