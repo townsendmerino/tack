@@ -2,7 +2,7 @@ module tack.local/ci/staticcheck
 
 go 1.27.0
 
-toolchain go1.27.2
+toolchain go1.27.5
 
 require honnef.co/go/tools v0.8.1
 
