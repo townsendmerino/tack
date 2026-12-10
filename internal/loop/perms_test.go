@@ -12,6 +12,7 @@ import (
 	"github.com/townsendmerino/tack/internal/proto"
 	"github.com/townsendmerino/tack/internal/server/goinfer/goinfertest"
 	"github.com/townsendmerino/tack/internal/shell"
+	"github.com/townsendmerino/tack/internal/testgit"
 	"github.com/townsendmerino/tack/internal/tools"
 )
 
@@ -161,6 +162,7 @@ func TestMain(m *testing.M) {
 	if os.Getenv("TACK_SHELL_CHILD") == "1" {
 		os.Exit(shell.Child(os.Stdin, os.Stdout, os.NewFile(3, "reply")))
 	}
+	testgit.Isolate()
 	os.Exit(m.Run())
 }
 

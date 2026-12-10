@@ -14,6 +14,7 @@ import (
 
 	"github.com/townsendmerino/tack/internal/perms"
 	"github.com/townsendmerino/tack/internal/sandbox"
+	"github.com/townsendmerino/tack/internal/testgit"
 )
 
 // With TACK_SHELL_CHILD=1 this test binary is `tack shell`.
@@ -21,6 +22,7 @@ func TestMain(m *testing.M) {
 	if os.Getenv("TACK_SHELL_CHILD") == "1" {
 		os.Exit(Child(os.Stdin, os.Stdout, os.NewFile(3, "reply")))
 	}
+	testgit.Isolate()
 	os.Exit(m.Run())
 }
 

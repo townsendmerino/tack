@@ -61,7 +61,7 @@ var tackLayers = map[string]allow{
 			"internal/server", "internal/server/cassette", "internal/server/goinfer", "internal/shell",
 			"internal/snapshot", "internal/store", "internal/tools", "internal/trust", "internal/tui", "internal/usage",
 			"internal/window", "tools/gate"},
-		Tests: []string{"internal/kenrun", "internal/server/goinfer/goinfertest"},
+		Tests: []string{"internal/testgit", "internal/kenrun", "internal/server/goinfer/goinfertest"},
 	},
 	"internal/acp":      {},
 	"internal/commands": {},
@@ -70,7 +70,7 @@ var tackLayers = map[string]allow{
 		Imports: []string{"internal/halt", "internal/loop", "internal/models", "internal/perms", "internal/proto",
 			"internal/sandbox", "internal/server", "internal/shell", "internal/snapshot", "internal/store", "internal/tools",
 			"internal/trust", "internal/usage", "internal/window"},
-		Tests: []string{"internal/eval/pilot", "internal/server/goinfer/goinfertest"},
+		Tests: []string{"internal/testgit", "internal/eval/pilot", "internal/server/goinfer/goinfertest"},
 	},
 	"internal/daemon": {
 		Imports: []string{"internal/config", "internal/core", "internal/proc", "internal/proto"},
@@ -78,13 +78,13 @@ var tackLayers = map[string]allow{
 	},
 	"internal/eval": {
 		Imports: []string{"internal/models", "internal/proto", "internal/server", "tools/gate"},
-		Tests:   []string{"internal/server/goinfer", "internal/server/goinfer/goinfertest"},
+		Tests:   []string{"internal/testgit", "internal/server/goinfer", "internal/server/goinfer/goinfertest"},
 	},
-	"internal/eval/mine": {},
+	"internal/eval/mine": {Tests: []string{"internal/testgit"}},
 	"internal/eval/pilot": {
 		Imports: []string{"internal/eval/mine", "internal/kensearch", "internal/loop", "internal/proto",
 			"internal/tools"},
-		Tests: []string{"internal/config"},
+		Tests: []string{"internal/testgit", "internal/config"},
 	},
 	"internal/halt": {
 		Imports: []string{"internal/proto", "internal/sandbox"},
@@ -97,7 +97,7 @@ var tackLayers = map[string]allow{
 	"internal/loop": {
 		Imports: []string{"internal/halt", "internal/models", "internal/perms", "internal/proto", "internal/server",
 			"internal/shell", "internal/store", "internal/tools", "internal/window"},
-		Tests: []string{"internal/sandbox", "internal/server/cassette", "internal/server/goinfer",
+		Tests: []string{"internal/testgit", "internal/sandbox", "internal/server/cassette", "internal/server/goinfer",
 			"internal/server/goinfer/goinfertest", "internal/snapshot"},
 	},
 	"internal/models": {
@@ -107,6 +107,7 @@ var tackLayers = map[string]allow{
 	},
 	"internal/perms": {
 		Imports: []string{"internal/proto"},
+		Tests:   []string{"internal/testgit"},
 	},
 	"internal/proc": {},
 	"internal/proto": {
@@ -116,7 +117,7 @@ var tackLayers = map[string]allow{
 		Imports: []string{"internal/proto"},
 	},
 	"internal/render":  {},
-	"internal/sandbox": {},
+	"internal/sandbox": {Tests: []string{"internal/testgit"}},
 	"internal/serve": {
 		Imports: []string{"internal/models"},
 		Tests:   []string{"internal/eval", "internal/server/goinfer"},
@@ -138,13 +139,16 @@ var tackLayers = map[string]allow{
 	},
 	"internal/shell": {
 		Imports: []string{"internal/perms", "internal/sandbox"},
+		Tests:   []string{"internal/testgit"},
 	},
-	"internal/snapshot": {},
+	"internal/snapshot": {Tests: []string{"internal/testgit"}},
 	"internal/store": {
 		Imports: []string{"internal/proto"},
 	},
+	"internal/testgit": {},
 	"internal/tools": {
 		Imports: []string{"internal/perms", "internal/proto", "internal/server", "internal/shell"},
+		Tests:   []string{"internal/testgit"},
 	},
 	"internal/trust": {},
 	"internal/tui": {
@@ -167,7 +171,7 @@ var tackLayers = map[string]allow{
 	},
 	"tools/fitceiling": {
 		Imports: []string{"internal/eval/pilot", "internal/server/cassette", "tools/gate"},
-		Tests:   []string{"internal/eval/mine"},
+		Tests:   []string{"internal/testgit", "internal/eval/mine"},
 	},
 	"tools/gate": {},
 	"tools/injectceiling": {
@@ -192,14 +196,15 @@ var tackLayers = map[string]allow{
 	},
 	"tools/replaycontext": {
 		Imports: []string{"internal/eval/mine", "internal/eval/pilot", "tools/gate"},
-		Tests:   []string{"internal/proto"},
+		Tests:   []string{"internal/testgit", "internal/proto"},
 	},
 	"tools/drivesessions": {
 		Imports: []string{"internal/config", "internal/core", "internal/daemon", "internal/proto", "tools/gate"},
-		Tests:   []string{"internal/loop", "internal/models", "internal/server/goinfer/goinfertest", "internal/store"},
+		Tests:   []string{"internal/testgit", "internal/loop", "internal/models", "internal/server/goinfer/goinfertest", "internal/store"},
 	},
 	"tools/gradeanswers": {
 		Imports: []string{"tools/gate"},
+		Tests:   []string{"internal/testgit"},
 	},
 	"tools/historycheck": {
 		Imports: []string{"internal/daemon", "internal/proto", "tools/gate"},
@@ -244,6 +249,7 @@ var tackLayers = map[string]allow{
 	"tools/synctime": {},
 	"tools/touched": {
 		Imports: []string{"tools/gate"},
+		Tests:   []string{"internal/testgit"},
 	},
 }
 
