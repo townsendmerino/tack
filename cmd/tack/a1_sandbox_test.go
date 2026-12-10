@@ -28,7 +28,8 @@ import (
 // standing in) runs `tack run --edit` in the sandbox against a scripted model through the capture. The model reads,
 // edits, runs go build and calls done; the run is graded by the oracle at the task's fix commit. The record carries
 // tack's summary, in which the bash call succeeded (a sandbox denying the repository fails it), the sampling check
-// passes on the first model request, and the oracle's output is kept.
+// passes on the first model request, and the oracle's output is kept. tack's checkpoint repositories are removed after
+// the run, and its session logs are kept.
 func TestA1RunsAndGrades(t *testing.T) {
 	task, mirrors := a1Task(t, false)
 	script := goinfertest.NewScripted("qwen", 32768,
@@ -55,6 +56,17 @@ func TestA1RunsAndGrades(t *testing.T) {
 	run := filepath.Join(out, "task-01", "A1")
 	if _, err := os.Stat(filepath.Join(run, "repo")); !os.IsNotExist(err) {
 		t.Errorf("the repository copy is still there after grading: %v", err)
+	}
+	// The bash call's checkpoint shows there was a shadow to remove.
+	if b, err := os.ReadFile(filepath.Join(run, "events.jsonl")); err != nil || !strings.Contains(string(b), `"snapshot":"`) {
+		t.Errorf("no snapshot in events.jsonl (%v):\n%s", err, b)
+	}
+	state := filepath.Join(pilot.TackDir(run), "state")
+	if _, err := os.Stat(filepath.Join(state, "shadows")); !os.IsNotExist(err) {
+		t.Errorf("tack's shadow repositories are still there after the run: %v", err)
+	}
+	if logs, _ := filepath.Glob(filepath.Join(state, "sessions", "*", "events.jsonl")); len(logs) != 1 {
+		t.Errorf("session logs in tack's state: %q, want one", logs)
 	}
 	if b, err := os.ReadFile(filepath.Join(run, "diff.patch")); err != nil || !strings.Contains(string(b), "+func Add(a, b int) int { return a + b }") {
 		t.Errorf("diff.patch: %v %s", err, b)
