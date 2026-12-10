@@ -159,8 +159,9 @@ have gone to the owner with the barrier figures.
 
 ## ADR-005 — The sandbox allows loopback, except ports already listening when a command starts
 
-**Status:** decided 2026-10-18 by the owner. It is built after the calibration baseline
-(`docs/measurements/e1-calibration-preregistration-2026-10-18.md` §4.3), and measured there as its own amendment.
+**Status:** decided 2026-10-18 by the owner, **held 2026-10-21 and not on `main`**: see "Implementation blocked"
+below. The sandbox denies loopback. The plan was to build it after the calibration baseline
+(`docs/measurements/e1-calibration-preregistration-2026-10-18.md` §4.3) and measure it there as its own amendment.
 
 **Question.** DESIGN §6.6 denied the network outright through P4, loopback included. Should a sandboxed command be able
 to use loopback?
@@ -198,7 +199,7 @@ that meant:
 - DNS and UDP to the outside.
 
 **Known gap, accepted by the owner.** A listener started outside the sandbox while a command runs is reachable from
-that command. `TestLoopbackGap_ListenerStartedDuringCommand` demonstrates it, and DESIGN §6.6 records it.
+that command. `TestLoopbackGap_ListenerStartedDuringCommand`, on branch `c6-43-loopback`, demonstrates it.
 
 **Implementation blocked, 2026-10-21 (owner).** Seatbelt cannot restrict listening to 127.0.0.1: a host in a network
 rule can only be `*` or `localhost`, and its `localhost` covers every address of the machine, the Tailscale address
