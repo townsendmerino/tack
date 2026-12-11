@@ -2519,7 +2519,19 @@ native widgets written in Go and drawn on the GPU.
 - **Decided when `apps/linux/` starts, not before** (no Qt before P5, R8 in §17). The trial takes about a day on nobara:
   - build the finished-run mock in MyGo's web-page mode, fed by a recorded session;
   - check scrolling, typing through an input method, a screen reader, Wayland and memory use;
-  - if it passes, the Linux app uses MyGo; if not, Qt 6 as above.
+  - scrolling is pass or fail by itself: a long transcript with diffs must scroll smoothly on nobara's WebKitGTK;
+  - if it passes, the Linux app uses MyGo; if not, try MIQT (below), and failing that, Qt 6 in C++.
+
+**The fallback: Qt through MIQT** (noted 2026-12-10; `github.com/mappu/miqt`). It is a Go binding to Qt.
+
+- **For it:** real Qt widgets, so it looks native on KDE, and a Go client that imports `internal/proto` directly, with no
+  C++ emitter or copied headers.
+- **Against it:** it needs cgo and Qt 6 at run time. The no-cgo rule is the daemon's, and the client is a separate
+  program, but its build leaves the pinned no-cgo path.
+- **One outside comparison** (justinfx.com/2026/11/10/go-gui-five-ways, one person's runs on macOS): MIQT had the most
+  native widgets, a slower toolchain and clean builds of about 2 minutes; its large table stuttered until the data
+  feeding was reworked. The same write-up found WebKit scrolling much worse than Chrome in a web-page app, though it
+  did not time WebKitGTK.
 
 ## 19. Not in scope for v1
 
