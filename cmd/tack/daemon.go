@@ -37,10 +37,10 @@ func drainWait(grace time.Duration) time.Duration { return daemon.DrainWait(grac
 
 var cliClient = proto.ClientInfo{Name: "tack-cli", Version: version}
 
-// daemonCmd is `tack daemon run|start|stop|status|logs` or `tack daemon --fake <fixture>` (DESIGN §6.1, §10, §11.10).
+// daemonCmd is `tack daemon run|start|stop|status|logs|install|uninstall` or `tack daemon --fake <fixture>` (DESIGN §6.1, §10, §11.10).
 func daemonCmd(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "usage: tack daemon run|start|stop|status|logs [-config FILE] | --fake <fixture> [-state-dir DIR]")
+		fmt.Fprintln(stderr, "usage: tack daemon run|start|stop|status|logs|install|uninstall [-config FILE] | --fake <fixture> [-state-dir DIR]")
 		return exitUsage
 	}
 	if args[0] == "-fake" || args[0] == "--fake" || strings.HasPrefix(args[0], "-fake=") || strings.HasPrefix(args[0], "--fake=") {
@@ -48,9 +48,9 @@ func daemonCmd(args []string, stdout, stderr io.Writer) int {
 	}
 	sub := args[0]
 	switch sub { // before the config is read, so a bad command is usage whatever the config
-	case "run", "start", "stop", "status", "logs":
+	case "run", "start", "stop", "status", "logs", "install", "uninstall":
 	default:
-		fmt.Fprintf(stderr, "tack daemon: unknown command %q; want run, start, stop, status or logs\n", sub)
+		fmt.Fprintf(stderr, "tack daemon: unknown command %q; want run, start, stop, status, logs, install or uninstall\n", sub)
 		return exitUsage
 	}
 	fs := flag.NewFlagSet("daemon "+sub, flag.ContinueOnError)
@@ -107,6 +107,10 @@ func daemonCmd(args []string, stdout, stderr io.Writer) int {
 		return daemonStop(stateDir, cfg.Daemon.ShutdownGrace.Duration, stdout, stderr)
 	case "logs":
 		return daemonLogs(stateDir, *lines, stdout, stderr)
+	case "install":
+		return daemonInstall(path, stateDir, stdout, stderr)
+	case "uninstall":
+		return daemonUninstall(stdout, stderr)
 	}
 	return exitUsage // not reached: sub was checked first
 }
