@@ -124,8 +124,13 @@ func StartCapture(upstream string) (*Capture, error) {
 		rp.ServeHTTP(sw, r)
 		total := time.Since(t0)
 		if meta != "" {
-			_ = os.WriteFile(meta, fmt.Appendf(nil, "%s %s %d ttfb_ms=%d total_ms=%d\n", r.Method, r.URL.Path, sw.status,
-				sw.ttfb.Milliseconds(), total.Milliseconds()), 0o644)
+			line := fmt.Appendf(nil, "%s %s %d ttfb_ms=%d total_ms=%d", r.Method, r.URL.Path, sw.status,
+				sw.ttfb.Milliseconds(), total.Milliseconds())
+			if rid := r.Header.Get("X-Request-Id"); rid != "" {
+				line = fmt.Appendf(line, " rid=%s", rid)
+			}
+			line = append(line, '\n')
+			_ = os.WriteFile(meta, line, 0o644)
 		}
 	})}
 	go c.srv.Serve(ln)
@@ -249,6 +254,7 @@ func CheckSampling(dir string) error {
 // request, the difference is the time spent between the client and the server (the tailnet, for A1).
 type CaptureTiming struct {
 	TTFBms, TotalMs int
+	RID             string
 }
 
 // ReadTiming reads a recorded request's meta file; ok is false for a file without timings.
@@ -262,6 +268,12 @@ func ReadTiming(meta string) (CaptureTiming, bool) {
 	var status int
 	if n, _ := fmt.Sscanf(string(b), "%s %s %d ttfb_ms=%d total_ms=%d", &method, &path, &status, &t.TTFBms, &t.TotalMs); n != 5 {
 		return CaptureTiming{}, false
+	}
+	for _, f := range strings.Fields(string(b)) {
+		if rid, ok := strings.CutPrefix(f, "rid="); ok && rid != "" {
+			t.RID = rid
+			break
+		}
 	}
 	return t, true
 }

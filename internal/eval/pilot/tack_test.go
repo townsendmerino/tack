@@ -87,6 +87,26 @@ func TestPairTimings(t *testing.T) {
 	}
 }
 
+func TestPairTimings_ByRID(t *testing.T) {
+	dir := t.TempDir()
+	write := func(n, body string) { os.WriteFile(filepath.Join(dir, n+".meta"), []byte(body), 0o644) }
+	// Extra unmatched capture (0001) and reversed order relative to server log: rid still pairs accurately.
+	write("0001", "POST /v1/messages 503 ttfb_ms=5 total_ms=5 rid=s1.0\n")
+	write("0002", "POST /v1/messages 200 ttfb_ms=400 total_ms=1500 rid=s1.2\n")
+	write("0003", "POST /v1/messages 200 ttfb_ms=900 total_ms=2100 rid=s1.1\n")
+	reqs := []Request{
+		{Raw: "request: POST /v1/messages model=qwen status=200 rid=s1.1", Prompt: 11000, Reused: 0, TTFTms: 850, Totalms: 2000},
+		{Raw: "request: POST /v1/messages model=qwen status=200 rid=s1.2", Prompt: 11500, Reused: 11000, TTFTms: 350, Totalms: 1420},
+	}
+	got, err := PairTimings(reqs, dir)
+	if err != nil || len(got) != 2 {
+		t.Fatalf("PairTimings by rid: %+v %v", got, err)
+	}
+	if got[0].TailnetMs != 100 || got[0].ClientTTFBms != 900 || got[1].TailnetMs != 80 || got[1].ClientTTFBms != 400 {
+		t.Fatalf("unexpected rid-paired timings: %+v", got)
+	}
+}
+
 func TestServerFeatures(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "a.log")
 	read := func(banner string) (string, string) {

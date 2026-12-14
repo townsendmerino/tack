@@ -152,10 +152,12 @@ type Request struct {
 	TTFTms, Totalms            int
 	Snap                       int
 	Fast                       bool
+	RID                        string
 	Raw                        string
 }
 
 var reqField = regexp.MustCompile(`(prompt_tokens|completion_tokens|reused|ttft|total|snap|fast)=(\d+)`)
+var reqRIDField = regexp.MustCompile(`\brid=([A-Za-z0-9._-]+)`)
 
 // PromptStats is what one run's requests say about its prompt (pilot pre-registration, amendments 2 and 3).
 type PromptStats struct {
@@ -278,6 +280,9 @@ func Requests(log string, from, to int64) []Request {
 			case "fast":
 				r.Fast = v == 1
 			}
+		}
+		if m := reqRIDField.FindStringSubmatch(line); len(m) == 2 {
+			r.RID = m[1]
 		}
 		out = append(out, r)
 	}

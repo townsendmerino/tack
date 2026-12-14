@@ -306,13 +306,15 @@ type Timed struct {
 	TailnetMs                   int
 }
 
-// PairTimings pairs a run's goinfer request lines with its captured requests' timings, in order. Only model requests
-// are paired: the capture's POSTs to /v1/messages and /v1/chat/completions, not count_tokens or model listings. A
-// count mismatch pairs nothing and says why, rather than misaligning the two.
+// PairTimings pairs a run's goinfer request lines with its captured requests' timings. Only model requests are paired:
+// the capture's POSTs to /v1/messages and /v1/chat/completions, not count_tokens or model listings. When both sides
+// carry rid (goinfer T1 X-Request-Id), pairing matches by rid even when counts differ; otherwise it falls back to
+// positional pairing and refuses a count mismatch.
 func PairTimings(reqs []Request, requestsDir string) ([]Timed, error) {
 	metas, _ := filepath.Glob(filepath.Join(requestsDir, "*.meta"))
 	sort.Strings(metas)
 	var client []CaptureTiming
+	clientByRID := map[string]CaptureTiming{}
 	for _, m := range metas {
 		b, err := os.ReadFile(m)
 		if err != nil {
@@ -324,13 +326,40 @@ func PairTimings(reqs []Request, requestsDir string) ([]Timed, error) {
 		}
 		if t, ok := ReadTiming(m); ok {
 			client = append(client, t)
+			if t.RID != "" {
+				clientByRID[t.RID] = t
+			}
 		}
 	}
 	var model []Request
+	hasServerRID := false
 	for _, r := range reqs {
 		if strings.Contains(r.Raw, "POST /v1/messages ") || strings.Contains(r.Raw, "POST /v1/chat/completions ") {
+			if r.RID == "" {
+				if m := reqRIDField.FindStringSubmatch(r.Raw); len(m) == 2 {
+					r.RID = m[1]
+				}
+			}
+			if r.RID != "" {
+				hasServerRID = true
+			}
 			model = append(model, r)
 		}
+	}
+	if len(clientByRID) > 0 && hasServerRID {
+		var out []Timed
+		for _, r := range model {
+			c, ok := clientByRID[r.RID]
+			if !ok {
+				continue
+			}
+			out = append(out, Timed{Prompt: r.Prompt, Prefilled: r.Prompt - r.Reused, ServerTTFTms: r.TTFTms, ServerTotalMs: r.Totalms,
+				ClientTTFBms: c.TTFBms, ClientTotalMs: c.TotalMs, TailnetMs: c.TotalMs - r.Totalms})
+		}
+		if len(out) > 0 {
+			return out, nil
+		}
+		return nil, fmt.Errorf("no matching rid between %d captured and %d logged model requests", len(client), len(model))
 	}
 	if len(client) != len(model) {
 		return nil, fmt.Errorf("%d model requests captured, %d in goinfer's log: not paired", len(client), len(model))
