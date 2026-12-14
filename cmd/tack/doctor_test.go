@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/townsendmerino/tack/internal/config"
 	"github.com/townsendmerino/tack/internal/core"
 	"github.com/townsendmerino/tack/internal/daemon"
 	"github.com/townsendmerino/tack/internal/sandbox"
@@ -101,6 +102,59 @@ func TestDoctorBuild(t *testing.T) {
 	}
 }
 
+// TestDoctorInstructions: reports n/a when disabled or absent, ok with token count against the window budget (and head
+// vs section mode when over budget), and FAIL when invisible characters are present.
+func TestDoctorInstructions(t *testing.T) {
+	baseCfg := &config.Config{Main: "local", Servers: map[string]config.Server{"local": {Ctx: 16384}}}
+
+	// Missing instruction file -> n/a.
+	if _, err := doctorInstructions(t.TempDir(), baseCfg); !errors.Is(err, errNA) {
+		t.Fatalf("missing: %v, want n/a", err)
+	}
+
+	// Disabled by config -> n/a even when a file exists.
+	ws := t.TempDir()
+	if err := os.WriteFile(filepath.Join(ws, "CLAUDE.md"), []byte("Be brief.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	disabled := *baseCfg
+	disabled.Run.NoInstructions = true
+	if _, err := doctorInstructions(ws, &disabled); !errors.Is(err, errNA) || !strings.Contains(err.Error(), "no_instructions") {
+		t.Fatalf("disabled: %v, want n/a mentioning no_instructions", err)
+	}
+
+	// Fits budget -> ok.
+	line, err := doctorInstructions(ws, baseCfg)
+	if err != nil || !strings.Contains(line, "CLAUDE.md:") || !strings.Contains(line, "fits 15% budget of ~2457 for 16384 window") {
+		t.Fatalf("fits: %q, %v", line, err)
+	}
+
+	// Over budget -> ok with mode; AGENTS.md takes precedence over CLAUDE.md.
+	big := strings.Repeat("Rule line for testing token budgets.\n", 300)
+	if err := os.WriteFile(filepath.Join(ws, "AGENTS.md"), []byte(big), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	line, err = doctorInstructions(ws, baseCfg)
+	if err != nil || !strings.Contains(line, "AGENTS.md:") || !strings.Contains(line, "over 15% budget") || !strings.Contains(line, "section mode") {
+		t.Fatalf("over section: %q, %v", line, err)
+	}
+	headCfg := *baseCfg
+	headCfg.Run.InstructionsHead = true
+	line, err = doctorInstructions(ws, &headCfg)
+	if err != nil || !strings.Contains(line, "head mode") {
+		t.Fatalf("over head: %q, %v", line, err)
+	}
+
+	// Invisible / bidi characters -> FAIL.
+	badWS := t.TempDir()
+	if err := os.WriteFile(filepath.Join(badWS, "CLAUDE.md"), []byte("ok\u202ehidden\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := doctorInstructions(badWS, baseCfg); err == nil || errors.Is(err, errNA) || !strings.Contains(err.Error(), "U+202E") {
+		t.Fatalf("invisible: %v, want FAIL naming U+202E", err)
+	}
+}
+
 // TestDoctorKenWithoutKenIsNA: with no [ken], the ken line is n/a, not a failure: the tools are off by choice.
 func TestDoctorKenWithoutKenIsNA(t *testing.T) {
 	if _, err := doctorKen(context.Background(), nil, t.TempDir(), time.Minute); !errors.Is(err, errNA) {
@@ -114,15 +168,15 @@ func TestDoctorKenWithoutKenIsNA(t *testing.T) {
 func TestDoctorCommand(t *testing.T) {
 	cfg := writeConfig(t, "http://127.0.0.1:1")
 	ws := t.TempDir()
-	sandboxLine, count := "ok    sandbox: a command runs in it", "tack doctor: 4 passed, 1 failed, 2 n/a"
+	sandboxLine, count := "ok    sandbox: a command runs in it", "tack doctor: 4 passed, 1 failed, 3 n/a"
 	if runtime.GOOS != "darwin" {
-		sandboxLine, count = "FAIL  sandbox: edit mode needs tack's sandbox, which is macOS-only", "tack doctor: 3 passed, 2 failed, 2 n/a"
+		sandboxLine, count = "FAIL  sandbox: edit mode needs tack's sandbox, which is macOS-only", "tack doctor: 3 passed, 2 failed, 3 n/a"
 	}
 	var stdout, stderr bytes.Buffer
 	code := dispatch([]string{"doctor", "-config", cfg, "-workspace", ws}, &stdout, &stderr)
 	out := stdout.String()
 	for _, want := range []string{"ok    config: ", "ok    halt: not halted", "ok    daemon: not running", "FAIL  server local: ",
-		"n/a   ken: no [ken]", sandboxLine, "n/a   build check: tack knows no build check", count} {
+		"n/a   ken: no [ken]", "n/a   instructions: no AGENTS.md, CLAUDE.md or CONTEXT.md", sandboxLine, "n/a   build check: tack knows no build check", count} {
 		if !strings.Contains(out, want) {
 			t.Errorf("no %q in\n%s", want, out)
 		}
@@ -130,8 +184,8 @@ func TestDoctorCommand(t *testing.T) {
 	if code != exitError {
 		t.Errorf("exit %d with a server down", code)
 	}
-	if strings.Count(out, "\n") != 8 {
-		t.Errorf("%d lines, want 8 (7 checks and the count):\n%s", strings.Count(out, "\n"), out)
+	if strings.Count(out, "\n") != 9 {
+		t.Errorf("%d lines, want 9 (8 checks and the count):\n%s", strings.Count(out, "\n"), out)
 	}
 }
 
