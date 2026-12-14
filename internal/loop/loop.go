@@ -513,6 +513,9 @@ func (s *Session) Run(ctx context.Context) (string, error) {
 		// The one request this step sends: the size recorded in request.sent is measured on it, and Stream is given it, so the
 		// number is the size of what is sent and not of a second copy.
 		sendReq := s.conv.Request()
+		if s.cfg.Log != nil {
+			sendReq.RequestID = formatRequestID(string(s.cfg.Log.ID()), n)
+		}
 		reqEv, err := s.record(proto.EvRequestSent, cause, proto.RequestSent{Request: n, Server: srv.Name(), Model: s.conv.Model,
 			Prompt: s.promptEstimate(sentBytes), Bytes: wireBytes(srv, sendReq)})
 		if err != nil {
@@ -1274,6 +1277,15 @@ func usageOf(n int, srvName string, resp *server.Response) proto.Usage {
 		tps := float64(resp.Usage.OutputTokens) * 1000.0 / float64(*resp.Usage.DecodeMS)
 		decodeTPS = &tps
 	}
+	var kv *proto.KVUsage
+	if resp.Usage.KV != nil {
+		kv = &proto.KVUsage{
+			Reused:    resp.Usage.KV.Reused,
+			Slot:      resp.Usage.KV.Slot,
+			Match:     resp.Usage.KV.Match,
+			Precision: resp.Usage.KV.Precision,
+		}
+	}
 	return proto.Usage{
 		Request:     n,
 		Server:      srvName,
@@ -1281,6 +1293,7 @@ func usageOf(n int, srvName string, resp *server.Response) proto.Usage {
 		Prompt:      resp.Usage.InputTokens + reused,
 		Reused:      resp.Usage.Reused,
 		Prefilled:   prefilled,
+		KV:          kv,
 		Output:      resp.Usage.OutputTokens,
 		QueueWaitMS: resp.Usage.QueueWaitMS,
 		TTFTMS:      resp.Usage.TTFTMS,
@@ -1289,6 +1302,27 @@ func usageOf(n int, srvName string, resp *server.Response) proto.Usage {
 		DecodeTPS:   decodeTPS,
 		WallMS:      int(resp.Usage.Wall.Milliseconds()),
 	}
+}
+
+// formatRequestID formats "<session>.<n>" within goinfer's X-Request-Id grammar ([A-Za-z0-9._-]{1,64}).
+func formatRequestID(sessionID string, n int) string {
+	if sessionID == "" {
+		return ""
+	}
+	suffix := fmt.Sprintf(".%d", n)
+	var b strings.Builder
+	maxPrefix := 64 - len(suffix)
+	for i := 0; i < len(sessionID) && b.Len() < maxPrefix; i++ {
+		c := sessionID[i]
+		if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-' {
+			b.WriteByte(c)
+		}
+	}
+	if b.Len() == 0 {
+		return ""
+	}
+	b.WriteString(suffix)
+	return b.String()
 }
 
 // computedTokens is what the server computed for u: its prefilled share and output when it reports reuse, else the

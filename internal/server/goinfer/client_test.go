@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -236,6 +238,57 @@ func TestStreamTimingsAndServerID(t *testing.T) {
 		t.Fatalf("unexpected timings: %+v", resp.Usage)
 	}
 }
+
+func TestStreamRequestIDAndKV(t *testing.T) {
+	conv := &server.Conversation{Model: "tiny", MaxTokens: 16}
+	_ = conv.BeginTurn("hi", false)
+	req := conv.Request()
+	req.RequestID = "sess-42.3"
+	body := strings.Join([]string{
+		`event: message_start`,
+		`data: {"type":"message_start","message":{"id":"msg_kv1","usage":{"input_tokens":120}}}`,
+		``,
+		`event: content_block_start`,
+		`data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`,
+		``,
+		`event: content_block_delta`,
+		`data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi"}}`,
+		``,
+		`event: content_block_stop`,
+		`data: {"type":"content_block_stop","index":0}`,
+		``,
+		`event: message_delta`,
+		`data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"input_tokens":70,"cache_read_input_tokens":50,"output_tokens":4},"kv":{"reused":50,"slot":90,"match":50,"precision":"f16"}}`,
+		``,
+		`event: message_stop`,
+		`data: {"type":"message_stop"}`,
+		``,
+	}, "\n")
+	var gotHeader string
+	hc := &http.Client{Transport: rtFunc(func(r *http.Request) (*http.Response, error) {
+		gotHeader = r.Header.Get("X-Request-Id")
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader(body)),
+		}, nil
+	})}
+	c := goinfer.New("goinfer@local", "http://goinfer.test", "", hc)
+	resp, err := c.Stream(context.Background(), req, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotHeader != "sess-42.3" {
+		t.Fatalf("X-Request-Id = %q, want sess-42.3", gotHeader)
+	}
+	if resp.Usage.KV == nil || resp.Usage.KV.Reused != 50 || resp.Usage.KV.Slot != 90 || resp.Usage.KV.Match != 50 || resp.Usage.KV.Precision != "f16" {
+		t.Fatalf("unexpected KV: %+v", resp.Usage.KV)
+	}
+}
+
+type rtFunc func(*http.Request) (*http.Response, error)
+
+func (f rtFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestStreamWithoutMessageStopIsAnError(t *testing.T) {
 	conv := &server.Conversation{Model: "tiny", MaxTokens: 8}

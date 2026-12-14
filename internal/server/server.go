@@ -45,6 +45,8 @@ type Request struct {
 	TopK        *int
 	// ToolChoice is "" (the server's default, auto), "any" (the model must call a tool) or "none".
 	ToolChoice string
+	// RequestID is an optional caller-assigned request id (e.g. "<session>.<n>"), sent as X-Request-Id when non-empty.
+	RequestID string
 }
 
 // Tool is a tool's name, description and JSON Schema for its input.
@@ -105,6 +107,14 @@ type Response struct {
 	Malformed map[string]string
 }
 
+// KV reports the server's KV prefix-cache facts for a request (goinfer T1 "kv" vendor block).
+type KV struct {
+	Reused    int
+	Slot      int
+	Match     int
+	Precision string
+}
+
 // Usage is what the server reported about a request. Fields the server does not report are nil.
 type Usage struct {
 	// InputTokens is the prompt tokens this request prefilled when Reused is set; from a server that does not report
@@ -112,6 +122,7 @@ type Usage struct {
 	InputTokens  int
 	OutputTokens int
 	Reused       *int // prompt tokens served from the cached prefix
+	KV           *KV  // KV cache facts (reused, slot, match, precision), when reported
 	QueueWaitMS  *int // time spent waiting in the server's queue
 	TTFTMS       *int // time to first token
 	PrefillMS    *int // prompt prefill duration

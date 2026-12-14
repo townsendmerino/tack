@@ -31,22 +31,23 @@ type Turn struct {
 
 // Request is one model request inside a turn, with its measured usage and the tool calls it produced.
 type Request struct {
-	Index       int        `json:"index"`
-	Seq         int64      `json:"seq"`
-	Server      string     `json:"server,omitempty"`
-	ServerID    string     `json:"server_id,omitempty"`
-	Prompt      int        `json:"prompt"`
-	Reused      *int       `json:"reused,omitempty"`
-	Prefilled   *int       `json:"prefilled,omitempty"`
-	Output      int        `json:"output"`
-	WallMS      int        `json:"wall_ms"`
-	QueueWaitMS *int       `json:"queue_wait_ms,omitempty"`
-	TTFTMS      *int       `json:"ttft_ms,omitempty"`
-	PrefillMS   *int       `json:"prefill_ms,omitempty"`
-	DecodeMS    *int       `json:"decode_ms,omitempty"`
-	DecodeTPS   *float64   `json:"decode_tps,omitempty"`
-	PrefixLost  bool       `json:"prefix_lost,omitempty"`
-	Tools       []ToolSpan `json:"tools,omitempty"`
+	Index       int            `json:"index"`
+	Seq         int64          `json:"seq"`
+	Server      string         `json:"server,omitempty"`
+	ServerID    string         `json:"server_id,omitempty"`
+	Prompt      int            `json:"prompt"`
+	Reused      *int           `json:"reused,omitempty"`
+	Prefilled   *int           `json:"prefilled,omitempty"`
+	KV          *proto.KVUsage `json:"kv,omitempty"`
+	Output      int            `json:"output"`
+	WallMS      int            `json:"wall_ms"`
+	QueueWaitMS *int           `json:"queue_wait_ms,omitempty"`
+	TTFTMS      *int           `json:"ttft_ms,omitempty"`
+	PrefillMS   *int           `json:"prefill_ms,omitempty"`
+	DecodeMS    *int           `json:"decode_ms,omitempty"`
+	DecodeTPS   *float64       `json:"decode_tps,omitempty"`
+	PrefixLost  bool           `json:"prefix_lost,omitempty"`
+	Tools       []ToolSpan     `json:"tools,omitempty"`
 }
 
 // ToolSpan is one tool call's permission wait and execution duration, computed from local daemon timestamps.
@@ -169,6 +170,10 @@ func Build(id proto.SessionID, evs []proto.Event, children map[proto.SessionID][
 			target.Prompt = m.Prompt
 			target.Reused = cloneInt(m.Reused)
 			target.Prefilled = cloneInt(m.Prefilled)
+			if m.KV != nil {
+				kvCopy := *m.KV
+				target.KV = &kvCopy
+			}
 			target.Output = m.Output
 			target.WallMS = m.WallMS
 			target.QueueWaitMS = cloneInt(m.QueueWaitMS)
@@ -176,7 +181,9 @@ func Build(id proto.SessionID, evs []proto.Event, children map[proto.SessionID][
 			target.PrefillMS = cloneInt(m.PrefillMS)
 			target.DecodeMS = cloneInt(m.DecodeMS)
 			target.DecodeTPS = cloneFloat(m.DecodeTPS)
-			if sawPrompt && m.Reused != nil && *m.Reused == 0 && m.Prompt > 0 {
+			if m.KV != nil && m.KV.Slot > 0 && m.KV.Match < m.KV.Slot {
+				target.PrefixLost = true
+			} else if sawPrompt && m.Reused != nil && *m.Reused == 0 && m.Prompt > 0 {
 				target.PrefixLost = true
 			}
 			if m.Prompt > 0 {
@@ -304,7 +311,15 @@ func formatTrace(w io.Writer, tr Trace, indent string) {
 				}
 			}
 			if r.PrefixLost {
-				tok += " [prefix lost]"
+				if r.KV != nil && r.KV.Slot > 0 && r.KV.Match < r.KV.Slot {
+					reprefilled := r.Prompt - r.KV.Reused
+					if r.Prefilled != nil {
+						reprefilled = *r.Prefilled
+					}
+					tok += fmt.Sprintf(" [prefix lost at token %d; re-prefilled %d]", r.KV.Match, reprefilled)
+				} else {
+					tok += " [prefix lost]"
+				}
 			}
 			parts = append(parts, tok)
 			parts = append(parts, fmt.Sprintf("out %d", r.Output))

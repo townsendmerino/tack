@@ -303,6 +303,14 @@ const FileAbsent = "absent"
 
 // Usage is a request's measured cost. A nil field is one the server did not report; it is never shown as zero
 // (DESIGN principle 6, "measured or labelled"). Request is its request.sent's, 0 for the summarizer's.
+// KVUsage records the server's KV prefix-cache facts for a request (goinfer T1).
+type KVUsage struct {
+	Reused    int    `json:"reused"`
+	Slot      int    `json:"slot"`
+	Match     int    `json:"match"`
+	Precision string `json:"precision,omitempty"`
+}
+
 type Usage struct {
 	Request     int      `json:"request"`
 	Server      string   `json:"server"`
@@ -310,6 +318,7 @@ type Usage struct {
 	Prompt      int      `json:"prompt"`
 	Reused      *int     `json:"reused,omitempty"`
 	Prefilled   *int     `json:"prefilled,omitempty"`
+	KV          *KVUsage `json:"kv,omitempty"`
 	Output      int      `json:"output"`
 	QueueWaitMS *int     `json:"queue_wait_ms,omitempty"`
 	TTFTMS      *int     `json:"ttft_ms,omitempty"`
