@@ -63,6 +63,16 @@ func TestTraceCommand(t *testing.T) {
 		t.Fatalf("unexpected trace json: %+v", tr)
 	}
 
+	// HTML output to stdout ("-").
+	stdout.Reset()
+	stderr.Reset()
+	if code := dispatch([]string{"trace", "-html", "-", "-config", cfg, string(id)}, &stdout, &stderr); code != exitOK {
+		t.Fatalf("trace -html -: exit %d, stderr=%s", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "<!doctype html>") || !strings.Contains(stdout.String(), string(id)) {
+		t.Fatalf("unexpected html output:\n%s", stdout.String())
+	}
+
 	// Bad id -> usage error.
 	stdout.Reset()
 	stderr.Reset()

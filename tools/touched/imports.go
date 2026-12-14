@@ -166,7 +166,7 @@ var tackLayers = map[string]allow{
 	},
 	"proto/fixtures": {},
 	"tools/calreport": {
-		Imports: []string{"internal/eval/pilot", "tools/gate"},
+		Imports: []string{"internal/eval/pilot", "internal/proto", "internal/trace", "tools/gate"},
 	},
 	"tools/cassettes": {
 		Imports: []string{"internal/models", "internal/server/cassette", "internal/server/goinfer",

@@ -56,6 +56,7 @@ func run(args []string, w io.Writer) int {
 	mirrors := fs.String("mirrors", "", "the E1 mirrors directory (<repo>.git): with it, the guard table also counts new gold lines seen after a firing (FixGold)")
 	taskFiles := fs.String("tasks", "eval/e1/calibration.jsonl,eval/e1/pilot.jsonl", "with -mirrors: the task files whose test_files FixGold leaves out, comma-separated")
 	ruleSpec := fs.String("rule", "", "the registered A/B rule, as sd=S,n=N (§12.25: sd=3.18,n=168): prints d = B − A with each arm's n, and its band")
+	withTrace := fs.Bool("trace", false, "also print the per-arm T4 trace summary table (wall-time split, prefix losses, peak prompt)")
 	if err := fs.Parse(args); err != nil || fs.NArg() != 1 {
 		fmt.Fprintln(w, gate.Verdict(gate.Inconclusive, "calreport: usage: [-compare OTHER/results.jsonl]... [-mirrors DIR [-tasks FILES]] [-rule sd=S,n=N] JOB/results.jsonl[,MORE/results.jsonl...]"))
 		return 2
@@ -93,6 +94,9 @@ func run(args []string, w io.Writer) int {
 		gs = src
 	}
 	report(w, job, others, gs)
+	if *withTrace {
+		reportTrace(w, job)
+	}
 	if rl != nil {
 		rl.read(w, job)
 	}

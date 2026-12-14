@@ -86,8 +86,8 @@ func usage(w io.Writer) {
   tack resume                     lift a halt
   tack usage [-since 7d|DATE|all] [-utc] [-config PATH]
                                   the usage table: requests and tokens by day and model server
-  tack trace [-json] [-config FILE] <session>
-                                  per-turn span waterfall (or JSON tree) derived from a session's event log
+  tack trace [-json] [-html FILE] [-config FILE] <session>
+                                  per-turn span waterfall (text, JSON, or self-contained HTML) from a session's log
   tack rewind [-yes [-no-undo]] <session> [seq]
                                   list a session's checkpoints, or put the files back as they were at one
   tack trust [-yes DIGEST] [path] show a repository's .tack/config.toml and its digest; -yes DIGEST trusts that file

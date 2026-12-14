@@ -5,22 +5,28 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
 
 	"github.com/townsendmerino/tack/internal/proto"
 	"github.com/townsendmerino/tack/internal/store"
 	"github.com/townsendmerino/tack/internal/trace"
 )
 
-// traceCmd is `tack trace [-json] [-config FILE] <session>` (docs/design/proposal-cross-layer-trace-2026-11-13.md, T3).
+// traceCmd is `tack trace [-json] [-html FILE] [-config FILE] <session>` (docs/design/proposal-cross-layer-trace-2026-11-13.md, T3).
 // It derives the session's span tree from its event log (and any child subagent logs whose Parent is that session) and
-// prints a text waterfall or, with -json, the tree as JSON.
+// prints a text waterfall, JSON (-json), or a self-contained HTML page (-html FILE).
 func traceCmd(args []string, stdout, stderr io.Writer) int {
 	fl := flag.NewFlagSet("trace", flag.ContinueOnError)
 	fl.SetOutput(stderr)
 	cfgPath := fl.String("config", "", "config file (default ~/.config/tack/config.toml)")
 	asJSON := fl.Bool("json", false, "print the derived span tree as JSON")
+	htmlPath := fl.String("html", "", "write a self-contained HTML waterfall page to FILE (\"-\" for stdout)")
 	if err := fl.Parse(args); err != nil || fl.NArg() != 1 {
-		fmt.Fprintln(stderr, "usage: tack trace [-json] [-config FILE] <session>")
+		fmt.Fprintln(stderr, "usage: tack trace [-json] [-html FILE] [-config FILE] <session>")
+		return exitUsage
+	}
+	if *asJSON && *htmlPath != "" {
+		fmt.Fprintln(stderr, "tack trace: -json and -html cannot both be set")
 		return exitUsage
 	}
 	id := proto.SessionID(fl.Arg(0))
@@ -52,6 +58,31 @@ func traceCmd(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "tack trace:", err)
 			return exitError
 		}
+		return exitOK
+	}
+	if *htmlPath != "" {
+		if *htmlPath == "-" {
+			if err := trace.FormatHTML(stdout, tr); err != nil {
+				fmt.Fprintln(stderr, "tack trace:", err)
+				return exitError
+			}
+			return exitOK
+		}
+		f, err := os.Create(*htmlPath)
+		if err != nil {
+			fmt.Fprintln(stderr, "tack trace:", err)
+			return exitError
+		}
+		if err := trace.FormatHTML(f, tr); err != nil {
+			f.Close()
+			fmt.Fprintln(stderr, "tack trace:", err)
+			return exitError
+		}
+		if err := f.Close(); err != nil {
+			fmt.Fprintln(stderr, "tack trace:", err)
+			return exitError
+		}
+		fmt.Fprintf(stdout, "tack trace: wrote %s\n", *htmlPath)
 		return exitOK
 	}
 	trace.FormatWaterfall(stdout, tr)
