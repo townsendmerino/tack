@@ -22,6 +22,7 @@ public enum Method {
     public static let sessionSetMode = "session/setMode"
     public static let sessionSteer = "session/steer"
     public static let sessionSubscribe = "session/subscribe"
+    public static let traceGet = "trace/get"
     public static let usageSummary = "usage/summary"
     public static let workspaceComplete = "workspace/complete"
     public static let workspaceTrust = "workspace/trust"
@@ -812,6 +813,22 @@ public struct ToolStarted: Codable, Equatable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case id = "id"
+    }
+}
+
+public struct TraceGetParams: Codable, Equatable, Sendable {
+    public var session: SessionID
+
+    enum CodingKeys: String, CodingKey {
+        case session = "session"
+    }
+}
+
+public struct TraceGetResult: Codable, Equatable, Sendable {
+    public var trace: JSONValue
+
+    enum CodingKeys: String, CodingKey {
+        case trace = "trace"
     }
 }
 
