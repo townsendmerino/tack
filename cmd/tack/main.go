@@ -44,6 +44,8 @@ func dispatch(args []string, stdout, stderr io.Writer) int {
 		return rewindCmd(args[1:], stdout, stderr)
 	case "trust":
 		return trustCmd(args[1:], stdout, stderr)
+	case "servers":
+		return serversCmd(args[1:], stdout, stderr)
 	case "shell":
 		// Internal: the child internal/shell.Session starts for each bash command. It reads its request on stdin and
 		// writes its reply to fd 3; it is not for people.
@@ -70,8 +72,8 @@ func usage(w io.Writer) {
                                   when it passes after, unchanged; else the session's own exit code, or 10
   tack eval models -manifest FILE -out DIR [-arm NAME] [-fit-only]
                                   E0, the model survey (docs/measurements/e0-preregistration-2026-10-16.md)
-  tack daemon run|start|stop|status [-config FILE]
-                                  the daemon: in the foreground, started detached, stopped after a drain, or asked how it is
+  tack daemon run|start|stop|status|logs [-config FILE]
+                                  the daemon: in the foreground, started detached, stopped after a drain, status, or logs
   tack serve [-detach] [-config FILE]
                                   the on-demand model server, on the box with the GPU ([serve] in the config)
   tack halt [-reason TEXT]        stop every running turn and command; refuse new turns
@@ -81,8 +83,10 @@ func usage(w io.Writer) {
   tack rewind [-yes [-no-undo]] <session> [seq]
                                   list a session's checkpoints, or put the files back as they were at one
   tack trust [-yes DIGEST] [path] show a repository's .tack/config.toml and its digest; -yes DIGEST trusts that file
+  tack servers list [-config FILE]
+                                  list configured model servers
   tack doctor [-workspace DIR] [-load] [-cap 2m] [-config FILE]
-                                  check tack can work here: config, halt, daemon, servers, ken, sandbox, build
+                                  check tack can work here: config, halt, daemon, servers, ken, instructions, sandbox, build
   tack version
 `)
 }
