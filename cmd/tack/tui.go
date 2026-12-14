@@ -115,6 +115,7 @@ func runTUI(cfgPath, flagMode string, attach proto.SessionID, stdout, stderr io.
 	p := tea.NewProgram(app, tea.WithAltScreen(), tea.WithOutput(stdout))
 	c.OnEvent = func(e proto.SessionEventParams) { p.Send(tui.EventMsg(e.Event)) }
 	open := opener{c: c, ws: ws, mode: mode}
+	app.Pick = open.picker
 	var sess proto.SessionID
 	if attach != "" {
 		if err := open.leaveAuto(attach); err != nil {

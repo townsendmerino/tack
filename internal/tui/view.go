@@ -27,6 +27,9 @@ type View struct {
 	held bool
 	// Scroll is how many lines the frame sits above the transcript's bottom; Render clamps it at the top.
 	Scroll int
+	// Focus is true when keyboard focus is in the transcript (ADR-009, K3); Selected is the focused entry index.
+	Focus    bool
+	Selected int
 
 	entries []entry
 	calls   map[string]int // tool call id → its index in entries
@@ -67,12 +70,15 @@ type entry struct {
 	lines []string
 
 	// a tool call's state
-	asking   *proto.PermissionRequested
-	early    bool   // the question is too new to take its keys; only App, which has the clock, sets it
-	resolved string // the decision, for a call that asked, or that was denied without asking
-	started  bool
-	ran      time.Time // its tool.started event's time, zero before it
-	result   string
+	asking    *proto.PermissionRequested
+	early     bool   // the question is too new to take its keys; only App, which has the clock, sets it
+	resolved  string // the decision, for a call that asked, or that was denied without asking
+	started   bool
+	ran       time.Time // its tool.started event's time, zero before it
+	result    string
+	rawResult string
+	folded    bool
+	expanded  bool
 }
 
 // Apply folds one event into the view.
@@ -171,6 +177,7 @@ func (v *View) Apply(ev proto.Event) {
 		v.changes.finished(e)
 		if t := v.call(e.ID); t != nil {
 			t.result = resultLine(e)
+			t.rawResult = e.Result
 			// A call started before a crash (unknown) ended when recovery wrote it off, not when it stopped running.
 			if d := ev.Time.Sub(t.ran); !t.ran.IsZero() && e.Outcome != proto.OutcomeUnknown && d >= 100*time.Millisecond {
 				t.result += " · " + ranFor(d)
@@ -308,14 +315,22 @@ func resultLine(e proto.ToolFinished) string {
 }
 
 // paragraphs is the entry's text, one paragraph per line of it, each with the indent it is drawn at.
-func (e *entry) paragraphs() [][2]string {
+func (e *entry) paragraphs(selected bool) [][2]string {
 	var out [][2]string
 	add := func(indent, s string) {
 		for _, l := range strings.Split(strings.TrimRight(s, "\n"), "\n") {
 			out = append(out, [2]string{indent, l})
 		}
 	}
-	add("", e.head)
+	head := e.head
+	if selected {
+		head = "▶ " + head
+	}
+	if e.folded {
+		add("", head+" … (folded)")
+		return out
+	}
+	add("", head)
 	for _, l := range e.lines {
 		add("  ", l)
 	}
@@ -347,6 +362,9 @@ func (e *entry) paragraphs() [][2]string {
 		add("  ", e.resolved)
 	}
 	switch {
+	case e.expanded && e.rawResult != "":
+		add("  ", "⎿ "+e.result)
+		add("    ", e.rawResult)
 	case e.result != "":
 		add("  ", "⎿ "+e.result)
 	case e.started:
@@ -356,12 +374,12 @@ func (e *entry) paragraphs() [][2]string {
 }
 
 // lines is the entry wrapped to width, with a blank line before a user message that is not the first entry.
-func (e *entry) wrapped(width int, first bool) []string {
+func (e *entry) wrapped(width int, first, selected bool) []string {
 	var lines []string
 	if e.kind == "user" && !first {
 		lines = append(lines, "")
 	}
-	for _, p := range e.paragraphs() {
+	for _, p := range e.paragraphs(selected) {
 		lines = append(lines, wrap(p[1], p[0], width)...)
 	}
 	return lines
@@ -380,17 +398,17 @@ func (v *View) Render(width, height int) string {
 	// Wrap from the bottom up, only as far as the frame reaches.
 	need := room + max(v.Scroll, 0)
 	var tail []string // bottom line first
-	push := func(e *entry, first bool) {
-		ls := e.wrapped(width, first)
+	push := func(e *entry, first, selected bool) {
+		ls := e.wrapped(width, first, selected)
 		for j := len(ls) - 1; j >= 0; j-- {
 			tail = append(tail, ls[j])
 		}
 	}
 	for i := len(v.stream) - 1; i >= 0 && len(tail) < need; i-- {
-		push(&v.stream[i], false)
+		push(&v.stream[i], false, false)
 	}
 	for i := len(v.entries) - 1; i >= 0 && len(tail) < need; i-- {
-		push(&v.entries[i], i == 0)
+		push(&v.entries[i], i == 0, v.Focus && i == v.Selected)
 	}
 	scroll := min(max(v.Scroll, 0), max(len(tail)-room, 0))
 	frame := make([]string, 0, height)

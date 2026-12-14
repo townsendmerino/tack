@@ -95,6 +95,12 @@ func (a *App) opened(m OpenedMsg) tea.Cmd {
 		p.opening, p.early, p.failed = false, nil, m.Err.Error()
 		return nil
 	}
+	if a.Backend != nil {
+		// Switching sessions mid-run via /sessions starts a fresh screen for the new session's replay.
+		a.Screen = View{}
+		a.history, a.histPos = nil, 0
+		a.pane, a.rule, a.confirmAuto = "", nil, false
+	}
 	a.Backend, a.Picker = m.Backend, nil
 	a.question.at = a.arrived() // a question in the replay is on screen only from now: its wait starts here
 	var cmds []tea.Cmd

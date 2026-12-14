@@ -59,6 +59,8 @@ type App struct {
 	Backend Backend
 	// Picker, when set, has the screen until it opens a session, which sets Backend (picker.go).
 	Picker *Picker
+	// Pick, when set, builds a fresh Picker for /sessions mid-session; nil means no earlier sessions can be listed.
+	Pick func() *Picker
 	// Debounce is how long @ completion waits after a key before asking; zero means 50 ms.
 	Debounce time.Duration
 
@@ -67,6 +69,8 @@ type App struct {
 	pane          string    // the pane shown above the composer: "", or a name from panes (panes.go)
 	rule          *ruleEdit // the rule editor is open (rule.go)
 	input         []rune
+	history       []string // earlier prompts in this session (Up/Down when composer is empty)
+	histPos       int      // 0 = not browsing; 1 = newest, len(history) = oldest
 	width, height int
 	quit          bool
 	// Now reads the time an event arrives at, which is when the status line's phase it starts began; nil means time.Now.
@@ -130,7 +134,13 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a, tick()
 	case EventMsg:
 		began := a.Screen.Status.Began
-		a.Screen.Apply(proto.Event(m))
+		ev := proto.Event(m)
+		a.Screen.Apply(ev)
+		if ev.Type == proto.EvUserMessage {
+			if p, err := ev.Decode(); err == nil {
+				a.recordPrompt(contentText(p.(proto.UserMessage).Content))
+			}
+		}
 		if a.Screen.Status.Began != began {
 			a.since = a.arrived() // a new phase: its time counts from its event's arrival
 		}
@@ -204,7 +214,14 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 // new completion request.
 func (a *App) key(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if a.Picker != nil && k.Type != tea.KeyCtrlC && k.Type != tea.KeyCtrlD {
+		if k.Type == tea.KeyEsc && a.Backend != nil && !a.Picker.opening {
+			a.Picker = nil
+			return a, nil
+		}
 		return a, a.Picker.key(k)
+	}
+	if a.Screen.Focus {
+		return a.transcriptKey(k)
 	}
 	if len(a.complete.items) > 0 {
 		switch k.Type {
@@ -281,12 +298,26 @@ func (a *App) typing(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return a, func() tea.Msg { return AnsweredMsg{Err: b.Respond(q.ID, q.Seq, decision, scope, "")} }
 	}
 	switch k.Type {
+	case tea.KeyTab:
+		if len(a.Screen.entries) > 0 {
+			a.Screen.Focus = true
+			a.Screen.Selected = len(a.Screen.entries) - 1
+		}
+		return a, nil
+	case tea.KeyUp:
+		a.historyUp()
+		return a, nil
+	case tea.KeyDown:
+		a.historyDown()
+		return a, nil
 	case tea.KeyCtrlJ:
+		a.histPos = 0
 		a.input = append(a.input, '\n')
 	case tea.KeyCtrlS: // steer the running turn with the composer's text (raw mode delivers Ctrl-S; no flow control)
 		return a, a.steer(strings.TrimSpace(string(a.input)))
 	case tea.KeyEnter:
 		if k.Alt {
+			a.histPos = 0
 			a.input = append(a.input, '\n')
 			break
 		}
@@ -302,14 +333,18 @@ func (a *App) typing(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		} else if cmd, handled, known := a.runSlash(text); handled {
 			if known {
 				a.input = nil
+				a.histPos = 0
 			}
 			return a, cmd
 		}
+		a.recordPrompt(text)
 		a.input = nil
+		a.histPos = 0
 		a.Screen.Scroll = 0
 		b := a.Backend
 		return a, func() tea.Msg { return SentMsg{Err: b.Prompt(text)} }
 	case tea.KeyBackspace:
+		a.histPos = 0
 		if len(a.input) > 0 {
 			a.input = a.input[:len(a.input)-1]
 		}
@@ -318,8 +353,10 @@ func (a *App) typing(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case tea.KeyPgDown:
 		a.Screen.Scroll = max(a.Screen.Scroll-max(a.height/2, 1), 0)
 	case tea.KeySpace:
+		a.histPos = 0
 		a.input = append(a.input, ' ')
 	case tea.KeyRunes:
+		a.histPos = 0
 		runes := k.Runes
 		if k.Paste { // a paste keeps its lines: CRLF and CR are one newline each, and every other control is still dropped
 			runes = []rune(strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(string(runes)))

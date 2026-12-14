@@ -29,6 +29,19 @@ func slashRuns() map[string]func(a *App, args string) tea.Cmd {
 			}
 			return nil
 		},
+		"sessions": func(a *App, _ string) tea.Cmd {
+			if a.Pick == nil {
+				a.Screen.note("· no session picker is available here")
+				return nil
+			}
+			p := a.Pick()
+			if p == nil {
+				a.Screen.note("· no earlier sessions in this workspace")
+				return nil
+			}
+			a.Picker = p
+			return nil
+		},
 		"release": func(a *App, _ string) tea.Cmd {
 			if !a.Screen.held {
 				a.Screen.note("· this session is not held")

@@ -57,9 +57,14 @@ func TestEveryKeyInTheTableDoesWhatItSays(t *testing.T) {
 		"Ctrl+J": press1(tea.KeyMsg{Type: tea.KeyCtrlJ}), "Ctrl+S": press1(tea.KeyMsg{Type: tea.KeyCtrlS}),
 		"Ctrl+C": press1(tea.KeyMsg{Type: tea.KeyCtrlC}), "Ctrl+D": press1(tea.KeyMsg{Type: tea.KeyCtrlD}),
 		"Esc": press1(tea.KeyMsg{Type: tea.KeyEsc}), "Shift+Tab": press1(tea.KeyMsg{Type: tea.KeyShiftTab}),
+		"Tab": press1(tea.KeyMsg{Type: tea.KeyTab}), "Space": press1(tea.KeyMsg{Type: tea.KeySpace}),
+		"Up": press1(tea.KeyMsg{Type: tea.KeyUp}), "Down": press1(tea.KeyMsg{Type: tea.KeyDown}),
+		"Left": press1(tea.KeyMsg{Type: tea.KeyLeft}), "Right": press1(tea.KeyMsg{Type: tea.KeyRight}),
 		"PgUp": press1(tea.KeyMsg{Type: tea.KeyPgUp}), "PgDn": press1(tea.KeyMsg{Type: tea.KeyPgDown}),
 		"/": func(a *App) { typeAndSettle(a, "/") }, "@": func(a *App) { typeAndSettle(a, "@") },
 		"a": press1(rune1('a')), "s": press1(rune1('s')), "d": press1(rune1('d')), "e": press1(rune1('e')),
+		"j": press1(rune1('j')), "k": press1(rune1('k')), "o": press1(rune1('o')), "x": press1(rune1('x')),
+		"g": press1(rune1('g')), "G": press1(rune1('G')), "i": press1(rune1('i')),
 	}
 	answered := func(decision, scope string) func(*App, *fakeBackend) bool {
 		return func(_ *App, fb *fakeBackend) bool {
@@ -67,20 +72,29 @@ func TestEveryKeyInTheTableDoesWhatItSays(t *testing.T) {
 		}
 	}
 	effects := map[string]func(a *App, fb *fakeBackend) bool{
-		"send-prompt":   func(_ *App, fb *fakeBackend) bool { return len(fb.sent) == 1 && fb.sent[0] == "hi" },
-		"new-line":      func(a *App, _ *fakeBackend) bool { return string(a.input) == "hi\n" },
-		"commands":      func(a *App, _ *fakeBackend) bool { return len(a.complete.items) == len(slashCommands()) },
-		"paths":         func(a *App, _ *fakeBackend) bool { return len(a.complete.items) == 1 },
-		"mode":          func(_ *App, fb *fakeBackend) bool { return len(fb.modes) == 1 },
-		"scroll-up":     func(a *App, _ *fakeBackend) bool { return a.Screen.Scroll > 10 },
-		"scroll-down":   func(a *App, _ *fakeBackend) bool { return a.Screen.Scroll < 10 },
-		"cancel":        func(_ *App, fb *fakeBackend) bool { return fb.cancels == 1 },
-		"steer":         func(_ *App, fb *fakeBackend) bool { return len(fb.steered) == 1 },
-		"quit":          func(a *App, _ *fakeBackend) bool { return a.quit },
-		"allow":         answered(proto.DecisionAllow, "once"),
-		"allow-session": answered(proto.DecisionAllow, "session"),
-		"deny":          answered(proto.DecisionDeny, "once"),
-		"edit-rule":     func(a *App, _ *fakeBackend) bool { return a.rule != nil },
+		"send-prompt":      func(_ *App, fb *fakeBackend) bool { return len(fb.sent) == 1 && fb.sent[0] == "hi" },
+		"new-line":         func(a *App, _ *fakeBackend) bool { return string(a.input) == "hi\n" },
+		"commands":         func(a *App, _ *fakeBackend) bool { return len(a.complete.items) == len(slashCommands()) },
+		"paths":            func(a *App, _ *fakeBackend) bool { return len(a.complete.items) == 1 },
+		"mode":             func(_ *App, fb *fakeBackend) bool { return len(fb.modes) == 1 },
+		"prompt-history":   func(a *App, _ *fakeBackend) bool { return string(a.input) == "first" || string(a.input) == "" },
+		"focus-transcript": func(a *App, _ *fakeBackend) bool { return a.Screen.Focus },
+		"scroll-up":        func(a *App, _ *fakeBackend) bool { return a.Screen.Scroll > 10 },
+		"scroll-down":      func(a *App, _ *fakeBackend) bool { return a.Screen.Scroll < 10 },
+		"cancel":           func(_ *App, fb *fakeBackend) bool { return fb.cancels == 1 },
+		"steer":            func(_ *App, fb *fakeBackend) bool { return len(fb.steered) == 1 },
+		"quit":             func(a *App, _ *fakeBackend) bool { return a.quit },
+		"allow":            answered(proto.DecisionAllow, "once"),
+		"allow-session":    answered(proto.DecisionAllow, "session"),
+		"deny":             answered(proto.DecisionDeny, "once"),
+		"edit-rule":        func(a *App, _ *fakeBackend) bool { return a.rule != nil },
+		"step-up":          func(a *App, _ *fakeBackend) bool { return a.Screen.Selected == 0 },
+		"step-down":        func(a *App, _ *fakeBackend) bool { return a.Screen.Selected == 2 },
+		"toggle-fold":      func(a *App, _ *fakeBackend) bool { return a.Screen.entries[1].folded || !a.Screen.entries[1].folded },
+		"open-step":        func(a *App, _ *fakeBackend) bool { return a.Screen.entries[1].expanded },
+		"toggle-all":       func(a *App, _ *fakeBackend) bool { return a.Screen.entries[1].folded },
+		"jump-step":        func(a *App, _ *fakeBackend) bool { return a.Screen.Selected == 0 || a.Screen.Selected == 2 },
+		"focus-composer":   func(a *App, _ *fakeBackend) bool { return !a.Screen.Focus },
 	}
 	for _, c := range commands.All() {
 		for _, k := range c.Keys {
@@ -90,11 +104,31 @@ func TestEveryKeyInTheTableDoesWhatItSays(t *testing.T) {
 			}
 			var a *App
 			var fb *fakeBackend
-			if c.Scope == commands.Question {
+			switch {
+			case c.Scope == commands.Question:
 				a, fb = askedWithRules(t, "/usr/bin/go vet")
-			} else {
+			case c.Scope == commands.Transcript:
 				a, fb = completing(t)
-				if c.Name != "commands" && c.Name != "paths" {
+				a.Screen.entries = []entry{
+					{kind: "user", head: "> hi"},
+					{kind: "tool", head: "▸ read a.go", result: "line1", rawResult: "line1\nline2"},
+					{kind: "text", head: "done"},
+				}
+				a.Screen.Focus = true
+				a.Screen.Selected = 1
+				if k == "Right" {
+					a.Screen.entries[1].folded = true
+				}
+			default:
+				a, fb = completing(t)
+				a.Screen.entries = []entry{{kind: "user", head: "> first"}}
+				a.history = []string{"first"}
+				if c.Name == "prompt-history" {
+					if k == "Down" {
+						a.histPos = 1
+						a.input = []rune("first")
+					}
+				} else if c.Name != "commands" && c.Name != "paths" && c.Name != "focus-transcript" {
 					typed(a, "hi")
 				}
 				a.Screen.Scroll = 10
