@@ -84,7 +84,13 @@ func startMode(flagMode string, cfg *config.Config) (proto.Mode, error) {
 // earlier sessions opens on the start picker (pick.go); else it opens a new session in the mode startMode gives. It answers
 // permission questions (a, s, d), cancels a turn with Esc and completes `@` paths. A lost connection ends the screen.
 func tuiCmd(flagMode string, stdout, stderr io.Writer) int {
-	cfg, path, stateDir, err := daemonConfig("")
+	return runTUI("", flagMode, "", stdout, stderr)
+}
+
+// runTUI runs the Bubble Tea screen, either attaching to an existing session (when attach != "") or starting/picking
+// one in the current workspace.
+func runTUI(cfgPath, flagMode string, attach proto.SessionID, stdout, stderr io.Writer) int {
+	cfg, path, stateDir, err := daemonConfig(cfgPath)
 	if err != nil {
 		fmt.Fprintln(stderr, "tack:", err)
 		return exitError
@@ -110,15 +116,24 @@ func tuiCmd(flagMode string, stdout, stderr io.Writer) int {
 	c.OnEvent = func(e proto.SessionEventParams) { p.Send(tui.EventMsg(e.Event)) }
 	open := opener{c: c, ws: ws, mode: mode}
 	var sess proto.SessionID
-	if flagMode == "" { // -mode is for a new session
-		app.Picker = open.picker()
-	}
-	if app.Picker == nil {
-		if sess, err = open.create(); err != nil {
+	if attach != "" {
+		if err := open.leaveAuto(attach); err != nil {
 			fmt.Fprintln(stderr, "tack:", err)
 			return exitError
 		}
+		sess = attach
 		app.Backend = tuiBackend{c: c, sess: sess}
+	} else {
+		if flagMode == "" { // -mode is for a new session
+			app.Picker = open.picker()
+		}
+		if app.Picker == nil {
+			if sess, err = open.create(); err != nil {
+				fmt.Fprintln(stderr, "tack:", err)
+				return exitError
+			}
+			app.Backend = tuiBackend{c: c, sess: sess}
+		}
 	}
 	// The program runs before the subscribe: p.Send blocks until its loop receives, and the replay arrives on the
 	// connection's reader goroutine, which must also deliver the subscribe's answer.

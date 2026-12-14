@@ -1753,6 +1753,13 @@ func readInstructionFile(root string) (name, content string) {
 	return name, content
 }
 
+// ReadInstructionFile reads the first workspace instruction file (AGENTS.md, CLAUDE.md or CONTEXT.md) at root, escapes
+// invisible characters, and returns the scan notice when any were present (window.ScanPrompt). It returns empty strings
+// when root has none.
+func ReadInstructionFile(root string) (name, content, notice string) {
+	return readInstructionFileScanned(root)
+}
+
 // readInstructionFileScanned is readInstructionFile with the scan's warning for the owner (window.ScanPrompt), "" when the
 // file is clean. Every instruction file a session loads comes through here.
 func readInstructionFileScanned(root string) (name, content, notice string) {

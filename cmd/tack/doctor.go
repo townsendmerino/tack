@@ -20,11 +20,13 @@ import (
 	"github.com/townsendmerino/tack/internal/daemon"
 	"github.com/townsendmerino/tack/internal/halt"
 	"github.com/townsendmerino/tack/internal/kensearch"
+	"github.com/townsendmerino/tack/internal/loop"
 	"github.com/townsendmerino/tack/internal/models"
 	"github.com/townsendmerino/tack/internal/proto"
 	"github.com/townsendmerino/tack/internal/sandbox"
 	"github.com/townsendmerino/tack/internal/shell"
 	"github.com/townsendmerino/tack/internal/tools"
+	"github.com/townsendmerino/tack/internal/window"
 )
 
 // errNA marks a check that does not apply here: it is reported, and is neither a pass nor a failure.
@@ -105,6 +107,7 @@ func doctorChecks(cfg *config.Config, configDir, stateDir, ws string, load bool,
 	edit := editKit(stateDir, configDir, cfg.Sandbox.Read)
 	checks = append(checks,
 		doctorCheck{"ken", func(ctx context.Context) (string, error) { return doctorKen(ctx, cfg.Ken, ws, limit) }},
+		doctorCheck{"instructions", func(context.Context) (string, error) { return doctorInstructions(ws, cfg) }},
 		doctorCheck{"sandbox", func(ctx context.Context) (string, error) {
 			res, err := sandboxRun(ctx, edit, ws, "true", 30*time.Second)
 			if err != nil {
@@ -245,6 +248,36 @@ func daemonStatusLine(st proto.DaemonStatusResult) (string, error) {
 		return "", fmt.Errorf("%s; %s", line, strings.Join(wrong, "; "))
 	}
 	return line, nil
+}
+
+// doctorInstructions reports the workspace's instruction file (AGENTS.md, CLAUDE.md or CONTEXT.md) and its approximate
+// token size against the instruction budget for the main server's configured window (or loop.DesignWindow when unset).
+// Invisible or bidirectional characters fail the check.
+func doctorInstructions(ws string, cfg *config.Config) (string, error) {
+	if cfg.Run.NoInstructions {
+		return "", fmt.Errorf("disabled by [run] no_instructions: %w", errNA)
+	}
+	name, content, notice := core.ReadInstructionFile(ws)
+	if name == "" {
+		return "", fmt.Errorf("no AGENTS.md, CLAUDE.md or CONTEXT.md in %s: %w", ws, errNA)
+	}
+	if notice != "" {
+		return "", errors.New(notice)
+	}
+	win := loop.DesignWindow
+	if srv, ok := cfg.Servers[cfg.Main]; ok && srv.Ctx > 0 {
+		win = srv.Ctx
+	}
+	tokens := window.SectionTokens(content)
+	budget := window.NewBudget(win).Limit
+	if tokens <= budget {
+		return fmt.Sprintf("%s: ~%d tokens (fits %d%% budget of ~%d for %d window)", name, tokens, window.SectionShare, budget, win), nil
+	}
+	mode := "section"
+	if cfg.Run.InstructionsHead {
+		mode = "head"
+	}
+	return fmt.Sprintf("%s: ~%d tokens (over %d%% budget of ~%d for %d window; loaded in %s mode)", name, tokens, window.SectionShare, budget, win, mode), nil
 }
 
 // doctorKen opens ken's index over ws as a session does, within limit. Without [ken] the search and symbol tools are off,
