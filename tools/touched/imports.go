@@ -59,7 +59,7 @@ var tackLayers = map[string]allow{
 			"internal/eval/mine", "internal/eval/pilot", "internal/halt", "internal/kensearch", "internal/loop",
 			"internal/models", "internal/perms", "internal/proto", "internal/sandbox", "internal/serve",
 			"internal/server", "internal/server/cassette", "internal/server/goinfer", "internal/shell",
-			"internal/snapshot", "internal/store", "internal/tools", "internal/trust", "internal/tui", "internal/usage",
+			"internal/snapshot", "internal/store", "internal/tools", "internal/trace", "internal/trust", "internal/tui", "internal/usage",
 			"internal/window", "tools/gate"},
 		Tests: []string{"internal/testgit", "internal/kenrun", "internal/server/goinfer/goinfertest"},
 	},
@@ -149,6 +149,9 @@ var tackLayers = map[string]allow{
 	"internal/tools": {
 		Imports: []string{"internal/perms", "internal/proto", "internal/server", "internal/shell"},
 		Tests:   []string{"internal/testgit"},
+	},
+	"internal/trace": {
+		Imports: []string{"internal/proto"},
 	},
 	"internal/trust": {},
 	"internal/tui": {
