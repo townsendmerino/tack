@@ -53,15 +53,16 @@ type Request struct {
 // ToolSpan is one tool call's permission wait and execution duration, computed from local daemon timestamps.
 // Nil durations mean the corresponding events were absent (absent is not zero).
 type ToolSpan struct {
-	ID         string `json:"id"`
-	Name       string `json:"name"`
-	Seq        int64  `json:"seq"`
-	Outcome    string `json:"outcome,omitempty"`
-	PermWaitMS *int64 `json:"perm_wait_ms,omitempty"`
-	RunMS      *int64 `json:"run_ms,omitempty"`
-	Tokens     int    `json:"tokens,omitempty"`
-	Calls      int    `json:"calls,omitempty"`
-	Child      *Trace `json:"child,omitempty"`
+	ID         string                `json:"id"`
+	Name       string                `json:"name"`
+	Seq        int64                 `json:"seq"`
+	Outcome    string                `json:"outcome,omitempty"`
+	PermWaitMS *int64                `json:"perm_wait_ms,omitempty"`
+	RunMS      *int64                `json:"run_ms,omitempty"`
+	Tokens     int                   `json:"tokens,omitempty"`
+	Calls      int                   `json:"calls,omitempty"`
+	Retrieval  *proto.RetrievalTrace `json:"retrieval,omitempty"`
+	Child      *Trace                `json:"child,omitempty"`
 }
 
 // CompactionSpan records a masking or summarizing compaction during a turn.
@@ -230,6 +231,10 @@ func Build(id proto.SessionID, evs []proto.Event, children map[proto.SessionID][
 				ts.Outcome = m.Outcome
 				ts.Tokens = m.Tokens
 				ts.Calls = m.Calls
+				if m.Retrieval != nil {
+					rc := *m.Retrieval
+					ts.Retrieval = &rc
+				}
 				if m.RunMS != nil {
 					d := int64(*m.RunMS)
 					ts.RunMS = &d
@@ -355,6 +360,9 @@ func formatTrace(w io.Writer, tr Trace, indent string) {
 				if tc.Tokens > 0 {
 					tparts = append(tparts, fmt.Sprintf("%d tok", tc.Tokens))
 				}
+				if tc.Retrieval != nil {
+					tparts = append(tparts, formatRetrieval(tc.Retrieval))
+				}
 				fmt.Fprintf(w, "%s    tool %s [seq %d] %s\n", indent, tc.Name, tc.Seq, strings.Join(tparts, " · "))
 				if tc.Child != nil {
 					formatTrace(w, *tc.Child, indent+"      ")
@@ -362,6 +370,24 @@ func formatTrace(w io.Writer, tr Trace, indent string) {
 			}
 		}
 	}
+}
+
+func formatRetrieval(rt *proto.RetrievalTrace) string {
+	var stages []string
+	add := func(name string, s *proto.RetrievalStage) {
+		if s != nil {
+			stages = append(stages, fmt.Sprintf("%s %.1fms (%d→%d)", name, s.WallMS, s.In, s.Out))
+		}
+	}
+	add("lex", rt.Lexical)
+	add("embed", rt.QueryEmbed)
+	add("dense", rt.Dense)
+	add("fuse", rt.Fusion)
+	add("rerank", rt.Rerank)
+	if len(stages) == 0 {
+		return fmt.Sprintf("search[%s] %.1fms (%d hits)", rt.Mode, rt.TotalMS, len(rt.Hits))
+	}
+	return fmt.Sprintf("search[%s] %s", rt.Mode, strings.Join(stages, ", "))
 }
 
 func firstLine(blocks []proto.ContentBlock) string {

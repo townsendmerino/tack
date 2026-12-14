@@ -503,6 +503,56 @@ public struct RequestSent: Codable, Equatable, Sendable {
     }
 }
 
+public struct RetrievalHit: Codable, Equatable, Sendable {
+    public var path: String
+    public var startLine: Int
+    public var endLine: Int
+    public var score: Double
+
+    enum CodingKeys: String, CodingKey {
+        case path = "path"
+        case startLine = "start_line"
+        case endLine = "end_line"
+        case score = "score"
+    }
+}
+
+public struct RetrievalStage: Codable, Equatable, Sendable {
+    public var wallMS: Double
+    public var `in`: Int
+    public var out: Int
+
+    enum CodingKeys: String, CodingKey {
+        case wallMS = "wall_ms"
+        case `in` = "in"
+        case out = "out"
+    }
+}
+
+public struct RetrievalTrace: Codable, Equatable, Sendable {
+    public var mode: String?
+    public var generation: Int64?
+    public var totalMS: Double?
+    public var lexical: RetrievalStage?
+    public var queryEmbed: RetrievalStage?
+    public var dense: RetrievalStage?
+    public var fusion: RetrievalStage?
+    public var rerank: RetrievalStage?
+    public var hits: [RetrievalHit]?
+
+    enum CodingKeys: String, CodingKey {
+        case mode = "mode"
+        case generation = "generation"
+        case totalMS = "total_ms"
+        case lexical = "lexical"
+        case queryEmbed = "query_embed"
+        case dense = "dense"
+        case fusion = "fusion"
+        case rerank = "rerank"
+        case hits = "hits"
+    }
+}
+
 public struct Rewind: Codable, Equatable, Sendable {
     public var to: Int64
     public var workspace: String
@@ -792,6 +842,7 @@ public struct ToolFinished: Codable, Equatable, Sendable {
     public var calls: Int?
     public var after: String?
     public var runMS: Int?
+    public var retrieval: RetrievalTrace?
 
     enum CodingKeys: String, CodingKey {
         case id = "id"
@@ -804,6 +855,7 @@ public struct ToolFinished: Codable, Equatable, Sendable {
         case calls = "calls"
         case after = "after"
         case runMS = "run_ms"
+        case retrieval = "retrieval"
     }
 }
 

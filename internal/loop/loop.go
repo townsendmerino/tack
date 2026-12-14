@@ -1081,7 +1081,7 @@ func (s *Session) runTool(ctx context.Context, b proto.ModelBlock, callSeq int64
 	if pick != nil { // chooses, on redacted and escaped text, what is shown (Config.CompactAtCliff's widening)
 		pick(&r)
 	}
-	fin = proto.ToolFinished{ID: b.ID, Outcome: proto.OutcomeOK, Result: r.Text, Redacted: kinds, Tokens: r.Tokens, Calls: r.Calls, RunMS: &runMS}
+	fin = proto.ToolFinished{ID: b.ID, Outcome: proto.OutcomeOK, Result: r.Text, Redacted: kinds, Tokens: r.Tokens, Calls: r.Calls, RunMS: &runMS, Retrieval: r.Retrieval}
 	if r.IsError {
 		fin.Outcome = proto.OutcomeError
 	}

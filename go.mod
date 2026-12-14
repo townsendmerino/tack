@@ -7,15 +7,15 @@ require (
 	github.com/charmbracelet/bubbletea v1.3.10
 	github.com/ebitengine/purego v0.10.1
 	github.com/go-git/go-billy/v5 v5.9.2
-	github.com/go-git/go-git/v5 v5.19.3
+	github.com/go-git/go-git/v5 v5.19.4
 	github.com/mattn/go-isatty v0.0.24
 	github.com/mattn/go-runewidth v0.0.16
 	github.com/townsendmerino/aikit/chunk/treesitter/v2 v2.0.0
-	github.com/townsendmerino/aikit/v2 v2.0.0
-	github.com/townsendmerino/ken v1.20.2-0.20261207041620-0a7eebfb027e
+	github.com/townsendmerino/aikit/v2 v2.2.0
+	github.com/townsendmerino/ken v1.20.2-0.20261214221847-f4ff52fe10bb
 	go.starlark.net v0.0.0-20261130202016-9e0f10d6a215
-	golang.org/x/sys v0.49.0
-	modernc.org/sqlite v1.63.0
+	golang.org/x/sys v0.50.0
+	modernc.org/sqlite v1.64.0
 	mvdan.cc/sh/v3 v3.14.1
 )
 
@@ -46,18 +46,18 @@ require (
 	github.com/muesli/cancelreader v0.2.2 // indirect
 	github.com/muesli/termenv v0.16.0 // indirect
 	github.com/ncruces/go-strftime v1.1.0 // indirect
-	github.com/odvcencio/gotreesitter v0.58.0 // indirect
-	github.com/pjbgf/sha1cd v0.7.0 // indirect
+	github.com/odvcencio/gotreesitter v0.59.0 // indirect
+	github.com/pjbgf/sha1cd v0.8.0 // indirect
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
 	github.com/rivo/uniseg v0.4.7 // indirect
 	github.com/sergi/go-diff v1.3.2-0.20230802210424-5b0b94c5c0d3 // indirect
 	github.com/skeema/knownhosts v1.3.1 // indirect
 	github.com/xanzy/ssh-agent v0.3.3 // indirect
 	github.com/xo/terminfo v0.0.0-20220910002029-abceb7e1c41e // indirect
-	golang.org/x/crypto v0.56.0 // indirect
-	golang.org/x/net v0.57.0 // indirect
-	golang.org/x/term v0.45.0 // indirect
-	golang.org/x/text v0.41.0 // indirect
+	golang.org/x/crypto v0.59.0 // indirect
+	golang.org/x/net v0.62.0 // indirect
+	golang.org/x/term v0.48.0 // indirect
+	golang.org/x/text v0.44.0 // indirect
 	gopkg.in/warnings.v0 v0.1.2 // indirect
 	modernc.org/libc v1.80.1 // indirect
 	modernc.org/mathutil v1.7.1 // indirect

@@ -19,6 +19,7 @@ import (
 	"github.com/townsendmerino/aikit/v2/chunk"
 	"github.com/townsendmerino/ken/engine"
 
+	"github.com/townsendmerino/tack/internal/proto"
 	"github.com/townsendmerino/tack/internal/tools"
 )
 
@@ -88,6 +89,51 @@ func (s *Searcher) Search(ctx context.Context, query string, k int) ([]tools.Hit
 	return toHits(hits), nil
 }
 
+// SearchTraced implements tools.TracedSearcher, passing an engine.SearchTrace to ken's SearchWith (T2).
+func (s *Searcher) SearchTraced(ctx context.Context, query string, k int) ([]tools.Hit, *proto.RetrievalTrace, error) {
+	mode, err := engine.ParseMode(s.mode)
+	if err != nil {
+		mode = engine.ModeHybrid
+	}
+	var tr engine.SearchTrace
+	hits, eff, err := s.ws.SearchWith(ctx, query, k, mode, engine.SearchOptions{Trace: &tr})
+	if err != nil {
+		return nil, nil, err
+	}
+	toStage := func(st *engine.StageTrace) *proto.RetrievalStage {
+		if st == nil {
+			return nil
+		}
+		return &proto.RetrievalStage{
+			WallMS: float64(st.Wall.Microseconds()) / 1000.0,
+			In:     st.In,
+			Out:    st.Out,
+		}
+	}
+	effMode := s.mode
+	switch eff {
+	case engine.ModeBM25:
+		effMode = "bm25"
+	case engine.ModeSemantic:
+		effMode = "semantic"
+	case engine.ModeHybrid:
+		effMode = "hybrid"
+	case engine.ModeHybridRerank:
+		effMode = "hybrid-rerank"
+	}
+	rt := &proto.RetrievalTrace{
+		Mode:       effMode,
+		Generation: int64(tr.Generation),
+		TotalMS:    float64(tr.Total.Microseconds()) / 1000.0,
+		Lexical:    toStage(tr.Lexical),
+		QueryEmbed: toStage(tr.QueryEmbed),
+		Dense:      toStage(tr.Dense),
+		Fusion:     toStage(tr.Fusion),
+		Rerank:     toStage(tr.Rerank),
+	}
+	return toHits(hits), rt, nil
+}
+
 func toHits(hits []engine.Hit) []tools.Hit {
 	out := make([]tools.Hit, len(hits))
 	for i, h := range hits {
@@ -123,8 +169,9 @@ func (s *Searcher) Close() error {
 }
 
 var (
-	_ tools.Searcher = (*Searcher)(nil)
-	_ tools.Relater  = (*Searcher)(nil)
+	_ tools.Searcher       = (*Searcher)(nil)
+	_ tools.TracedSearcher = (*Searcher)(nil)
+	_ tools.Relater        = (*Searcher)(nil)
 )
 
 // SectionHit is a hit inside one markdown file, with its section's heading path (K9's Hit.HeadingPath).
