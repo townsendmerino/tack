@@ -53,12 +53,12 @@ type Request struct {
 // ToolSpan is one tool call's permission wait and execution duration, computed from local daemon timestamps.
 // Nil durations mean the corresponding events were absent (absent is not zero).
 type ToolSpan struct {
-	ID         string `json:"id"`
-	Name       string `json:"name"`
-	Seq        int64  `json:"seq"`
-	Outcome    string `json:"outcome,omitempty"`
-	PermWaitMS *int64 `json:"perm_wait_ms,omitempty"`
-	RunMS      *int64 `json:"run_ms,omitempty"`
+	ID         string                `json:"id"`
+	Name       string                `json:"name"`
+	Seq        int64                 `json:"seq"`
+	Outcome    string                `json:"outcome,omitempty"`
+	PermWaitMS *int64                `json:"perm_wait_ms,omitempty"`
+	RunMS      *int64                `json:"run_ms,omitempty"`
 	Tokens     int                   `json:"tokens,omitempty"`
 	Calls      int                   `json:"calls,omitempty"`
 	Retrieval  *proto.RetrievalTrace `json:"retrieval,omitempty"`

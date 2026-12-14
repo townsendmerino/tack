@@ -91,7 +91,7 @@ var tackLayers = map[string]allow{
 	},
 	"internal/kenrun": {},
 	"internal/kensearch": {
-		Imports: []string{"internal/tools"},
+		Imports: []string{"internal/proto", "internal/tools"},
 		Tests:   []string{"internal/window"},
 	},
 	"internal/loop": {
