@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -36,11 +37,14 @@ func drainWait(grace time.Duration) time.Duration { return daemon.DrainWait(grac
 
 var cliClient = proto.ClientInfo{Name: "tack-cli", Version: version}
 
-// daemonCmd is `tack daemon run|start|stop|status|logs` (DESIGN §6.1, §10).
+// daemonCmd is `tack daemon run|start|stop|status|logs` or `tack daemon --fake <fixture>` (DESIGN §6.1, §10, §11.10).
 func daemonCmd(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "usage: tack daemon run|start|stop|status|logs [-config FILE]")
+		fmt.Fprintln(stderr, "usage: tack daemon run|start|stop|status|logs [-config FILE] | --fake <fixture> [-state-dir DIR]")
 		return exitUsage
+	}
+	if args[0] == "-fake" || args[0] == "--fake" || strings.HasPrefix(args[0], "-fake=") || strings.HasPrefix(args[0], "--fake=") {
+		return fakeDaemonCmd(args, stdout, stderr)
 	}
 	sub := args[0]
 	switch sub { // before the config is read, so a bad command is usage whatever the config

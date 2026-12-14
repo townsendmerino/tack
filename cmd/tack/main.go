@@ -74,8 +74,8 @@ func usage(w io.Writer) {
                                   when it passes after, unchanged; else the session's own exit code, or 10
   tack eval models -manifest FILE -out DIR [-arm NAME] [-fit-only]
                                   E0, the model survey (docs/measurements/e0-preregistration-2026-10-16.md)
-  tack daemon run|start|stop|status|logs [-config FILE]
-                                  the daemon: in the foreground, started detached, stopped after a drain, status, or logs
+  tack daemon run|start|stop|status|logs [-config FILE] | --fake <fixture> [-state-dir DIR]
+                                  the daemon: foreground, detached, stop, status, logs, or fake fixture replay
   tack serve [-detach] [-config FILE]
                                   the on-demand model server, on the box with the GPU ([serve] in the config)
   tack halt [-reason TEXT]        stop every running turn and command; refuse new turns
