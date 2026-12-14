@@ -48,6 +48,8 @@ func dispatch(args []string, stdout, stderr io.Writer) int {
 		return serversCmd(args[1:], stdout, stderr)
 	case "sessions":
 		return sessionsCmd(args[1:], stdout, stderr)
+	case "models":
+		return modelsCmd(args[1:], stdout, stderr)
 	case "shell":
 		// Internal: the child internal/shell.Session starts for each bash command. It reads its request on stdin and
 		// writes its reply to fd 3; it is not for people.
@@ -87,6 +89,8 @@ func usage(w io.Writer) {
   tack trust [-yes DIGEST] [path] show a repository's .tack/config.toml and its digest; -yes DIGEST trusts that file
   tack sessions list|show|attach|fork|export [flags] [args]
                                   list, inspect, attach to, fork, or export sessions as markdown
+  tack models list [-server NAME] [-config FILE]
+                                  list models served by configured servers
   tack servers list|add [flags]   list or add configured model servers
   tack doctor [-workspace DIR] [-load] [-cap 2m] [-config FILE]
                                   check tack can work here: config, halt, daemon, servers, ken, instructions, sandbox, build
