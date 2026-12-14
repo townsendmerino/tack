@@ -777,6 +777,7 @@ public struct ToolFinished: Codable, Equatable, Sendable {
     public var tokens: Int?
     public var calls: Int?
     public var after: String?
+    public var runMS: Int?
 
     enum CodingKeys: String, CodingKey {
         case id = "id"
@@ -788,6 +789,7 @@ public struct ToolFinished: Codable, Equatable, Sendable {
         case tokens = "tokens"
         case calls = "calls"
         case after = "after"
+        case runMS = "run_ms"
     }
 }
 
@@ -822,22 +824,30 @@ public struct TurnEnd: Codable, Equatable, Sendable {
 public struct Usage: Codable, Equatable, Sendable {
     public var request: Int
     public var server: String
+    public var serverID: String?
     public var prompt: Int
     public var reused: Int?
     public var prefilled: Int?
     public var output: Int
+    public var queueWaitMS: Int?
+    public var ttftms: Int?
     public var prefillMS: Int?
+    public var decodeMS: Int?
     public var decodeTPS: Double?
     public var wallMS: Int
 
     enum CodingKeys: String, CodingKey {
         case request = "request"
         case server = "server"
+        case serverID = "server_id"
         case prompt = "prompt"
         case reused = "reused"
         case prefilled = "prefilled"
         case output = "output"
+        case queueWaitMS = "queue_wait_ms"
+        case ttftms = "ttft_ms"
         case prefillMS = "prefill_ms"
+        case decodeMS = "decode_ms"
         case decodeTPS = "decode_tps"
         case wallMS = "wall_ms"
     }

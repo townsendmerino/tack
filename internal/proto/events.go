@@ -293,6 +293,9 @@ type ToolFinished struct {
 	// there (DESIGN §6.8). A rewind warns about a file whose content no longer matches it. Absent for any other call, and in a
 	// log written before it was recorded.
 	After string `json:"after,omitempty"`
+	// RunMS is the wall time of the tool body in milliseconds, permission wait excluded (proposal-cross-layer-trace, T0).
+	// Nil when the tool never ran (denied or cancelled before start) or in logs written before T0.
+	RunMS *int `json:"run_ms,omitempty"`
 }
 
 // FileAbsent is ToolFinished.After for a file that does not exist.
@@ -301,15 +304,19 @@ const FileAbsent = "absent"
 // Usage is a request's measured cost. A nil field is one the server did not report; it is never shown as zero
 // (DESIGN principle 6, "measured or labelled"). Request is its request.sent's, 0 for the summarizer's.
 type Usage struct {
-	Request   int      `json:"request"`
-	Server    string   `json:"server"`
-	Prompt    int      `json:"prompt"`
-	Reused    *int     `json:"reused,omitempty"`
-	Prefilled *int     `json:"prefilled,omitempty"`
-	Output    int      `json:"output"`
-	PrefillMS *int     `json:"prefill_ms,omitempty"`
-	DecodeTPS *float64 `json:"decode_tps,omitempty"`
-	WallMS    int      `json:"wall_ms"`
+	Request     int      `json:"request"`
+	Server      string   `json:"server"`
+	ServerID    string   `json:"server_id,omitempty"`
+	Prompt      int      `json:"prompt"`
+	Reused      *int     `json:"reused,omitempty"`
+	Prefilled   *int     `json:"prefilled,omitempty"`
+	Output      int      `json:"output"`
+	QueueWaitMS *int     `json:"queue_wait_ms,omitempty"`
+	TTFTMS      *int     `json:"ttft_ms,omitempty"`
+	PrefillMS   *int     `json:"prefill_ms,omitempty"`
+	DecodeMS    *int     `json:"decode_ms,omitempty"`
+	DecodeTPS   *float64 `json:"decode_tps,omitempty"`
+	WallMS      int      `json:"wall_ms"`
 }
 
 // BudgetExceeded ends a turn because a budget tripped (DESIGN §6.3).

@@ -22,7 +22,7 @@ import (
 const IndexName = "index.db"
 
 // cacheSchema is the version of the usage tables; a database at another version has them dropped and rebuilt.
-const cacheSchema = 3 // 2: usage_read.child; 3: usage_read.fork_at
+const cacheSchema = 4 // 2: usage_read.child; 3: usage_read.fork_at; 4: timings + server_id
 
 // Cache is the usage table kept in index.db: one row per usage event, and how far each session's log has been read.
 // A Table catches each log up from where it was last read (store.ScanFrom), so a log line is read once, whoever wrote
@@ -105,6 +105,7 @@ CREATE TABLE usage_read (session TEXT PRIMARY KEY, offset INTEGER NOT NULL, next
 CREATE TABLE usage_events (
 	session TEXT NOT NULL, seq INTEGER NOT NULL, at INTEGER NOT NULL, server TEXT NOT NULL,
 	prompt INTEGER NOT NULL, output INTEGER NOT NULL, reused INTEGER, prefilled INTEGER, prefill_ms INTEGER,
+	queue_wait_ms INTEGER, ttft_ms INTEGER, decode_ms INTEGER, server_id TEXT NOT NULL DEFAULT '',
 	wall_ms INTEGER NOT NULL,
 	PRIMARY KEY (session, seq));
 CREATE INDEX usage_events_at ON usage_events (at);
@@ -135,7 +136,7 @@ func (c *Cache) Table(since time.Time, loc *time.Location) ([]Row, error) {
 	if !since.IsZero() {
 		from = since.UnixNano()
 	}
-	rows, err := c.db.Query(`SELECT session, at, server, prompt, output, reused, prefilled, prefill_ms, wall_ms
+	rows, err := c.db.Query(`SELECT session, at, server, prompt, output, reused, prefilled, prefill_ms, queue_wait_ms, ttft_ms, decode_ms, server_id, wall_ms
 		FROM usage_events WHERE at >= ? ORDER BY at, session, seq`, from)
 	if err != nil {
 		return nil, err
@@ -145,11 +146,12 @@ func (c *Cache) Table(since time.Time, loc *time.Location) ([]Row, error) {
 		var id string
 		var at int64
 		var u proto.Usage
-		var reused, prefilled, prefillMS sql.NullInt64
-		if err := rows.Scan(&id, &at, &u.Server, &u.Prompt, &u.Output, &reused, &prefilled, &prefillMS, &u.WallMS); err != nil {
+		var reused, prefilled, prefillMS, queueWaitMS, ttftMS, decodeMS sql.NullInt64
+		if err := rows.Scan(&id, &at, &u.Server, &u.Prompt, &u.Output, &reused, &prefilled, &prefillMS, &queueWaitMS, &ttftMS, &decodeMS, &u.ServerID, &u.WallMS); err != nil {
 			return nil, err
 		}
 		u.Reused, u.Prefilled, u.PrefillMS = intOrNil(reused), intOrNil(prefilled), intOrNil(prefillMS)
+		u.QueueWaitMS, u.TTFTMS, u.DecodeMS = intOrNil(queueWaitMS), intOrNil(ttftMS), intOrNil(decodeMS)
 		acc.add(proto.SessionID(id), time.Unix(0, at), u)
 	}
 	return acc.Rows(), rows.Err()
@@ -255,8 +257,9 @@ func (c *Cache) catchUpSession(id proto.SessionID) error {
 			return fmt.Errorf("seq %d: %w", ev.Seq, err)
 		}
 		u := v.(proto.Usage)
-		_, err = tx.Exec(`INSERT OR REPLACE INTO usage_events VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, string(id), ev.Seq,
-			ev.Time.UnixNano(), u.Server, u.Prompt, u.Output, nullInt(u.Reused), nullInt(u.Prefilled), nullInt(u.PrefillMS), u.WallMS)
+		_, err = tx.Exec(`INSERT OR REPLACE INTO usage_events VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, string(id), ev.Seq,
+			ev.Time.UnixNano(), u.Server, u.Prompt, u.Output, nullInt(u.Reused), nullInt(u.Prefilled), nullInt(u.PrefillMS),
+			nullInt(u.QueueWaitMS), nullInt(u.TTFTMS), nullInt(u.DecodeMS), u.ServerID, u.WallMS)
 		return err
 	}
 	end, nextSeq, err := c.st.ScanFrom(id, off, next, read)

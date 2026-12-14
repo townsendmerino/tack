@@ -197,6 +197,46 @@ func TestErrors(t *testing.T) {
 	}
 }
 
+func TestStreamTimingsAndServerID(t *testing.T) {
+	conv := &server.Conversation{Model: "tiny", MaxTokens: 16}
+	_ = conv.BeginTurn("hi", false)
+	req := conv.Request()
+	body := strings.Join([]string{
+		`event: message_start`,
+		`data: {"type":"message_start","message":{"id":"msg_01xyz","usage":{"input_tokens":120}}}`,
+		``,
+		`event: content_block_start`,
+		`data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`,
+		``,
+		`event: content_block_delta`,
+		`data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi"}}`,
+		``,
+		`event: content_block_stop`,
+		`data: {"type":"content_block_stop","index":0}`,
+		``,
+		`event: message_delta`,
+		`data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"input_tokens":40,"cache_read_input_tokens":80,"output_tokens":10},"timings":{"queue_wait_ms":5,"ttft_ms":42,"prefill_ms":37,"decode_ms":200}}`,
+		``,
+		`event: message_stop`,
+		`data: {"type":"message_stop"}`,
+		``,
+	}, "\n")
+	c, _ := synthetic(cassette.Interaction{Request: recordedRequest(t, req), Response: sseResp(body)})
+	resp, err := c.Stream(context.Background(), req, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.ServerID != "msg_01xyz" {
+		t.Fatalf("ServerID = %q, want msg_01xyz", resp.ServerID)
+	}
+	if resp.Usage.QueueWaitMS == nil || *resp.Usage.QueueWaitMS != 5 ||
+		resp.Usage.TTFTMS == nil || *resp.Usage.TTFTMS != 42 ||
+		resp.Usage.PrefillMS == nil || *resp.Usage.PrefillMS != 37 ||
+		resp.Usage.DecodeMS == nil || *resp.Usage.DecodeMS != 200 {
+		t.Fatalf("unexpected timings: %+v", resp.Usage)
+	}
+}
+
 func TestStreamWithoutMessageStopIsAnError(t *testing.T) {
 	conv := &server.Conversation{Model: "tiny", MaxTokens: 8}
 	_ = conv.BeginTurn("hi", false)

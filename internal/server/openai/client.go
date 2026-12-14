@@ -169,6 +169,7 @@ func (c *Client) Stream(ctx context.Context, req server.Request, onDelta func(se
 }
 
 type chunk struct {
+	ID      string `json:"id"`
 	Choices []struct {
 		Delta struct {
 			Content          string `json:"content"`
@@ -191,6 +192,12 @@ type chunk struct {
 			CachedTokens *int `json:"cached_tokens"`
 		} `json:"prompt_tokens_details"`
 	} `json:"usage"`
+	Timings *struct {
+		QueueWaitMS *int `json:"queue_wait_ms"`
+		TTFTMS      *int `json:"ttft_ms"`
+		PrefillMS   *int `json:"prefill_ms"`
+		DecodeMS    *int `json:"decode_ms"`
+	} `json:"timings"`
 	Error *struct{ Type, Message string } `json:"error"` // an error mid-stream, in OpenAI's shape
 }
 
@@ -217,12 +224,29 @@ func parseStream(body io.Reader, onDelta func(server.Delta)) (*server.Response, 
 		if e := ch.Error; e != nil {
 			return &server.Error{Status: http.StatusOK, Type: e.Type, Message: e.Message}
 		}
+		if ch.ID != "" && out.ServerID == "" {
+			out.ServerID = ch.ID
+		}
 		if u := ch.Usage; u != nil {
 			out.Usage.InputTokens, out.Usage.OutputTokens = u.PromptTokens, u.CompletionTokens
 			if d := u.PromptTokensDetails; d != nil && d.CachedTokens != nil {
 				// cached_tokens are included in prompt_tokens: InputTokens is then the prefilled share (server.Usage).
 				r := *d.CachedTokens
 				out.Usage.Reused, out.Usage.InputTokens = &r, u.PromptTokens-r
+			}
+		}
+		if tm := ch.Timings; tm != nil {
+			if tm.QueueWaitMS != nil {
+				out.Usage.QueueWaitMS = tm.QueueWaitMS
+			}
+			if tm.TTFTMS != nil {
+				out.Usage.TTFTMS = tm.TTFTMS
+			}
+			if tm.PrefillMS != nil {
+				out.Usage.PrefillMS = tm.PrefillMS
+			}
+			if tm.DecodeMS != nil {
+				out.Usage.DecodeMS = tm.DecodeMS
 			}
 		}
 		for _, choice := range ch.Choices {

@@ -1006,7 +1006,9 @@ func (s *Session) runTool(ctx context.Context, b proto.ModelBlock, callSeq int64
 	if _, err := s.record(proto.EvToolStarted, callSeq, proto.ToolStarted{ID: b.ID}); err != nil {
 		return proto.ToolFinished{}, nil, tools.Result{}, err
 	}
+	startedAt := time.Now()
 	r, rerr := t.Run(context.WithValue(context.WithValue(ctx, callIDKey{}, b.ID), callSeqKey{}, callSeq), s.cfg.WS, b.Input)
+	runMS := int(time.Since(startedAt).Milliseconds())
 	if rerr != nil {
 		r = tools.Result{Text: "error: " + rerr.Error(), IsError: true, Tokens: r.Tokens, Calls: r.Calls} // a cancelled task still spent them
 	}
@@ -1076,7 +1078,7 @@ func (s *Session) runTool(ctx context.Context, b proto.ModelBlock, callSeq int64
 	if pick != nil { // chooses, on redacted and escaped text, what is shown (Config.CompactAtCliff's widening)
 		pick(&r)
 	}
-	fin = proto.ToolFinished{ID: b.ID, Outcome: proto.OutcomeOK, Result: r.Text, Redacted: kinds, Tokens: r.Tokens, Calls: r.Calls}
+	fin = proto.ToolFinished{ID: b.ID, Outcome: proto.OutcomeOK, Result: r.Text, Redacted: kinds, Tokens: r.Tokens, Calls: r.Calls, RunMS: &runMS}
 	if r.IsError {
 		fin.Outcome = proto.OutcomeError
 	}
@@ -1267,8 +1269,26 @@ func usageOf(n int, srvName string, resp *server.Response) proto.Usage {
 		p := resp.Usage.InputTokens
 		prefilled = &p
 	}
-	return proto.Usage{Request: n, Server: srvName, Prompt: resp.Usage.InputTokens + reused, Reused: resp.Usage.Reused,
-		Prefilled: prefilled, Output: resp.Usage.OutputTokens, WallMS: int(resp.Usage.Wall.Milliseconds())}
+	var decodeTPS *float64
+	if resp.Usage.OutputTokens > 0 && resp.Usage.DecodeMS != nil && *resp.Usage.DecodeMS > 0 {
+		tps := float64(resp.Usage.OutputTokens) * 1000.0 / float64(*resp.Usage.DecodeMS)
+		decodeTPS = &tps
+	}
+	return proto.Usage{
+		Request:     n,
+		Server:      srvName,
+		ServerID:    resp.ServerID,
+		Prompt:      resp.Usage.InputTokens + reused,
+		Reused:      resp.Usage.Reused,
+		Prefilled:   prefilled,
+		Output:      resp.Usage.OutputTokens,
+		QueueWaitMS: resp.Usage.QueueWaitMS,
+		TTFTMS:      resp.Usage.TTFTMS,
+		PrefillMS:   resp.Usage.PrefillMS,
+		DecodeMS:    resp.Usage.DecodeMS,
+		DecodeTPS:   decodeTPS,
+		WallMS:      int(resp.Usage.Wall.Milliseconds()),
+	}
 }
 
 // computedTokens is what the server computed for u: its prefilled share and output when it reports reuse, else the
