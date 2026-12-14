@@ -1,6 +1,7 @@
 package proto
 
 import (
+	"encoding/json"
 	"reflect"
 	"time"
 )
@@ -22,6 +23,7 @@ const (
 	MethodDaemonStatus      = "daemon/status"
 	MethodDaemonShutdown    = "daemon/shutdown"
 	MethodUsageSummary      = "usage/summary"
+	MethodTraceGet          = "trace/get"
 	MethodPermissionRespond = "permission/respond"
 	MethodWorkspaceComplete = "workspace/complete"
 	MethodWorkspaceTrust    = "workspace/trust"
@@ -407,6 +409,17 @@ type WorkspaceTrustResult struct {
 	Config  string   `json:"config,omitempty"`
 }
 
+// TraceGetParams asks the daemon for the derived span tree of Session (proposal-cross-layer-trace, T3.3).
+type TraceGetParams struct {
+	Session SessionID `json:"session"`
+}
+
+// TraceGetResult carries the session's derived span tree as JSON (the same shape `tack trace -json` prints),
+// so the TUI and macOS app render it without recomputing from events.jsonl.
+type TraceGetResult struct {
+	Trace json.RawMessage `json:"trace"`
+}
+
 // MethodSpec gives a method's params and result types; Result is nil for a notification.
 type MethodSpec struct {
 	Params, Result reflect.Type
@@ -430,6 +443,7 @@ var Methods = map[string]MethodSpec{
 	MethodDaemonStatus:      {reflect.TypeFor[DaemonStatusParams](), reflect.TypeFor[DaemonStatusResult]()},
 	MethodDaemonShutdown:    {reflect.TypeFor[DaemonShutdownParams](), reflect.TypeFor[DaemonShutdownResult]()},
 	MethodUsageSummary:      {reflect.TypeFor[UsageSummaryParams](), reflect.TypeFor[UsageSummaryResult]()},
+	MethodTraceGet:          {reflect.TypeFor[TraceGetParams](), reflect.TypeFor[TraceGetResult]()},
 	MethodPermissionRespond: {reflect.TypeFor[PermissionRespondParams](), reflect.TypeFor[PermissionRespondResult]()},
 	MethodWorkspaceComplete: {reflect.TypeFor[WorkspaceCompleteParams](), reflect.TypeFor[WorkspaceCompleteResult]()},
 	MethodWorkspaceTrust:    {reflect.TypeFor[WorkspaceTrustParams](), reflect.TypeFor[WorkspaceTrustResult]()},

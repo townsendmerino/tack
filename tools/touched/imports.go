@@ -69,7 +69,7 @@ var tackLayers = map[string]allow{
 	"internal/core": {
 		Imports: []string{"internal/halt", "internal/loop", "internal/models", "internal/perms", "internal/proto",
 			"internal/sandbox", "internal/server", "internal/shell", "internal/snapshot", "internal/store", "internal/tools",
-			"internal/trust", "internal/usage", "internal/window"},
+			"internal/trace", "internal/trust", "internal/usage", "internal/window"},
 		Tests: []string{"internal/testgit", "internal/eval/pilot", "internal/server/goinfer/goinfertest"},
 	},
 	"internal/daemon": {

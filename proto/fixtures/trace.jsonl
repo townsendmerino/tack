@@ -1,0 +1,2 @@
+{"dir":"c2d","msg":{"jsonrpc":"2.0","id":1,"method":"trace/get","params":{"session":"s_01JATRACE00000000000000000"}}}
+{"dir":"d2c","msg":{"jsonrpc":"2.0","id":1,"result":{"trace":{"session":"s_01JATRACE00000000000000000","total_ms":120,"turns":[]}}}}
