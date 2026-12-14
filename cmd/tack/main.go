@@ -87,8 +87,7 @@ func usage(w io.Writer) {
   tack trust [-yes DIGEST] [path] show a repository's .tack/config.toml and its digest; -yes DIGEST trusts that file
   tack sessions list|show|attach|fork|export [flags] [args]
                                   list, inspect, attach to, fork, or export sessions as markdown
-  tack servers list [-config FILE]
-                                  list configured model servers
+  tack servers list|add [flags]   list or add configured model servers
   tack doctor [-workspace DIR] [-load] [-cap 2m] [-config FILE]
                                   check tack can work here: config, halt, daemon, servers, ken, instructions, sandbox, build
   tack version

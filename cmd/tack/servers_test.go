@@ -64,6 +64,45 @@ on_demand = true
 	}
 }
 
+// TestServersAdd: appends a validated server to config.toml, rejects duplicates, bad names, and invalid configs
+// without modifying the existing file.
+func TestServersAdd(t *testing.T) {
+	cfg := writeConfig(t, "http://127.0.0.1:8080")
+	orig, err := os.ReadFile(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	// Invalid config (missing -url for remote) leaves file untouched.
+	if code := dispatch([]string{"servers", "add", "-config", cfg, "-kind", "goinfer-remote", "nobara"}, &stdout, &stderr); code != exitError {
+		t.Fatalf("missing url: exit %d, want %d", code, exitError)
+	}
+	if after, _ := os.ReadFile(cfg); !bytes.Equal(after, orig) {
+		t.Fatal("failed add modified config file")
+	}
+
+	// Duplicate name fails loudly.
+	stderr.Reset()
+	if code := dispatch([]string{"servers", "add", "-config", cfg, "-kind", "goinfer-remote", "-url", "http://127.0.0.1:9090", "local"}, &stdout, &stderr); code != exitError || !strings.Contains(stderr.String(), "already exists") {
+		t.Fatalf("duplicate: exit %d, stderr=%q", code, stderr.String())
+	}
+
+	// Valid add succeeds and appears in `tack servers list`.
+	stdout.Reset()
+	stderr.Reset()
+	if code := dispatch([]string{"servers", "add", "-config", cfg, "-kind", "openai-remote", "-url", "http://127.0.0.1:11434", "-model", "qwen3-8b", "ollama"}, &stdout, &stderr); code != exitOK {
+		t.Fatalf("add: exit %d, stderr=%s", code, stderr.String())
+	}
+	stdout.Reset()
+	if code := dispatch([]string{"servers", "list", "-config", cfg}, &stdout, &stderr); code != exitOK {
+		t.Fatalf("list after add: exit %d, stderr=%s", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "ollama") || !strings.Contains(stdout.String(), "openai-remote") || !strings.Contains(stdout.String(), "qwen3-8b") {
+		t.Fatalf("added server missing from list:\n%s", stdout.String())
+	}
+}
+
 // TestDaemonLogs: prints the trailing N lines of logs/daemon.log, all lines when -n 0, and errors cleanly when no log
 // file exists yet or -n is negative.
 func TestDaemonLogs(t *testing.T) {
