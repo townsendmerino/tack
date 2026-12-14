@@ -329,6 +329,20 @@ public struct InitializeResult: Codable, Equatable, Sendable {
     }
 }
 
+public struct KVUsage: Codable, Equatable, Sendable {
+    public var reused: Int
+    public var slot: Int
+    public var match: Int
+    public var precision: String?
+
+    enum CodingKeys: String, CodingKey {
+        case reused = "reused"
+        case slot = "slot"
+        case match = "match"
+        case precision = "precision"
+    }
+}
+
 public struct MaskedResult: Codable, Equatable, Sendable {
     public var id: String
     public var stub: String
@@ -828,6 +842,7 @@ public struct Usage: Codable, Equatable, Sendable {
     public var prompt: Int
     public var reused: Int?
     public var prefilled: Int?
+    public var kv: KVUsage?
     public var output: Int
     public var queueWaitMS: Int?
     public var ttftms: Int?
@@ -843,6 +858,7 @@ public struct Usage: Codable, Equatable, Sendable {
         case prompt = "prompt"
         case reused = "reused"
         case prefilled = "prefilled"
+        case kv = "kv"
         case output = "output"
         case queueWaitMS = "queue_wait_ms"
         case ttftms = "ttft_ms"

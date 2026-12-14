@@ -116,3 +116,27 @@ func TestBuildAndWaterfall(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildAndFormatWaterfall_KVDivergence(t *testing.T) {
+	t0 := time.Date(2026, 11, 13, 10, 0, 0, 0, time.UTC)
+	reused, prefilled := 50, 70
+	evs := []proto.Event{
+		ev(t, 1, t0, proto.EvUserMessage, proto.UserMessage{Content: []proto.ContentBlock{proto.Text("check")}}),
+		ev(t, 2, t0.Add(10*time.Millisecond), proto.EvRequestSent, proto.RequestSent{Request: 1, Server: "local", Model: "m"}),
+		ev(t, 3, t0.Add(100*time.Millisecond), proto.EvUsage, proto.Usage{
+			Request: 1, Server: "local", Prompt: 120, Reused: &reused, Prefilled: &prefilled,
+			KV:     &proto.KVUsage{Reused: 50, Slot: 90, Match: 50, Precision: "f16"},
+			Output: 10, WallMS: 90,
+		}),
+		ev(t, 4, t0.Add(110*time.Millisecond), proto.EvTurnEnd, proto.TurnEnd{StopReason: proto.StopEndTurn}),
+	}
+	tr := Build("s-kv", evs, nil)
+	if len(tr.Turns) != 1 || len(tr.Turns[0].Requests) != 1 || !tr.Turns[0].Requests[0].PrefixLost {
+		t.Fatalf("expected PrefixLost from KV match<slot: %+v", tr)
+	}
+	var buf bytes.Buffer
+	FormatWaterfall(&buf, tr)
+	if !strings.Contains(buf.String(), "[prefix lost at token 50; re-prefilled 70]") {
+		t.Fatalf("waterfall missing divergence marker:\n%s", buf.String())
+	}
+}

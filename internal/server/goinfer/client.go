@@ -124,7 +124,7 @@ func (c *Client) Stream(ctx context.Context, req server.Request, onDelta func(se
 		return nil, err
 	}
 	start := c.now()
-	resp, err := c.post(ctx, "/v1/messages", streamBody(req))
+	resp, err := c.post(ctx, "/v1/messages", streamBody(req), req.RequestID)
 	if err != nil {
 		return nil, err
 	}
@@ -169,6 +169,13 @@ type wireTimings struct {
 	DecodeMS    *int `json:"decode_ms"`
 }
 
+type wireKV struct {
+	Reused    int    `json:"reused"`
+	Slot      int    `json:"slot"`
+	Match     int    `json:"match"`
+	Precision string `json:"precision"`
+}
+
 type sseEvent struct {
 	Type    string `json:"type"`
 	Index   int    `json:"index"`
@@ -200,6 +207,7 @@ type sseEvent struct {
 		CacheReadInputTokens *int `json:"cache_read_input_tokens"`
 	} `json:"usage"`
 	Timings *wireTimings `json:"timings"`
+	KV      *wireKV      `json:"kv"`
 	Error   struct {
 		Type    string `json:"type"`
 		Message string `json:"message"`
@@ -299,6 +307,14 @@ func parseStream(body io.Reader, onDelta func(server.Delta)) (*server.Response, 
 					out.Usage.DecodeMS = ev.Timings.DecodeMS
 				}
 			}
+			if ev.KV != nil {
+				out.Usage.KV = &server.KV{
+					Reused:    ev.KV.Reused,
+					Slot:      ev.KV.Slot,
+					Match:     ev.KV.Match,
+					Precision: ev.KV.Precision,
+				}
+			}
 		case "message_stop":
 			finished = true
 		case "error":
@@ -338,7 +354,7 @@ func parseStream(body io.Reader, onDelta func(server.Delta)) (*server.Response, 
 
 // CountTokens implements server.Server: POST /v1/messages/count_tokens, rendered exactly as /v1/messages would be.
 func (c *Client) CountTokens(ctx context.Context, req server.Request) (int, error) {
-	resp, err := c.post(ctx, "/v1/messages/count_tokens", toWire(req, false))
+	resp, err := c.post(ctx, "/v1/messages/count_tokens", toWire(req, false), "")
 	if err != nil {
 		return 0, err
 	}
@@ -377,7 +393,7 @@ func (c *Client) Models(ctx context.Context) ([]server.ModelInfo, error) {
 	return ms, nil
 }
 
-func (c *Client) post(ctx context.Context, path string, body any) (*http.Response, error) {
+func (c *Client) post(ctx context.Context, path string, body any, reqID string) (*http.Response, error) {
 	b, err := json.Marshal(body)
 	if err != nil {
 		return nil, err
@@ -387,6 +403,9 @@ func (c *Client) post(ctx context.Context, path string, body any) (*http.Respons
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if reqID != "" {
+		req.Header.Set("X-Request-Id", reqID)
+	}
 	c.auth(req)
 	return c.http.Do(req)
 }
