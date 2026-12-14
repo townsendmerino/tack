@@ -162,10 +162,18 @@ type sseBlock struct {
 	Input     json.RawMessage `json:"input"`
 }
 
+type wireTimings struct {
+	QueueWaitMS *int `json:"queue_wait_ms"`
+	TTFTMS      *int `json:"ttft_ms"`
+	PrefillMS   *int `json:"prefill_ms"`
+	DecodeMS    *int `json:"decode_ms"`
+}
+
 type sseEvent struct {
 	Type    string `json:"type"`
 	Index   int    `json:"index"`
 	Message struct {
+		ID    string `json:"id"`
 		Usage struct {
 			InputTokens int `json:"input_tokens"`
 		} `json:"usage"`
@@ -191,7 +199,8 @@ type sseEvent struct {
 		InputTokens          *int `json:"input_tokens"`
 		CacheReadInputTokens *int `json:"cache_read_input_tokens"`
 	} `json:"usage"`
-	Error struct {
+	Timings *wireTimings `json:"timings"`
+	Error   struct {
 		Type    string `json:"type"`
 		Message string `json:"message"`
 	} `json:"error"`
@@ -228,6 +237,9 @@ func parseStream(body io.Reader, onDelta func(server.Delta)) (*server.Response, 
 			// Pre-reuse-decided: goinfer sends this before the prefill decides how much of the prefix it reused, so
 			// it is the whole prompt and carries no cache_read_input_tokens. message_delta's usage (above) replaces
 			// this once the reuse is known, on a server new enough to report it.
+			if ev.Message.ID != "" {
+				out.ServerID = ev.Message.ID
+			}
 			out.Usage.InputTokens = ev.Message.Usage.InputTokens
 		case "content_block_start":
 			b := ev.ContentBlock
@@ -272,6 +284,20 @@ func parseStream(body io.Reader, onDelta func(server.Delta)) (*server.Response, 
 			}
 			if ev.Usage.CacheReadInputTokens != nil {
 				out.Usage.Reused = ev.Usage.CacheReadInputTokens
+			}
+			if ev.Timings != nil {
+				if ev.Timings.QueueWaitMS != nil {
+					out.Usage.QueueWaitMS = ev.Timings.QueueWaitMS
+				}
+				if ev.Timings.TTFTMS != nil {
+					out.Usage.TTFTMS = ev.Timings.TTFTMS
+				}
+				if ev.Timings.PrefillMS != nil {
+					out.Usage.PrefillMS = ev.Timings.PrefillMS
+				}
+				if ev.Timings.DecodeMS != nil {
+					out.Usage.DecodeMS = ev.Timings.DecodeMS
+				}
 			}
 		case "message_stop":
 			finished = true

@@ -95,6 +95,8 @@ type Delta struct {
 
 // Response is the finished response.
 type Response struct {
+	// ServerID is the server's own response id (e.g. "msg_…" from goinfer), empty when absent.
+	ServerID   string
 	Content    []proto.ModelBlock
 	StopReason string
 	Usage      Usage
@@ -110,6 +112,10 @@ type Usage struct {
 	InputTokens  int
 	OutputTokens int
 	Reused       *int // prompt tokens served from the cached prefix
+	QueueWaitMS  *int // time spent waiting in the server's queue
+	TTFTMS       *int // time to first token
+	PrefillMS    *int // prompt prefill duration
+	DecodeMS     *int // token decode duration
 	Wall         time.Duration
 }
 
