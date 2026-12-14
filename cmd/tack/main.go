@@ -85,8 +85,8 @@ func usage(w io.Writer) {
   tack rewind [-yes [-no-undo]] <session> [seq]
                                   list a session's checkpoints, or put the files back as they were at one
   tack trust [-yes DIGEST] [path] show a repository's .tack/config.toml and its digest; -yes DIGEST trusts that file
-  tack sessions list|show|fork|export [flags] [args]
-                                  list, inspect, fork, or export sessions as markdown
+  tack sessions list|show|attach|fork|export [flags] [args]
+                                  list, inspect, attach to, fork, or export sessions as markdown
   tack servers list [-config FILE]
                                   list configured model servers
   tack doctor [-workspace DIR] [-load] [-cap 2m] [-config FILE]

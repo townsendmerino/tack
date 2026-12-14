@@ -19,10 +19,10 @@ import (
 	"github.com/townsendmerino/tack/internal/store"
 )
 
-// sessionsCmd is `tack sessions list|show|fork|export` (DESIGN §10).
+// sessionsCmd is `tack sessions list|show|attach|fork|export` (DESIGN §10).
 func sessionsCmd(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "usage: tack sessions list|show|fork|export [flags] [args]")
+		fmt.Fprintln(stderr, "usage: tack sessions list|show|attach|fork|export [flags] [args]")
 		return exitUsage
 	}
 	sub := args[0]
@@ -31,12 +31,14 @@ func sessionsCmd(args []string, stdout, stderr io.Writer) int {
 		return sessionsListCmd(args[1:], stdout, stderr)
 	case "show":
 		return sessionsShowCmd(args[1:], stdout, stderr)
+	case "attach":
+		return sessionsAttachCmd(args[1:], stdout, stderr)
 	case "fork":
 		return sessionsForkCmd(args[1:], stdout, stderr)
 	case "export":
 		return sessionsExportCmd(args[1:], stdout, stderr)
 	default:
-		fmt.Fprintf(stderr, "tack sessions: unknown command %q; want list, show, fork or export\n", sub)
+		fmt.Fprintf(stderr, "tack sessions: unknown command %q; want list, show, attach, fork or export\n", sub)
 		return exitUsage
 	}
 }
@@ -295,6 +297,26 @@ func printSessionShow(id proto.SessionID, evs []proto.Event, stdout io.Writer) i
 		}
 	}
 	return exitOK
+}
+
+func sessionsAttachCmd(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("sessions attach", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	cfgPath := fs.String("config", "", "config file (default ~/.config/tack/config.toml)")
+	if err := fs.Parse(args); err != nil || fs.NArg() != 1 {
+		fmt.Fprintln(stderr, "usage: tack sessions attach [-config FILE] <session>")
+		return exitUsage
+	}
+	id := proto.SessionID(fs.Arg(0))
+	if !store.ValidSessionID(id) {
+		fmt.Fprintf(stderr, "tack sessions attach: %q is not a session id\n", id)
+		return exitUsage
+	}
+	if !interactive() {
+		fmt.Fprintln(stderr, "tack sessions attach: the screen needs a terminal")
+		return exitUsage
+	}
+	return runTUI(*cfgPath, "", id, stdout, stderr)
 }
 
 func sessionsForkCmd(args []string, stdout, stderr io.Writer) int {

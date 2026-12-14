@@ -128,4 +128,15 @@ func TestSessionsCommands(t *testing.T) {
 			t.Errorf("export missing %q:\n%s", want, md)
 		}
 	}
+
+	// attach validates session id and requires a terminal.
+	stdout.Reset()
+	stderr.Reset()
+	if code := dispatch([]string{"sessions", "attach", "not-an-id"}, &stdout, &stderr); code != exitUsage {
+		t.Fatalf("attach bad id: exit %d, want %d", code, exitUsage)
+	}
+	stderr.Reset()
+	if code := dispatch([]string{"sessions", "attach", "-config", cfg, string(id1)}, &stdout, &stderr); code != exitUsage || !strings.Contains(stderr.String(), "needs a terminal") {
+		t.Fatalf("attach non-tty: exit %d, err=%q", code, stderr.String())
+	}
 }
