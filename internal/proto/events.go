@@ -296,6 +296,37 @@ type ToolFinished struct {
 	// RunMS is the wall time of the tool body in milliseconds, permission wait excluded (proposal-cross-layer-trace, T0).
 	// Nil when the tool never ran (denied or cancelled before start) or in logs written before T0.
 	RunMS *int `json:"run_ms,omitempty"`
+	// Retrieval records per-stage search timing, candidate counts, index generation, and hits for search/find_related
+	// calls (proposal-cross-layer-trace, T2). Nil for non-retrieval tools or logs written before T2.
+	Retrieval *RetrievalTrace `json:"retrieval,omitempty"`
+}
+
+// RetrievalStage is one retrieval stage's wall time (milliseconds) and candidate counts.
+type RetrievalStage struct {
+	WallMS float64 `json:"wall_ms"`
+	In     int     `json:"in"`
+	Out    int     `json:"out"`
+}
+
+// RetrievalHit is a compact summary of one hit returned by a retrieval tool.
+type RetrievalHit struct {
+	Path      string  `json:"path"`
+	StartLine int     `json:"start_line"`
+	EndLine   int     `json:"end_line"`
+	Score     float64 `json:"score"`
+}
+
+// RetrievalTrace records ken's per-stage timing and structured hits for a retrieval tool call (T2).
+type RetrievalTrace struct {
+	Mode       string          `json:"mode,omitempty"`
+	Generation int64           `json:"generation,omitempty"`
+	TotalMS    float64         `json:"total_ms,omitempty"`
+	Lexical    *RetrievalStage `json:"lexical,omitempty"`
+	QueryEmbed *RetrievalStage `json:"query_embed,omitempty"`
+	Dense      *RetrievalStage `json:"dense,omitempty"`
+	Fusion     *RetrievalStage `json:"fusion,omitempty"`
+	Rerank     *RetrievalStage `json:"rerank,omitempty"`
+	Hits       []RetrievalHit  `json:"hits,omitempty"`
 }
 
 // FileAbsent is ToolFinished.After for a file that does not exist.

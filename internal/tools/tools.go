@@ -21,6 +21,7 @@ import (
 	"sync"
 
 	"github.com/townsendmerino/tack/internal/perms"
+	"github.com/townsendmerino/tack/internal/proto"
 	"github.com/townsendmerino/tack/internal/server"
 	"github.com/townsendmerino/tack/internal/shell"
 )
@@ -66,6 +67,8 @@ type Result struct {
 	// Ran and Wrote are set by bash: what the shell's own record says ran and what its redirections wrote (shell.Result).
 	Ran   []shell.Ran
 	Wrote []string
+	// Retrieval is set by search / find_related when a traced searcher ran (proposal-cross-layer-trace, T2).
+	Retrieval *proto.RetrievalTrace
 }
 
 func errorf(format string, args ...any) Result {

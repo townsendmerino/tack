@@ -140,3 +140,30 @@ func TestBuildAndFormatWaterfall_KVDivergence(t *testing.T) {
 		t.Fatalf("waterfall missing divergence marker:\n%s", buf.String())
 	}
 }
+
+func TestBuildAndFormatWaterfall_RetrievalStages(t *testing.T) {
+	t0 := time.Date(2026, 11, 13, 10, 0, 0, 0, time.UTC)
+	runMS := 4
+	evs := []proto.Event{
+		ev(t, 1, t0, proto.EvUserMessage, proto.UserMessage{Content: []proto.ContentBlock{proto.Text("find auth")}}),
+		ev(t, 2, t0.Add(10*time.Millisecond), proto.EvRequestSent, proto.RequestSent{Request: 1, Server: "local", Model: "m"}),
+		ev(t, 3, t0.Add(50*time.Millisecond), proto.EvToolCall, proto.ToolCall{ID: "tc1", Name: "search"}),
+		ev(t, 4, t0.Add(55*time.Millisecond), proto.EvToolFinished, proto.ToolFinished{
+			ID: "tc1", Outcome: proto.OutcomeOK, RunMS: &runMS,
+			Retrieval: &proto.RetrievalTrace{
+				Mode:       "bm25",
+				Generation: 2,
+				TotalMS:    1.8,
+				Lexical:    &proto.RetrievalStage{WallMS: 1.5, In: 120, Out: 5},
+				Hits:       []proto.RetrievalHit{{Path: "auth.go", StartLine: 10, EndLine: 25, Score: 4.2}},
+			},
+		}),
+		ev(t, 5, t0.Add(60*time.Millisecond), proto.EvTurnEnd, proto.TurnEnd{StopReason: proto.StopEndTurn}),
+	}
+	tr := Build("s-ret", evs, nil)
+	var buf bytes.Buffer
+	FormatWaterfall(&buf, tr)
+	if !strings.Contains(buf.String(), "search[bm25] lex 1.5ms (120→5)") {
+		t.Fatalf("waterfall missing retrieval stage trace:\n%s", buf.String())
+	}
+}
