@@ -327,8 +327,11 @@ func TestEditRunInALinkedWorktreeRequiresTrust(t *testing.T) {
 	if code := dispatch([]string{"run", "--config", cfg, "--workspace", wt, "--edit", "--json", "Commit."}, &out1, &err1); code != exitOK {
 		t.Fatalf("untrusted run exit %d\nstderr: %s\nstdout: %s", code, err1.String(), out1.String())
 	}
-	if !strings.Contains(out1.String(), "tack trust "+mainRepo) || !strings.Contains(out1.String(), "fatal: not a git repository") {
+	if !strings.Contains(out1.String(), "tack trust "+mainRepo) || !strings.Contains(out1.String(), "fatal:") || !strings.Contains(out1.String(), "[exit status 128]") {
 		t.Fatalf("untrusted linked worktree did not report notice and Seatbelt refusal:\n%s", out1.String())
+	}
+	if subj, err := gitOut(wt, "log", "-1", "--format=%s"); err != nil || subj != "init" {
+		t.Fatalf("untrusted worktree HEAD subject = %q, %v; want %q", subj, err, "init")
 	}
 
 	if err := trust.Open(state).Trust(mainRepo, "", time.Now()); err != nil {
