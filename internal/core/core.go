@@ -133,6 +133,11 @@ type Options struct {
 	ConfigStale func() string
 	// Profile is the [run] profile the config applied, for daemon/status; display only. A daemon sets it.
 	Profile string
+	// IndexIdle is how long a workspace's in-memory search, symbol and completion indexes stay open after its last
+	// turn ends before Tick closes them; 0 or negative keeps them open until Close. A workspace whose directory is
+	// gone is closed at the end of its turn (or on Tick) without waiting. Now is its clock (time.Now when nil).
+	IndexIdle time.Duration
+	Now       func() time.Time
 	// BuildAfterEdit builds the package of each .go file an auto-mode session edits or writes, in its shell, and appends the
 	// errors to the result (loop.Config.BuildAfterEdit).
 	BuildAfterEdit bool
@@ -230,10 +235,12 @@ type Core struct {
 	mu         sync.Mutex
 	sessions   map[proto.SessionID]*session
 	sources    map[string]models.Source
-	searchers  map[string]tools.Searcher   // by workspace root
-	retrievers map[string]tools.Searcher   // by workspace root (Options.OpenRetrieve)
+	searchers  map[string]*managedSearcher // by workspace root
+	retrievers map[string]*managedSearcher // by workspace root (Options.OpenRetrieve)
 	spans      map[string]*lazySpans       // by workspace root (Options.OpenSpans)
 	completers map[string]*tools.Completer // by workspace root (workspace/complete)
+	rootTurns  map[string]int              // active turns per workspace root
+	rootActive map[string]time.Time        // last turn or index activity per workspace root
 	halted     *proto.DaemonHalted         // non-nil while tack is halted: no new turns
 	draining   bool                        // Drain has begun: no new turns
 	children   map[*loop.Session]bool      // the subagents running now (Core.subagent): a Drain reaches them too
@@ -313,7 +320,9 @@ type subscriber struct {
 // New returns a Core whose turns run under ctx.
 func New(ctx context.Context, opt Options) *Core {
 	return &Core{opt: opt, ctx: ctx, sessions: map[proto.SessionID]*session{}, sources: map[string]models.Source{},
-		searchers: map[string]tools.Searcher{}, retrievers: map[string]tools.Searcher{}, spans: map[string]*lazySpans{}, completers: map[string]*tools.Completer{}, children: map[*loop.Session]bool{}, started: time.Now()}
+		searchers: map[string]*managedSearcher{}, retrievers: map[string]*managedSearcher{}, spans: map[string]*lazySpans{},
+		completers: map[string]*tools.Completer{}, rootTurns: map[string]int{}, rootActive: map[string]time.Time{},
+		children: map[*loop.Session]bool{}, started: time.Now()}
 }
 
 // Close releases the model sources (a supervised child is stopped), each session's edit kit, and each session's log, so
@@ -333,14 +342,10 @@ func (c *Core) Close() error {
 		errs = append(errs, s.Close())
 	}
 	for _, s := range c.searchers {
-		if cl, ok := s.(io.Closer); ok {
-			errs = append(errs, cl.Close())
-		}
+		errs = append(errs, s.Close())
 	}
 	for _, s := range c.retrievers {
-		if cl, ok := s.(io.Closer); ok {
-			errs = append(errs, cl.Close())
-		}
+		errs = append(errs, s.Close())
 	}
 	for _, l := range c.spans {
 		errs = append(errs, l.Close())
@@ -356,7 +361,9 @@ func (c *Core) Close() error {
 			errs = append(errs, halt.Unregister(c.opt.HaltDir, string(id)))
 		}
 	}
-	c.sessions, c.sources, c.searchers, c.retrievers, c.spans = map[proto.SessionID]*session{}, map[string]models.Source{}, map[string]tools.Searcher{}, map[string]tools.Searcher{}, map[string]*lazySpans{}
+	c.sessions, c.sources = map[proto.SessionID]*session{}, map[string]models.Source{}
+	c.searchers, c.retrievers, c.spans = map[string]*managedSearcher{}, map[string]*managedSearcher{}, map[string]*lazySpans{}
+	c.completers, c.rootTurns, c.rootActive = map[string]*tools.Completer{}, map[string]int{}, map[string]time.Time{}
 	return errors.Join(errs...)
 }
 
@@ -1004,9 +1011,17 @@ func (c *Core) build(id proto.SessionID, log *store.Log, ws *tools.Workspace, cr
 	if err != nil {
 		return nil, err
 	}
-	searcher, err := c.searcher(ws.Root())
+	ms, err := c.searcher(ws.Root())
 	if err != nil {
 		return nil, fmt.Errorf("ken: %w", err)
+	}
+	var (
+		searcher      tools.Searcher
+		symbols       tools.Symbols
+		sectionSearch window.SectionSearcher
+	)
+	if ms != nil {
+		searcher, symbols, sectionSearch = ms, ms.symbols(), ms.sections()
 	}
 	retrieve := searcher // what re-retrieval searches: ken's engine, or without it an index of its own
 	if retrieve == nil && c.opt.SummaryRetrieve > 0 && c.opt.OpenRetrieve != nil {
@@ -1040,7 +1055,6 @@ func (c *Core) build(id proto.SessionID, log *store.Log, ws *tools.Workspace, cr
 	if c.opt.RepoMap && c.opt.OpenRepoMap != nil && !prompted {
 		s.mapRoot = ws.Root()
 	}
-	symbols, _ := searcher.(tools.Symbols)
 	var ownLog tools.HistoryReader // the history tool's source: this session's own log, and no other (Options.History)
 	if c.opt.History {
 		ownLog = func() ([]proto.Event, error) { return c.opt.Store.Events(id, 0) }
@@ -1176,7 +1190,7 @@ func (c *Core) build(id proto.SessionID, log *store.Log, ws *tools.Workspace, cr
 				}
 				loads, wholeFile = append(loads, in), in.Whole()
 				s.sections = in
-				s.sectionSearch, _ = searcher.(window.SectionSearcher)
+				s.sectionSearch = sectionSearch
 			}
 		}
 		if know != nil && prompted {
@@ -1392,6 +1406,14 @@ func (c *Core) prompt(p proto.SessionPromptParams) (any, *proto.Error) {
 			return proto.SessionPromptResult{Followup: id}, nil
 		}
 	}
+	// Hold the workspace root across pre-prompt index work and the running turn so an idle sweep never closes it mid-turn.
+	c.holdRoot(s.root)
+	turnStarted := false
+	defer func() {
+		if !turnStarted {
+			c.releaseRoot(s.root)
+		}
+	}()
 	// The injection is built before any lock is taken: opening ken's index takes seconds.
 	s.mu.Lock()
 	injectRoot, mapRoot := "", ""
@@ -1542,7 +1564,9 @@ func (c *Core) prompt(p proto.SessionPromptParams) (any, *proto.Error) {
 			s.emit(ev)
 		}
 	})
+	turnStarted = true
 	go func() {
+		defer c.releaseRoot(s.root)
 		stop, _ := s.loop.Run(tctx)
 		cancel(nil)
 		// A turn whose turn.end was recorded was freed as it went out (emitTurn), and the next turn may already be running.
@@ -1589,36 +1613,46 @@ func (c *Core) refusesTurns(s *session) *proto.Error {
 }
 
 // searcher returns the root's search engine, opening it on first use; nil when ken is not configured.
-func (c *Core) searcher(root string) (tools.Searcher, error) {
+func (c *Core) searcher(root string) (*managedSearcher, error) {
 	if c.opt.OpenSearcher == nil {
 		return nil, nil
 	}
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	if s, ok := c.searchers[root]; ok {
-		return s, nil
+	if c.closed {
+		c.mu.Unlock()
+		return nil, ErrClosed
 	}
-	s, err := c.opt.OpenSearcher(c.ctx, root)
-	if err != nil {
+	c.rootActive[root] = c.now()
+	m, ok := c.searchers[root]
+	if !ok {
+		m = newManagedSearcher(c.ctx, root, c.opt.OpenSearcher, c.now)
+		c.searchers[root] = m
+	}
+	c.mu.Unlock()
+	if err := m.ensureOpen(); err != nil {
 		return nil, err
 	}
-	c.searchers[root] = s
-	return s, nil
+	return m, nil
 }
 
 // retriever returns the root's index for re-retrieval alone (Options.OpenRetrieve), opening it on first use.
 func (c *Core) retriever(root string) (tools.Searcher, error) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	if s, ok := c.retrievers[root]; ok {
-		return s, nil
+	if c.closed {
+		c.mu.Unlock()
+		return nil, ErrClosed
 	}
-	s, err := c.opt.OpenRetrieve(c.ctx, root)
-	if err != nil {
+	c.rootActive[root] = c.now()
+	m, ok := c.retrievers[root]
+	if !ok {
+		m = newManagedSearcher(c.ctx, root, c.opt.OpenRetrieve, c.now)
+		c.retrievers[root] = m
+	}
+	c.mu.Unlock()
+	if err := m.ensureOpen(); err != nil {
 		return nil, err
 	}
-	c.retrievers[root] = s
-	return s, nil
+	return m, nil
 }
 
 // Halt cancels every running turn, each recording daemon.halted, and refuses new turns until Resume (DESIGN §6.6).
@@ -1794,9 +1828,10 @@ func (c *Core) currentSymbol(root string, symbols tools.Symbols) tools.Symbols {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.rootActive[root] = c.now()
 	l, ok := c.spans[root]
 	if !ok {
-		l = &lazySpans{root: root, open: c.opt.OpenSpans}
+		l = &lazySpans{root: root, open: c.opt.OpenSpans, now: c.now}
 		c.spans[root] = l
 	}
 	return l

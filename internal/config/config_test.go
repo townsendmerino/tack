@@ -109,15 +109,23 @@ func TestKenSection(t *testing.T) {
 		t.Fatalf("no [ken]: %+v, %v", c.Ken, err)
 	}
 	c, err = load(t, base+"[ken]\nmodel_dir = \"/m/ken\"\n")
-	if err != nil || c.Ken.Mode != "hybrid" || c.Ken.ModelDir != "/m/ken" {
+	if err != nil || c.Ken.Mode != "hybrid" || c.Ken.ModelDir != "/m/ken" || c.Ken.DenseRetriever != "flat-i8" {
 		t.Fatalf("[ken]: %+v, %v", c.Ken, err)
 	}
-	if c, err = load(t, base+"[ken]\nmode = \"bm25\"\n"); err != nil || c.Ken.ModelDir != "" {
-		t.Fatalf("bm25 needs no model: %+v, %v", c.Ken, err)
+	for _, dr := range []string{"flat", "flat-i8", "flat-binary-i8"} {
+		c, err = load(t, base+"[ken]\nmodel_dir = \"/m/ken\"\ndense_retriever = \""+dr+"\"\n")
+		if err != nil || c.Ken.DenseRetriever != dr {
+			t.Fatalf("dense_retriever %q: %+v, %v", dr, c.Ken, err)
+		}
+	}
+	if c, err = load(t, base+"[ken]\nmode = \"bm25\"\n"); err != nil || c.Ken.ModelDir != "" || c.Ken.DenseRetriever != "" {
+		t.Fatalf("bm25 needs no model or dense store: %+v, %v", c.Ken, err)
 	}
 	for body, want := range map[string]string{
 		"[ken]\n":                   "model_dir is required",
 		"[ken]\nmode = \"fuzzy\"\n": "ken.mode",
+		"[ken]\nmodel_dir = \"/m/ken\"\ndense_retriever = \"hnsw\"\n": "ken.dense_retriever",
+		"[ken]\nmode = \"bm25\"\ndense_retriever = \"hnsw\"\n":        "ken.dense_retriever",
 	} {
 		if _, err := load(t, base+body); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%q: %v, want %q", body, err, want)
@@ -220,22 +228,27 @@ func TestSnapshotSettings(t *testing.T) {
 	}
 }
 
-// TestDaemonSettings: [daemon] shutdown_grace defaults to 10s when absent, is read as a duration, may be 0s (cancel
-// running turns at once: an explicit zero is kept, not taken for absent), and may not be negative.
+// TestDaemonSettings: [daemon] shutdown_grace defaults to 10s and index_idle to 15m when absent; both are read as
+// durations, may be 0s (an explicit zero is kept, not taken for absent), and may not be negative.
 func TestDaemonSettings(t *testing.T) {
 	const server = "[servers.a]\nkind = \"goinfer-remote\"\nurl = \"http://x\"\n"
 	c, err := load(t, server)
-	if err != nil || c.Daemon.ShutdownGrace.Duration != 10*time.Second {
-		t.Fatalf("default: %+v, %v; want a 10s grace", c, err)
+	if err != nil || c.Daemon.ShutdownGrace.Duration != 10*time.Second || c.Daemon.IndexIdle.Duration != 15*time.Minute {
+		t.Fatalf("default: %+v, %v; want 10s grace and 15m index_idle", c, err)
 	}
-	if c, err = load(t, server+"[daemon]\nshutdown_grace = \"3s\"\n"); err != nil || c.Daemon.ShutdownGrace.Duration != 3*time.Second {
-		t.Fatalf("set: %+v, %v; want 3s", c, err)
+	if c, err = load(t, server+"[daemon]\nshutdown_grace = \"3s\"\nindex_idle = \"2m\"\n"); err != nil ||
+		c.Daemon.ShutdownGrace.Duration != 3*time.Second || c.Daemon.IndexIdle.Duration != 2*time.Minute {
+		t.Fatalf("set: %+v, %v; want 3s and 2m", c, err)
 	}
-	if c, err = load(t, server+"[daemon]\nshutdown_grace = \"0s\"\n"); err != nil || c.Daemon.ShutdownGrace.Duration != 0 {
+	if c, err = load(t, server+"[daemon]\nshutdown_grace = \"0s\"\nindex_idle = \"0s\"\n"); err != nil ||
+		c.Daemon.ShutdownGrace.Duration != 0 || c.Daemon.IndexIdle.Duration != 0 {
 		t.Fatalf("0s: %+v, %v; want 0, as written", c.Daemon, err)
 	}
 	if _, err = load(t, server+"[daemon]\nshutdown_grace = \"-1s\"\n"); err == nil || !strings.Contains(err.Error(), "shutdown_grace") {
-		t.Fatalf("negative: %v, want refused", err)
+		t.Fatalf("negative shutdown_grace: %v, want refused", err)
+	}
+	if _, err = load(t, server+"[daemon]\nindex_idle = \"-1s\"\n"); err == nil || !strings.Contains(err.Error(), "index_idle") {
+		t.Fatalf("negative index_idle: %v, want refused", err)
 	}
 }
 

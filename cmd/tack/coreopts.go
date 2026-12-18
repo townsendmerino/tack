@@ -17,13 +17,19 @@ import (
 	"github.com/townsendmerino/tack/internal/store"
 	"github.com/townsendmerino/tack/internal/tools"
 	"github.com/townsendmerino/tack/internal/trust"
-	"github.com/townsendmerino/tack/internal/window"
 )
 
 // coreOptions is the core's options from the config, as tack run and the daemon both make them: the store, the named
 // server's source and sampling, the budgets and every [run] setting, ken, and halt's sweep. hc, when not nil, carries
 // the model requests. Each caller adds what is its own (instructions, the edit kit, the token).
 func coreOptions(cfg *config.Config, name, stateDir string, st *store.Store, hc *http.Client, stderr io.Writer) core.Options {
+	bm25 := newBM25Pool(func(ctx context.Context, root, setting string) (bm25Engine, error) {
+		return openBM25(ctx, root, setting, stderr)
+	})
+	return coreOptionsWithBM25(cfg, name, stateDir, st, hc, stderr, bm25)
+}
+
+func coreOptionsWithBM25(cfg *config.Config, name, stateDir string, st *store.Store, hc *http.Client, stderr io.Writer, bm25 *bm25Pool) core.Options {
 	var servers []string
 	for n := range cfg.Servers {
 		servers = append(servers, "goinfer@"+n)
@@ -64,34 +70,18 @@ func coreOptions(cfg *config.Config, name, stateDir string, st *store.Store, hc 
 		// One-shot: build (or load the snapshot of) the index, no watcher. The daemon will watch.
 		opts.OpenSearcher = func(ctx context.Context, root string) (tools.Searcher, error) {
 			fmt.Fprintf(stderr, "tack: opening ken (%s) over %s\n", k.Mode, root)
-			return kensearch.Open(ctx, root, kensearch.Options{Mode: k.Mode, ModelDir: k.ModelDir, Snapshot: true, Log: stderr})
+			return kensearch.Open(ctx, root, kensearch.Options{Mode: k.Mode, ModelDir: k.ModelDir,
+				DenseRetriever: k.DenseRetriever, Snapshot: true, Log: stderr})
 		}
 	}
 	if cfg.Run.CurrentSymbol && cfg.Ken == nil {
 		// The spans alone, for current_symbol: bm25 needs no model, and no snapshot leaves the workspace as it was.
-		opts.OpenSpans = func(ctx context.Context, root string) (tools.Symbols, error) {
-			start := time.Now()
-			s, err := kensearch.Open(ctx, root, kensearch.Options{Mode: "bm25", Log: stderr})
-			if err != nil {
-				fmt.Fprintf(stderr, "tack: current_symbol: opening ken (bm25) over %s: %v\n", root, err)
-				return nil, err
-			}
-			fmt.Fprintf(stderr, "tack: current_symbol: opened ken (bm25) over %s in %s\n", root, time.Since(start).Round(time.Millisecond))
-			return s, nil
-		}
+		opts.OpenSpans = bm25.openSpans
 	}
-	if cfg.Run.InjectContext {
-		opts.OpenInject = injectOpener(stderr)
-	}
+	opts.OpenInject = bm25.openInject
 	if cfg.Run.RepoMap {
 		// The map's own index, as inject_context's: bm25, no tool, no snapshot.
-		opts.OpenRepoMap = func(ctx context.Context, root string) (window.MapIndex, error) {
-			s, err := openBM25(ctx, root, "repo_map", stderr)
-			if err != nil {
-				return nil, err
-			}
-			return s, nil
-		}
+		opts.OpenRepoMap = bm25.openRepoMap
 	}
 	opts.Sweep, opts.HaltDir = sweepTarget, stateDir
 	opts.Trust = trust.Open(stateDir) // the owner's grants of trust in repositories' own configuration (tack trust)
@@ -103,13 +93,7 @@ func coreOptions(cfg *config.Config, name, stateDir string, st *store.Store, hc 
 		if cfg.Ken == nil {
 			// Re-retrieval's own index, as inject_context's: bm25, no tool, no snapshot. Without it there is no Searcher, and
 			// summary_retrieve would do nothing: C12's arm C would run as B (calibration §18).
-			opts.OpenRetrieve = func(ctx context.Context, root string) (tools.Searcher, error) {
-				s, err := openBM25(ctx, root, "summary_retrieve", stderr)
-				if err != nil {
-					return nil, err
-				}
-				return s, nil
-			}
+			opts.OpenRetrieve = bm25.openRetrieve
 		}
 	}
 	if cfg.Run.Subagents {
@@ -127,20 +111,9 @@ func openBM25(ctx context.Context, root, setting string, stderr io.Writer) (*ken
 	start := time.Now()
 	s, err := kensearch.Open(ctx, root, kensearch.Options{Mode: "bm25", Log: stderr})
 	if err != nil {
+		fmt.Fprintf(stderr, "tack: %s: opening ken (bm25) over %s: %v\n", setting, root, err)
 		return nil, err
 	}
 	fmt.Fprintf(stderr, "tack: %s: opened ken (bm25) over %s in %s\n", setting, root, time.Since(start).Round(time.Millisecond))
 	return s, nil
-}
-
-// injectOpener opens the index inject_context asks, over a workspace root: its own, in bm25 mode, which needs no model,
-// adds no tool, and takes no snapshot, so the workspace stays as it was.
-func injectOpener(stderr io.Writer) func(ctx context.Context, root string) (window.InjectIndex, error) {
-	return func(ctx context.Context, root string) (window.InjectIndex, error) {
-		s, err := openBM25(ctx, root, "inject_context", stderr)
-		if err != nil {
-			return nil, err
-		}
-		return s, nil
-	}
 }

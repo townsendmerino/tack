@@ -103,8 +103,9 @@ func unprivileged(method string) *proto.Error {
 		Message: method + " needs the client token: connect as an unsandboxed client that reads client.token"}
 }
 
-// Tick applies the idle rules of every model source the Core holds that has them (models.Ticker): a supervised child
-// unloads its model, and later exits, after its idle times (DESIGN §8.1). A daemon calls it periodically.
+// Tick applies the idle rules of every model source the Core holds that has them (models.Ticker: a supervised child
+// unloads its model, and later exits, after its idle times; DESIGN §8.1) and closes workspace indexes whose directory
+// is gone or that have been idle past Options.IndexIdle. A daemon calls it periodically.
 func (c *Core) Tick(ctx context.Context) error {
 	c.mu.Lock()
 	var ts []models.Ticker
@@ -118,6 +119,7 @@ func (c *Core) Tick(ctx context.Context) error {
 	for _, t := range ts {
 		errs = append(errs, t.Tick(ctx))
 	}
+	errs = append(errs, c.sweepIndexes())
 	return errors.Join(errs...)
 }
 

@@ -23,6 +23,7 @@ func (c *Core) complete(p proto.WorkspaceCompleteParams) (any, *proto.Error) {
 	}
 	limit = min(limit, completeMaxLimit)
 	c.mu.Lock()
+	c.rootActive[s.root] = c.now()
 	cp, ok := c.completers[s.root]
 	if !ok {
 		ws, err := tools.NewWorkspace(s.root)
