@@ -1001,7 +1001,8 @@ tool-use smoke set compares this merged set against the split one before it is f
     `sparse-checkout`), `objects/info/alternates` and `http-alternates`, all of `modules/` (a submodule's config, `commondir`,
     `info/`, hooks and alternates redirect too), `remotes/` and `branches/` (where the owner's later push goes), `rebase-merge/`,
     `rebase-apply/` and `sequencer/` (a todo's `exec` lines run on the owner's `rebase --continue`), the parents `objects/`, `objects/info/`, `worktrees/` and `worktrees/<n>/` themselves (a rename of a parent gets past a rule that names only a file in it: move `objects/info` away, plant `alternates`, move it back; git writes `objects/<xx>/` and never renames these), `worktrees/*/commondir`,
-    `gitdir` and `config.worktree`, and the `.git` entry itself at any depth (so a gitfile naming a
+    `gitdir` and `config.worktree`, per-worktree `hooks/`, `info/`, `rebase-merge/`, `rebase-apply/` and `sequencer/`,
+    and the `.git` entry itself at any depth (so a gitfile naming a
     `gitdir:` a command wrote cannot be made or swapped in). `index`, `objects/` (but not `objects/info/alternates`), `refs/`,
     `HEAD`, `logs/`, `packed-refs`, `ORIG_HEAD`, `FETCH_HEAD` and `COMMIT_EDITMSG` stay writable. Not covered: the directory
     `core.hooksPath` names when it is under `.git` (the profile does not read the config; the config is denied to commands, so
@@ -1010,7 +1011,15 @@ tool-use smoke set compares this merged set against the split one before it is f
     `core.hooksPath`), and protecting that directory is a decision not yet taken.
     Also writable by design: the index, whose assume-unchanged and skip-worktree bits can hide an edit from the owner's
     `git diff`, and gitlink (160000) entries, which make the owner's `git status` recurse into a directory. A linked worktree
-    whose gitdir is outside the workspace cannot add or commit in the sandbox, since that directory is not writable. A route
+    whose `gitdir` is outside the workspace gets read access to its common `.git` directory and write access only to its own
+    `<common>/worktrees/<name>` entry and `<common>`'s `objects/`, `refs/`, `logs/refs/` and `packed-refs` (with
+    `sandbox.gitDirRedirects` applied to `<common>`, while the parent working tree, `<common>/index`, `<common>/HEAD` and
+    sibling worktrees stay isolated) only when `<common>/worktrees/<name>/gitdir` points back to `<workspace>/.git` and the
+    owner holds a current `tack trust` grant (`internal/trust/trust.go:Store.Trusted`) for the worktree or for `<common>`'s
+    parent working tree when the worktree itself carries no untrusted `.tack/config.toml`
+    (`cmd/tack/worktree.go:linkedWorktreeGit`, `internal/sandbox/sandbox.go:Config`). Without both, the external `.git`
+    directory is neither readable nor writable ("Content never grants anything") and the first turn notes the `tack trust`
+    command. A route
     the profile cannot see by path: renaming into the workspace a directory that holds a ready-made `.git` (a rename is checked
     by its destination only, never by what the moved directory holds), or a symlink to one (a link is checked by its own name,
     not its target). macOS CI showed both get through, so the profile denies the source instead: no `.git` (any letter case,
@@ -2182,7 +2191,12 @@ so it holds goinfer's timing lock exclusive, not shared as the brief said.
 internal packages are for ken's own binaries; tack does not touch them, so ken stays free to change what sits behind
 them. Two consequences of ken's defaults: the tree-sitter chunker is registered by the importing binary (`tackd` must
 import it, as `ken` and `ken-mcp` do), and `ModelDir` defaults to `~/.ken/model`, so the app passes the bundled model's
-path in `Contents/Resources/` (§11.11).
+path in `Contents/Resources/` (§11.11). In `[ken]`, `dense_retriever` defaults to `"flat-i8"` for vector modes
+(`internal/config.Ken`, `internal/kensearch.Options.DenseRetriever`, K17); when `[ken]` is absent, internal BM25
+consumers (`current_symbol`, `summary_retrieve`, `inject_context`, `repo_map`) share one ref-counted BM25 engine per
+workspace root (`cmd/tack/bm25.go:bm25Pool`); and the daemon closes cached workspace engines and `@`-completers once no
+turn is running and either `[daemon] index_idle` (default `15m`) has elapsed or the workspace directory is gone,
+reopening on demand if an existing session prompts again (`internal/core/indexes.go:managedSearcher`, `Core.Tick`).
 
 ---
 
@@ -2343,7 +2357,11 @@ run faster; the app's review loop is the part more agent throughput does not com
 
 Through P5 that is roughly 23–32 weeks. **Worktree-parallel sessions** — each session in its own `git worktree`, merged
 back through the Changes tab, as the Codex app does — sit in P5 but can move earlier if one writing session per workspace
-chafes. On one local model, parallel sessions share one decoder, so worktrees buy isolation more than speed.
+chafes. On one local model, parallel sessions share one decoder, so worktrees buy isolation more than speed (`N = 2–3`
+active worktrees, not `10`). Cross-worktree `ken` index sharing waits for P5 behind a 1-screen memory gate at `N = 1, 2,
+3` active `flat-i8` worktrees of `goinfer`: any shared-base + dirty-file overlay in `ken/engine` must save resident
+memory already at `N = 2` (avoiding retention overhead that loses at low checkout counts) and keep single-file `Refresh`
+under `2,000 ms`.
 
 ### 16.1 Where the build stands (2026-11-30)
 

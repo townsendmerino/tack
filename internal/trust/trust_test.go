@@ -161,3 +161,39 @@ func TestARepositoryCannotDeclareVerification(t *testing.T) {
 		}
 	}
 }
+
+// TestTrustedRequiresAnExplicitCurrentGrant: unlike Check (which needs no grant when there is no .tack/config.toml),
+// Trusted requires an explicit recorded grant whose digest matches the repository's current .tack/config.toml ("" when
+// absent).
+func TestTrustedRequiresAnExplicitCurrentGrant(t *testing.T) {
+	st := Open(t.TempDir())
+	bare := repoWith(t, "")
+	if (*Store)(nil).Trusted(bare) || st.Trusted(bare) {
+		t.Fatal("a repository with no grant reported Trusted")
+	}
+	if err := st.Trust(bare, "", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if !st.Trusted(bare) {
+		t.Fatal("an explicit grant for a repository without .tack/config.toml was not Trusted")
+	}
+	os.MkdirAll(filepath.Join(bare, ".tack"), 0o755)
+	os.WriteFile(filepath.Join(bare, ConfigPath), []byte("[commands]\nenv = [\"CI\"]\n"), 0o644)
+	if st.Trusted(bare) {
+		t.Fatal("a file added after a empty-digest grant remained Trusted")
+	}
+	_, digest, err := ReadRepo(bare)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Trust(bare, digest, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if !st.Trusted(bare) {
+		t.Fatal("a matching config digest grant was not Trusted")
+	}
+	os.WriteFile(filepath.Join(bare, ConfigPath), []byte("not = \"allowed\"\n"), 0o644)
+	if st.Trusted(bare) {
+		t.Fatal("a modified invalid config remained Trusted")
+	}
+}

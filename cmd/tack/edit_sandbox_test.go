@@ -13,9 +13,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/townsendmerino/tack/internal/proto"
 	"github.com/townsendmerino/tack/internal/server/goinfer/goinfertest"
+	"github.com/townsendmerino/tack/internal/trust"
 )
 
 // TestEditRunInTheSandbox: tack run --edit, end to end on macOS. A scripted model writes a file, runs go test through
@@ -291,5 +293,55 @@ func TestSnapshotsOffInTheSandbox(t *testing.T) {
 	}
 	if !strings.Contains(stdout.String(), "without a snapshot") {
 		t.Errorf("no reason in %s", stdout.String())
+	}
+}
+
+// TestEditRunInALinkedWorktreeRequiresTrust: end to end on macOS under Seatbelt. Before tack trust, a linked worktree's
+// external common .git directory stays out of reach (git add fails with Operation not permitted, and the turn notes the
+// tack trust command); once the parent repository is trusted, git add, git commit and go test succeed in the worktree.
+func TestEditRunInALinkedWorktreeRequiresTrust(t *testing.T) {
+	mainRepo, wt := makeRepoWithWorktree(t)
+	mainRepo, _ = filepath.EvalSymlinks(mainRepo)
+	wt, _ = filepath.EvalSymlinks(wt)
+	os.WriteFile(filepath.Join(wt, "go.mod"), []byte("module a\n\ngo 1.27\n"), 0o644)
+	os.WriteFile(filepath.Join(wt, "a_test.go"), []byte("package a\n\nimport \"testing\"\n\nfunc TestOK(t *testing.T) {}\n"), 0o644)
+
+	gitCommitCmd := `GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t git add go.mod a_test.go && GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t git commit -q -m "wt" && go test ./... && echo "// touched" >> a.go`
+	script := goinfertest.NewScripted("m", 32768,
+		goinfertest.Calls("", "b1", "bash", `{"command":`+fmt.Sprintf("%q", gitCommitCmd)+`}`),
+		goinfertest.Calls("", "d1", "done", `{"reason":"untrusted"}`),
+		goinfertest.Calls("", "b2", "bash", `{"command":`+fmt.Sprintf("%q", gitCommitCmd)+`}`),
+		goinfertest.Calls("", "d2", "done", `{"reason":"trusted"}`))
+	ts := httptest.NewServer(script)
+	defer ts.Close()
+	cfg := writeConfig(t, ts.URL)
+	state := filepath.Join(filepath.Dir(cfg), "state")
+	f, err := os.OpenFile(cfg, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.WriteString("snapshots = false\n")
+	f.Close()
+
+	var out1, err1 bytes.Buffer
+	if code := dispatch([]string{"run", "--config", cfg, "--workspace", wt, "--edit", "--json", "Commit."}, &out1, &err1); code != exitOK {
+		t.Fatalf("untrusted run exit %d\nstderr: %s\nstdout: %s", code, err1.String(), out1.String())
+	}
+	if !strings.Contains(out1.String(), "tack trust "+mainRepo) || !strings.Contains(out1.String(), "fatal: not a git repository") {
+		t.Fatalf("untrusted linked worktree did not report notice and Seatbelt refusal:\n%s", out1.String())
+	}
+
+	if err := trust.Open(state).Trust(mainRepo, "", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	var out2, err2 bytes.Buffer
+	if code := dispatch([]string{"run", "--config", cfg, "--workspace", wt, "--edit", "--json", "Commit."}, &out2, &err2); code != exitOK {
+		t.Fatalf("trusted run exit %d\nstderr: %s\nstdout: %s", code, err2.String(), out2.String())
+	}
+	if strings.Contains(out2.String(), "Operation not permitted") || strings.Contains(out2.String(), "fatal:") || !strings.Contains(out2.String(), `"outcome":"ok","result":"ok`) {
+		t.Fatalf("trusted linked worktree failed git commit or go test:\n%s", out2.String())
+	}
+	if subj, err := gitOut(wt, "log", "-1", "--format=%s"); err != nil || subj != "wt" {
+		t.Fatalf("worktree HEAD subject = %q, %v; want %q", subj, err, "wt")
 	}
 }

@@ -30,7 +30,7 @@ func readLines(c Config) []string {
 	for _, p := range systemRead {
 		add("subpath", p)
 	}
-	for _, p := range []string{c.Workspace, c.Temp, c.GoCache} {
+	for _, p := range []string{c.Workspace, c.GitCommonDir, c.Temp, c.GoCache} {
 		if p != "" {
 			add("subpath", p)
 		}

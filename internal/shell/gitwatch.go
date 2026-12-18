@@ -31,7 +31,10 @@ func nestedGits(root string) (found map[string]bool, ok bool) {
 			return errTooLarge
 		}
 		if p == rootGit {
-			return filepath.SkipDir
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
 		}
 		if strings.EqualFold(d.Name(), ".git") && p != root {
 			found[p] = true

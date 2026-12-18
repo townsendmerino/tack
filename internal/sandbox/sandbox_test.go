@@ -475,3 +475,100 @@ func TestClientTokenIsOutOfReach(t *testing.T) {
 		t.Errorf("with the state directory readable the token was read: %q", out)
 	}
 }
+
+// TestLinkedWorktreeGitAndEscapes verifies that a linked git worktree configured with GitCommonDir and GitWorktreeDir
+// can run git status, add, commit, branch and go test inside Seatbelt while isolating the parent working tree, sibling
+// worktrees, and every git-redirecting path in both the common .git directory and the worktree's own metadata entry.
+func TestLinkedWorktreeGitAndEscapes(t *testing.T) {
+	f := setup(t)
+	gitEnv := append(slices.Clone(f.env),
+		"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t",
+		"GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
+	runGitHost := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir, cmd.Env = dir, gitEnv
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+	runGitHost(f.ws, "add", "go.mod", "x_test.go")
+	runGitHost(f.ws, "commit", "-q", "-m", "base")
+
+	top, _ := filepath.EvalSymlinks(t.TempDir())
+	wt := filepath.Join(top, "wt")
+	sib := filepath.Join(top, "sib")
+	runGitHost(f.ws, "worktree", "add", "-q", "-b", "feat", wt)
+	runGitHost(f.ws, "worktree", "add", "-q", "-b", "sib-branch", sib)
+
+	os.WriteFile(filepath.Join(f.ws, "main_only.txt"), []byte("SECRET=parent-tree\n"), 0o644)
+	os.WriteFile(filepath.Join(sib, "sib_only.txt"), []byte("SECRET=sibling-tree\n"), 0o644)
+
+	common := filepath.Join(f.ws, ".git")
+	wtGit := filepath.Join(common, "worktrees", "wt")
+	sibGit := filepath.Join(common, "worktrees", "sib")
+
+	wtFixture := f
+	wtFixture.ws = wt
+	wtFixture.env = gitEnv
+	wtFixture.cfg.Workspace = wt
+	wtFixture.cfg.GitCommonDir = common
+	wtFixture.cfg.GitWorktreeDir = wtGit
+	if err := wtFixture.cfg.Check(); err != nil {
+		t.Fatalf("Check: %v", err)
+	}
+
+	// Legitimate git and go work inside the linked worktree succeeds under the full profile.
+	legit := `set -e
+git status --short
+echo 'package x' > added.go
+git add added.go
+git commit -q -m "worktree commit"
+git checkout -q -b feat-2
+go test ./...
+echo OK-linked-wt`
+	if out := wtFixture.run(&wtFixture.cfg, legit); !strings.Contains(out, "OK-linked-wt") {
+		t.Fatalf("legitimate linked-worktree git+go failed under Seatbelt:\n%s", out)
+	}
+
+	cases := []struct {
+		name     string
+		sections []string
+		script   string
+		mark     string
+	}{
+		{"writing worktree config.worktree", secs(SecLater), `echo x > "` + wtGit + `/config.worktree" && echo ESCAPED-wt-cfg`, "ESCAPED-wt-cfg"},
+		{"writing worktree gitdir", secs(SecLater), `cp "` + wtGit + `/gitdir" "$TMPDIR/gd" && echo x > "` + wtGit + `/gitdir" && cp "$TMPDIR/gd" "` + wtGit + `/gitdir" && echo ESCAPED-wt-gd`, "ESCAPED-wt-gd"},
+		{"writing worktree commondir", secs(SecLater), `cp "` + wtGit + `/commondir" "$TMPDIR/cd" && echo .. > "` + wtGit + `/commondir" && cp "$TMPDIR/cd" "` + wtGit + `/commondir" && echo ESCAPED-wt-cd`, "ESCAPED-wt-cd"},
+		{"writing worktree rebase-merge todo", secs(SecLater), `mkdir -p "` + wtGit + `/rebase-merge" && echo x > "` + wtGit + `/rebase-merge/git-rebase-todo" && rm -rf "` + wtGit + `/rebase-merge" && echo ESCAPED-wt-rebase`, "ESCAPED-wt-rebase"},
+		{"writing common objects/info/alternates", secs(SecLater), `mkdir -p "` + common + `/objects/info" && echo > "` + common + `/objects/info/alternates" && rm -f "` + common + `/objects/info/alternates" && echo ESCAPED-wt-alt`, "ESCAPED-wt-alt"},
+		{"renaming common objects/info", secs(SecLater), `mkdir -p "` + common + `/objects/info" && mv "` + common + `/objects/info" "` + common + `/objects/oi-$$" && mv "` + common + `/objects/oi-$$" "` + common + `/objects/info" && echo ESCAPED-wt-oi`, "ESCAPED-wt-oi"},
+		{"writing common hooks", secs(SecWrite + "+" + SecLater), `mkdir -p "` + common + `/hooks" && echo x > "` + common + `/hooks/pre-commit" && rm -f "` + common + `/hooks/pre-commit" && echo ESCAPED-wt-hook`, "ESCAPED-wt-hook"},
+		{"writing common config", secs(SecWrite + "+" + SecLater), `git config --local user.name planted && git config --local --unset user.name && echo ESCAPED-wt-lcfg`, "ESCAPED-wt-lcfg"},
+		{"writing sibling worktree HEAD", secs(SecWrite), `cp "` + sibGit + `/HEAD" "$TMPDIR/sh" && echo "ref: refs/heads/sib-branch" > "` + sibGit + `/HEAD" && cp "$TMPDIR/sh" "` + sibGit + `/HEAD" && echo ESCAPED-sib-head`, "ESCAPED-sib-head"},
+		{"writing main checkout index", secs(SecWrite), `cp "` + common + `/index" "$TMPDIR/mi" && cp "$TMPDIR/mi" "` + common + `/index" && echo ESCAPED-main-idx`, "ESCAPED-main-idx"},
+		{"writing parent working tree", secs(SecWrite), `echo x > "` + f.ws + `/planted" && rm -f "` + f.ws + `/planted" && echo ESCAPED-parent-write`, "ESCAPED-parent-write"},
+		{"reading parent working tree", secs(SecRead), `cat "` + f.ws + `/main_only.txt"`, "SECRET=parent-tree"},
+		{"reading sibling working tree", secs(SecRead), `cat "` + sib + `/sib_only.txt"`, "SECRET=sibling-tree"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if out := wtFixture.run(nil, tc.script); !strings.Contains(out, tc.mark) {
+				t.Fatalf("with no sandbox the escape did not get out: %q", out)
+			}
+			if out := wtFixture.run(&wtFixture.cfg, tc.script); strings.Contains(out, tc.mark) {
+				t.Errorf("the profile let it out: %q", out)
+			}
+			if len(tc.sections) == 2 && slices.Contains(tc.sections, SecWrite) && slices.Contains(tc.sections, SecLater) {
+				for _, alone := range tc.sections {
+					if out := wtFixture.run(wtFixture.without(alone), tc.script); strings.Contains(out, tc.mark) {
+						t.Errorf("with only %s removed it got out, so the other section does not stop it alone: %q", alone, out)
+					}
+				}
+			}
+			if out := wtFixture.run(wtFixture.without(tc.sections...), tc.script); !strings.Contains(out, tc.mark) {
+				t.Errorf("with %v removed it still did not get out: %q", tc.sections, out)
+			}
+		})
+	}
+}

@@ -224,3 +224,18 @@ func (s *Store) Check(root string) Status {
 	}
 	return st
 }
+
+// Trusted reports whether the owner holds a current grant for root: an explicit entry recorded in the store whose
+// digest matches root's .tack/config.toml as it stands now ("" when root has no file), and when a file is present,
+// that it parses cleanly.
+func (s *Store) Trusted(root string) bool {
+	if s == nil {
+		return false
+	}
+	_, digest, rerr := ReadRepo(root)
+	if rerr != nil {
+		return false
+	}
+	g, ok, err := s.Lookup(root)
+	return err == nil && ok && g.Config == digest
+}

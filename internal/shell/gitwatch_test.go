@@ -48,3 +48,17 @@ func TestACommandThatLeavesARepositoryInsideTheWorkspaceIsReported(t *testing.T)
 		t.Errorf("a command beside an existing nested repository: %+v", r)
 	}
 }
+
+// TestGitWatchInALinkedWorktreeScansPastTheRootGitfile: in a linked worktree root/.git is a regular file, not a
+// directory; skipping it must not skip the rest of the workspace root (filepath.SkipDir on a file skips its siblings).
+func TestGitWatchInALinkedWorktreeScansPastTheRootGitfile(t *testing.T) {
+	s := session(t, true)
+	root := s.Engine.Root
+	if err := os.WriteFile(filepath.Join(root, ".git"), []byte("gitdir: /outside/repo/.git/worktrees/wt\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r := runBy(t, s, perms.ByMode, `mkdir -p zzz/.git/hooks && echo x > zzz/.git/hooks/pre-commit`)
+	if !strings.Contains(r.Output, "tack found") {
+		t.Fatalf("nested .git after a root .git file went unreported: %+v", r)
+	}
+}
