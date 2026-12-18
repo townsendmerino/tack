@@ -67,7 +67,9 @@ func TestTheGitDenyListMatchesWhatItIsFor(t *testing.T) {
 		".git/rebase-merge/git-rebase-todo", ".git/rebase-apply/patch", ".git/sequencer/todo", ".git/REBASE-MERGE/x", ".git/remotes/origin", ".git/branches/b",
 		".git/modules/m/commondir", ".git/modules/m/config.worktree", ".git/modules/m/info/exclude", ".git/modules/m/objects/info/alternates", ".git/modules/m/HEAD",
 		".git/objects", ".git/OBJECTS/info", ".git/worktrees", ".git/worktrees/w", ".git/worktrees/Wx",
-		".git/worktrees/w/gitdir", ".git/worktrees/w/config.worktree", "sub/.git/config", "sub/.Git/hooks/x"} {
+		".git/worktrees/w/gitdir", ".git/worktrees/w/config.worktree", ".git/worktrees/w/rebase-merge/git-rebase-todo",
+		".git/worktrees/w/hooks/pre-commit", ".git/worktrees/w/info/exclude", ".git/worktrees/w/sequencer/todo",
+		"sub/.git/config", "sub/.Git/hooks/x"} {
 		if !denied(ws + "/" + p) {
 			t.Errorf("%s is writable", p)
 		}
@@ -152,5 +154,34 @@ func TestNoGitCanBeBuiltWhereACommandMayWriteOutsideTheWorkspace(t *testing.T) {
 	}
 	if len(gitOutside("", "")) != 1 { // only the fixed xcrun rule
 		t.Error("empty directories produced rules")
+	}
+}
+
+func TestCheckValidatesLinkedWorktreeGit(t *testing.T) {
+	root, _ := filepath.EvalSymlinks(t.TempDir())
+	ws := filepath.Join(root, "wt")
+	common := filepath.Join(root, "main", ".git")
+	wtDir := filepath.Join(common, "worktrees", "wt")
+	tackDir := filepath.Join(root, "tack")
+	for _, d := range []string{ws, wtDir, tackDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := (Config{Workspace: ws, GitCommonDir: common, GitWorktreeDir: wtDir, Tack: []string{tackDir}}).Check(); err != nil {
+		t.Fatalf("valid linked worktree config: %v", err)
+	}
+	for _, tc := range []struct {
+		name string
+		cfg  Config
+	}{
+		{"common without worktree", Config{Workspace: ws, GitCommonDir: common, Tack: []string{tackDir}}},
+		{"worktree without common", Config{Workspace: ws, GitWorktreeDir: wtDir, Tack: []string{tackDir}}},
+		{"worktree not under common/worktrees", Config{Workspace: ws, GitCommonDir: common, GitWorktreeDir: filepath.Join(common, "wt"), Tack: []string{tackDir}}},
+		{"tack overlaps common", Config{Workspace: ws, GitCommonDir: common, GitWorktreeDir: wtDir, Tack: []string{filepath.Join(root, "main")}}},
+	} {
+		if err := tc.cfg.Check(); err == nil {
+			t.Errorf("%s: expected error", tc.name)
+		}
 	}
 }

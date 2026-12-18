@@ -31,6 +31,12 @@ type Config struct {
 	GoCache   string   // tack's own GOCACHE, writable; the owner's caches are not
 	Home      string   // the owner's home, for the secrets deny-list and shell startup files
 	Tack      []string // tack's own socket, lock, token, state directory and config: neither read nor written
+	// GitCommonDir and GitWorktreeDir, when both are set, grant a verified, owner-trusted linked git worktree read
+	// access to its repository's common .git directory and narrow write access to its own worktree state
+	// (<GitCommonDir>/worktrees/<name>) and shared object, ref, reflog and packed-refs stores, while keeping section
+	// later's git-redirect denies on both and isolating sibling worktrees and the parent working tree (DESIGN §6.6).
+	GitCommonDir   string
+	GitWorktreeDir string
 	// Read are the paths readable beyond the system's (systemRead), the workspace, Temp and GoCache: the toolchain,
 	// the module cache, the PATH directories and tack's own executable (ReadPaths).
 	Read []string
@@ -177,7 +183,7 @@ func Profile(c Config) string {
 	if skip[SecWrite] {
 		b.WriteString("(allow file-write*)\n") // the hole the write allowlist closes, for its escape tests
 	} else {
-		sec(SecWrite, fmt.Sprintf("(allow file-write* (subpath %s) (subpath %s) (subpath %s))", q(c.Workspace), q(c.Temp), q(c.GoCache)))
+		sec(SecWrite, writeLines(c)...)
 	}
 	sec(SecLaunch,
 		`(deny process-exec (literal "/usr/bin/open") (literal "/bin/launchctl") (literal "/usr/bin/osascript") (literal "/usr/bin/osacompile") (literal "/usr/bin/automator") (literal "/usr/bin/shortcuts"))`,
@@ -214,6 +220,9 @@ func Profile(c Config) string {
 		later = append(later, fmt.Sprintf("(literal %q)", filepath.Join(home, f)))
 	}
 	later = append(later, gitRedirects(ws)...)
+	if c.GitCommonDir != "" {
+		later = append(later, gitDirRedirects("^"+regexQuote(real(c.GitCommonDir)))...)
+	}
 	later = append(later, gitOutside(real(c.Temp), real(c.GoCache))...)
 	sec(SecLater, fmt.Sprintf("(deny file-write* %s)", strings.Join(later, " ")))
 	var secrets []string
@@ -238,14 +247,53 @@ func (c Config) Check() error {
 	if strings.ContainsAny(ws, "\"\n\r\x00") { // the profile writes the path into a regular expression; a path that needs more than quoting is refused
 		return fmt.Errorf("the workspace path %q holds a double quote or a control character, which the profile does not accept", ws)
 	}
+	if (c.GitCommonDir == "") != (c.GitWorktreeDir == "") {
+		return fmt.Errorf("GitCommonDir (%q) and GitWorktreeDir (%q) must be set together", c.GitCommonDir, c.GitWorktreeDir)
+	}
+	var common string
+	if c.GitCommonDir != "" {
+		common = resolve(c.GitCommonDir)
+		wt := resolve(c.GitWorktreeDir)
+		if strings.ContainsAny(common, "\"\n\r\x00") || strings.ContainsAny(wt, "\"\n\r\x00") {
+			return fmt.Errorf("the linked worktree git path (%q, %q) holds a double quote or a control character, which the profile does not accept", common, wt)
+		}
+		wtBase := filepath.Base(wt)
+		if filepath.Dir(wt) != filepath.Join(common, "worktrees") || wtBase == "" || wtBase == "." || wtBase == ".." {
+			return fmt.Errorf("GitWorktreeDir %q is not a direct entry under %s/worktrees", wt, common)
+		}
+	}
 	for _, p := range c.Tack {
 		t := resolve(p)
 		if within(ws, t) || within(t, ws) {
 			return fmt.Errorf("tack's own path %s overlaps the workspace %s: keep tack's config, token and state "+
 				"outside the workspace and not above it", t, ws)
 		}
+		if common != "" && (within(common, t) || within(t, common)) {
+			return fmt.Errorf("tack's own path %s overlaps the linked worktree's git directory %s: keep tack's config, token and state "+
+				"outside the repository and not above it", t, common)
+		}
 	}
 	return nil
+}
+
+func writeLines(c Config) []string {
+	targets := []string{
+		fmt.Sprintf("(subpath %s)", q(c.Workspace)),
+		fmt.Sprintf("(subpath %s)", q(c.Temp)),
+		fmt.Sprintf("(subpath %s)", q(c.GoCache)),
+	}
+	if c.GitCommonDir != "" && c.GitWorktreeDir != "" {
+		common := real(c.GitCommonDir)
+		targets = append(targets,
+			fmt.Sprintf("(subpath %s)", q(c.GitWorktreeDir)),
+			fmt.Sprintf("(subpath %s)", q(filepath.Join(common, "objects"))),
+			fmt.Sprintf("(subpath %s)", q(filepath.Join(common, "refs"))),
+			fmt.Sprintf("(literal %s)", q(filepath.Join(common, "logs"))),
+			fmt.Sprintf("(subpath %s)", q(filepath.Join(common, "logs", "refs"))),
+			fmt.Sprintf("(regex #\"^%s/%s([.].*)?$\")", regexQuote(common), ci("packed-refs")),
+		)
+	}
+	return []string{"(allow file-write* " + strings.Join(targets, " ") + ")"}
 }
 
 // resolve is p's real path: its deepest existing ancestor with symlinks resolved, and the rest joined on.
@@ -309,7 +357,10 @@ func regexQuote(p string) string {
 // Not covered: the directory core.hooksPath names when it is under .git, since the profile does not read the config; the owner's own
 // setting is outside the model's reach (config is denied) and a path outside .git is the workspace's, whose hook files an approval sees.
 func gitRedirects(ws string) []string {
-	gitDir := fmt.Sprintf("^%s/(.*/)?[.][gG][iI][tT]", regexQuote(ws))
+	return gitDirRedirects(fmt.Sprintf("^%s/(.*/)?[.][gG][iI][tT]", regexQuote(ws)))
+}
+
+func gitDirRedirects(gitDir string) []string {
 	// re builds one rule from name segments, each matched in any letter case.
 	re := func(tail string) string { return fmt.Sprintf("(regex #\"%s%s\")", gitDir, tail) }
 	return []string{
@@ -336,6 +387,7 @@ func gitRedirects(ws string) []string {
 		re("/" + ci("worktrees") + "$"),
 		re("/" + ci("worktrees") + "/[^/]+$"),
 		re("/" + ci("worktrees") + "/[^/]+/(" + ci("commondir") + "|" + ci("gitdir") + "|" + ci("config.worktree") + ")$"), // a linked worktree's redirects
+		re("/" + ci("worktrees") + "/[^/]+/(" + ci("hooks") + "|" + ci("info") + "|" + ci("rebase-merge") + "|" + ci("rebase-apply") + "|" + ci("sequencer") + ")(/.*)?$"),
 	}
 }
 
