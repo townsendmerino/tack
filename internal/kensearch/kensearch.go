@@ -31,9 +31,12 @@ const Chunker = "treesitter"
 type Options struct {
 	Mode     string // "bm25", "semantic", "hybrid" or "hybrid-rerank"
 	ModelDir string // the Model2Vec snapshot directory; required for every mode but bm25
-	Watch    bool   // keep the index fresh as files change: the daemon's shape
-	Snapshot bool   // persist the index to <root>/.ken and reload it on the next Open
-	Log      io.Writer
+	// DenseRetriever selects ken's vector store for semantic and hybrid modes: "" or "flat" (exact f32), "flat-i8"
+	// (int8, K17) or "flat-binary-i8". Ignored in bm25 mode, which holds no vectors.
+	DenseRetriever string
+	Watch          bool // keep the index fresh as files change: the daemon's shape
+	Snapshot       bool // persist the index to <root>/.ken and reload it on the next Open
+	Log            io.Writer
 }
 
 // Searcher is one workspace's engine.
@@ -63,6 +66,17 @@ func Open(ctx context.Context, root string, o Options) (*Searcher, error) {
 	default:
 		return nil, fmt.Errorf("kensearch: mode %q, want bm25, semantic, hybrid or hybrid-rerank", o.Mode)
 	}
+	dense := o.DenseRetriever
+	switch dense {
+	case "", "flat":
+		dense = "" // ken's exact ann.Flat store is engine.Options.DenseRetriever == ""
+	case "flat-i8", "flat-binary-i8":
+	default:
+		return nil, fmt.Errorf("kensearch: dense_retriever %q, want flat, flat-i8 or flat-binary-i8", o.DenseRetriever)
+	}
+	if o.Mode == "bm25" {
+		dense = ""
+	}
 	opened := time.Now()
 	abs, err := filepath.Abs(root)
 	if err != nil {
@@ -73,7 +87,7 @@ func Open(ctx context.Context, root string, o Options) (*Searcher, error) {
 		log = io.Discard // never stdout: a stdio mode's stdout is protocol (CLAUDE.md, "Stdio modes")
 	}
 	ws, err := engine.Open(ctx, abs, engine.Options{Mode: o.Mode, Chunker: Chunker, ModelDir: o.ModelDir,
-		Watch: o.Watch, Snapshot: o.Snapshot, MmapModel: true, LogWriter: log})
+		DenseRetriever: dense, Watch: o.Watch, Snapshot: o.Snapshot, MmapModel: true, LogWriter: log})
 	if err != nil {
 		return nil, err
 	}
@@ -225,3 +239,7 @@ func (s *Searcher) SectionPaths(ctx context.Context, query string, k int, file s
 
 // Chunks is the number of chunks in the index.
 func (s *Searcher) Chunks() int { return s.ws.Status().ChunkCount }
+
+// DenseRetriever is the vector store the published index is serving: "" for exact Flat (and for bm25, which has none),
+// "flat-i8" or "flat-binary-i8".
+func (s *Searcher) DenseRetriever() string { return s.ws.IndexStatus().DenseRetriever }

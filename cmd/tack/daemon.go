@@ -451,6 +451,7 @@ func daemonCoreOptions(cfg *config.Config, cfgPath, stateDir string, st *store.S
 	sessionInstructions(&opts, &cfg.Run)
 	opts.ConfigStale = configStale(cfgPath, cfg.Digest)
 	opts.Profile = cfg.Run.AppliedProfile()
+	opts.IndexIdle = cfg.Daemon.IndexIdle.Duration
 	opts.Edit = editKit(stateDir, filepath.Dir(cfgPath), cfg.Sandbox.Read)
 	return opts
 }

@@ -84,7 +84,7 @@ func fixCmd(args []string, stdout, stderr io.Writer) int {
 	opts.EditTask, opts.FixTest = true, test
 	opts.Edit = editKit(stateDir, filepath.Dir(path), cfg.Sandbox.Read)
 	// ken's top hits for the failure: the injection searches with the first message, which carries the failing output.
-	opts.InjectContext, opts.OpenInject = true, injectOpener(stderr)
+	opts.InjectContext = true
 	if cfg.Run.BestOf > 1 {
 		if why := greedy(opts.Sampling); why != "" {
 			fmt.Fprintf(stderr, "tack fix: best_of needs sampling: at %s every attempt would be the same\n", why)

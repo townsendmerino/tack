@@ -68,9 +68,48 @@ func TestHybrid(t *testing.T) {
 }
 
 func TestOpenRefusesWhatItCannotServe(t *testing.T) {
-	for _, o := range []Options{{Mode: "hybrid"}, {Mode: "fuzzy"}, {Mode: ""}} {
+	for _, o := range []Options{
+		{Mode: "hybrid"},
+		{Mode: "fuzzy"},
+		{Mode: ""},
+		{Mode: "bm25", DenseRetriever: "hnsw"},
+	} {
 		if _, err := Open(context.Background(), slice, o); err == nil {
 			t.Errorf("Open(%+v) succeeded", o)
+		}
+	}
+}
+
+func TestBM25HasNoDenseRetriever(t *testing.T) {
+	s, err := Open(context.Background(), slice, Options{Mode: "bm25", DenseRetriever: "flat-i8"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if got := s.DenseRetriever(); got != "" {
+		t.Fatalf("bm25 DenseRetriever = %q, want empty", got)
+	}
+}
+
+func TestHybridDenseRetriever(t *testing.T) {
+	if *kenModel == "" {
+		t.Skip("needs -ken-model")
+	}
+	for _, tc := range []struct{ ask, want string }{
+		{"", ""},
+		{"flat", ""},
+		{"flat-i8", "flat-i8"},
+		{"flat-binary-i8", "flat-binary-i8"},
+	} {
+		s, err := Open(context.Background(), slice, Options{Mode: "hybrid", ModelDir: *kenModel, DenseRetriever: tc.ask})
+		if err != nil {
+			t.Fatalf("%q: %v", tc.ask, err)
+		}
+		got := s.DenseRetriever()
+		check(t, s)
+		_ = s.Close()
+		if got != tc.want {
+			t.Errorf("DenseRetriever(%q) served %q, want %q", tc.ask, got, tc.want)
 		}
 	}
 }

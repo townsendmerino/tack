@@ -139,6 +139,10 @@ type Daemon struct {
 	// ShutdownGrace is how long a shutdown lets running tool calls finish before it cancels their turns (default 10s;
 	// 0s cancels them at once).
 	ShutdownGrace Duration `toml:"shutdown_grace"`
+	// IndexIdle is how long a workspace's in-memory search, symbol and completion indexes stay open after its last
+	// turn ends before the daemon closes them (default 15m; 0s keeps them open until shutdown). A workspace whose
+	// directory is gone is closed at the end of its turn without waiting.
+	IndexIdle Duration `toml:"index_idle"`
 }
 
 // Sandbox is [sandbox]. With none of it, a sandboxed command reads only the system, the toolchains and the workspace.
@@ -200,8 +204,9 @@ type Server struct {
 // Ken configures ken's engine (ken v1.11.0, engine.Options). ModelDir is always explicit: tack does not rely on ken's
 // ~/.ken/model default (DESIGN §12).
 type Ken struct {
-	Mode     string `toml:"mode"`      // "bm25", "semantic", "hybrid" (default) or "hybrid-rerank"
-	ModelDir string `toml:"model_dir"` // the Model2Vec directory; required for every mode but bm25
+	Mode           string `toml:"mode"`            // "bm25", "semantic", "hybrid" (default) or "hybrid-rerank"
+	ModelDir       string `toml:"model_dir"`       // the Model2Vec directory; required for every mode but bm25
+	DenseRetriever string `toml:"dense_retriever"` // "flat", "flat-i8" (default when vectors are built) or "flat-binary-i8"
 }
 
 // Run holds a turn's budgets for `tack run` (DESIGN §6.3) and the loop's settings. Every plain bool field is an
@@ -729,6 +734,14 @@ func (c *Config) validate() error {
 		default:
 			return fmt.Errorf("ken.mode %q, want bm25, semantic, hybrid or hybrid-rerank", k.Mode)
 		}
+		if k.DenseRetriever == "" && k.Mode != "bm25" {
+			k.DenseRetriever = "flat-i8"
+		}
+		switch k.DenseRetriever {
+		case "", "flat", "flat-i8", "flat-binary-i8":
+		default:
+			return fmt.Errorf("ken.dense_retriever %q, want flat, flat-i8 or flat-binary-i8", k.DenseRetriever)
+		}
 		k.ModelDir = expand(k.ModelDir)
 		if k.Mode != "bm25" && k.ModelDir == "" {
 			return fmt.Errorf("ken.model_dir is required for mode %s (tack passes it to ken explicitly)", k.Mode)
@@ -739,6 +752,12 @@ func (c *Config) validate() error {
 		return fmt.Errorf("daemon.shutdown_grace is %s; it may not be negative", g.Duration)
 	case !g.Set():
 		c.Daemon.ShutdownGrace.Duration = 10 * time.Second
+	}
+	switch d := c.Daemon.IndexIdle; {
+	case d.Duration < 0:
+		return fmt.Errorf("daemon.index_idle is %s; it may not be negative", d.Duration)
+	case !d.Set():
+		c.Daemon.IndexIdle.Duration = 15 * time.Minute
 	}
 	if s := c.Serve; s != nil {
 		if srv, ok := c.Servers[s.Server]; !ok || srv.Kind != KindChild {

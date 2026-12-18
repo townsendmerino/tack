@@ -289,7 +289,8 @@ func doctorKen(ctx context.Context, k *config.Ken, ws string, limit time.Duratio
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	start := time.Now()
-	s, err := kensearch.Open(ctx, ws, kensearch.Options{Mode: k.Mode, ModelDir: k.ModelDir, Snapshot: true})
+	s, err := kensearch.Open(ctx, ws, kensearch.Options{Mode: k.Mode, ModelDir: k.ModelDir,
+		DenseRetriever: k.DenseRetriever, Snapshot: true})
 	if err != nil {
 		return "", err
 	}
