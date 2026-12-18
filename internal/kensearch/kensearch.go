@@ -44,11 +44,13 @@ type Searcher struct {
 	ws   *engine.Workspace
 	root string // absolute
 	mode string // ken's mode: find_related needs one with vectors (Relates)
-	// opened is when Open began: ken's index holds every file as it was at Open, so a file not modified since is current.
-	opened time.Time
+	// safeBefore is opened minus hotMtimeWindow: any file whose mtime is strictly before safeBefore was untouched at
+	// and since Open even on coarse file-system clocks (Linux CLOCK_REALTIME_COARSE); files at or after safeBefore at
+	// Open have their pre-Open content hashes seeded in synced.
+	safeBefore time.Time
 
 	mu sync.Mutex
-	// synced is each file's state (Searcher.state) when Sync last refreshed it.
+	// synced is each file's state (Searcher.state) when Open seeded a hot file or Sync last refreshed it.
 	synced map[string]string
 }
 
@@ -82,6 +84,8 @@ func Open(ctx context.Context, root string, o Options) (*Searcher, error) {
 	if err != nil {
 		return nil, err
 	}
+	safeBefore := opened.Add(-hotMtimeWindow)
+	synced := seedHotFiles(abs, safeBefore)
 	log := o.Log
 	if log == nil {
 		log = io.Discard // never stdout: a stdio mode's stdout is protocol (CLAUDE.md, "Stdio modes")
@@ -91,7 +95,7 @@ func Open(ctx context.Context, root string, o Options) (*Searcher, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Searcher{ws: ws, root: abs, mode: o.Mode, opened: opened, synced: map[string]string{}}, nil
+	return &Searcher{ws: ws, root: abs, mode: o.Mode, safeBefore: safeBefore, synced: synced}, nil
 }
 
 // Search implements tools.Searcher.

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/townsendmerino/tack/internal/tools"
 )
@@ -173,6 +174,71 @@ func TestSyncFollowsAChangeOnDisk(t *testing.T) {
 	}
 	if _, err := s.Sync(ctx, []string{"../outside.go"}); err == nil {
 		t.Fatal("Sync of a path outside the root succeeded")
+	}
+}
+
+// TestSyncDetectsSameTickChangeUnderCoarseMtime reproduces Linux's coarse filesystem mtime (CLOCK_REALTIME_COARSE,
+// ~4 ms ticks) where a file written just before Open and edited right after Open keeps the exact mtime it had before
+// Open began, while an untouched old file and an untouched recent file still skip Refresh.
+func TestSyncDetectsSameTickChangeUnderCoarseMtime(t *testing.T) {
+	root := t.TempDir()
+	src := filepath.Join("testdata", "symbols")
+	err := filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		rel, _ := filepath.Rel(src, p)
+		b, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		dst := filepath.Join(root, rel)
+		os.MkdirAll(filepath.Dir(dst), 0o755)
+		return os.WriteFile(dst, b, 0o644)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-time.Hour)
+	oldFile := filepath.Join(root, "pull", "pull_test.go")
+	if err := os.Chtimes(oldFile, old, old); err != nil {
+		t.Fatal(err)
+	}
+	methods := filepath.Join(root, "pull", "methods.go")
+	preOpenInfo, err := os.Lstat(methods)
+	if err != nil {
+		t.Fatal(err)
+	}
+	preOpenMtime := preOpenInfo.ModTime()
+
+	s, err := Open(context.Background(), root, Options{Mode: "bm25"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+
+	// Overwrite pull/methods.go and restore its pre-Open mtime, as happens when both writes land in one coarse tick.
+	b, err := os.ReadFile(methods)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(methods, []byte(strings.Replace(string(b), "package pull\n", "package pull\n\nvar a = 1\n\nvar b = 2\n", 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(methods, preOpenMtime, preOpenMtime); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := context.Background()
+	gen := s.Generation()
+	if changed, err := s.Sync(ctx, []string{"pull/types.go", "pull/pull_test.go"}); err != nil || changed || s.Generation() != gen {
+		t.Fatalf("untouched hot and old files triggered Refresh: changed=%v err=%v gen=%d->%d", changed, err, gen, s.Generation())
+	}
+	if changed, err := s.Sync(ctx, []string{"pull/methods.go"}); err != nil || !changed {
+		t.Fatalf("Sync after same-tick coarse-mtime edit = %v, %v; want true, nil", changed, err)
+	}
+	if d := oneDef(t, s, "Model.Size"); d.StartLine != 8 {
+		t.Fatalf("after Sync, Model.Size StartLine = %d, want 8", d.StartLine)
 	}
 }
 

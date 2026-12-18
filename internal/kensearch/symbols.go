@@ -5,13 +5,24 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
+	"strings"
+	"time"
 
 	"github.com/townsendmerino/ken/engine"
 
 	"github.com/townsendmerino/tack/internal/tools"
+)
+
+// hotMtimeWindow bounds coarse file-system mtime lag behind time.Now() (Linux CLOCK_REALTIME_COARSE is ~4 ms behind
+// CLOCK_REALTIME). Files modified at or after opened-hotMtimeWindow are hashed at Open so a same-tick edit after Open
+// is never mistaken for pre-Open content, while older files need no read at Open.
+const (
+	hotMtimeWindow  = 250 * time.Millisecond
+	hotMaxSeedBytes = 2 << 20 // matches ken's default MaxFileBytes; larger hot files simply refresh once if synced
 )
 
 // testsDepth is how far TestsFor looks: tests that call the symbol, and tests that call a function that calls it
@@ -153,20 +164,60 @@ func (s *Searcher) Sync(ctx context.Context, paths []string) (bool, error) {
 	return true, nil
 }
 
-// unmodified reports whether rel was last modified before Open began.
+// unmodified reports whether rel's mtime sits strictly before s.safeBefore, proving it has not been modified at or
+// since Open even on a coarse file-system clock.
 func (s *Searcher) unmodified(rel string) bool {
 	st, err := os.Lstat(filepath.Join(s.root, filepath.FromSlash(rel)))
-	return err == nil && st.ModTime().Before(s.opened)
+	return err == nil && st.ModTime().Before(s.safeBefore)
 }
 
 // state is a file's identity for Sync: a hash of its content, or "" when it cannot be read (gone, or never there).
 func (s *Searcher) state(rel string) string {
-	b, err := os.ReadFile(filepath.Join(s.root, filepath.FromSlash(rel)))
+	return hashFile(filepath.Join(s.root, filepath.FromSlash(rel)))
+}
+
+func hashFile(path string) string {
+	b, err := os.ReadFile(path)
 	if err != nil {
 		return ""
 	}
 	sum := sha256.Sum256(b)
 	return string(sum[:])
+}
+
+// seedHotFiles hashes regular workspace files whose mtime is at or after safeBefore before engine.Open builds the
+// index, skipping dot directories and dependency trees. In an ordinary checkout this hashes nothing; in a fast test or
+// right after an edit it gives Sync exact pre-Open content identity without relying on sub-tick mtime advancement.
+func seedHotFiles(root string, safeBefore time.Time) map[string]string {
+	seeded := map[string]string{}
+	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			name := d.Name()
+			if path != root && (strings.HasPrefix(name, ".") || name == "vendor" || name == "node_modules") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil || info.Size() > hotMaxSeedBytes || info.ModTime().Before(safeBefore) {
+			return nil
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return nil
+		}
+		if h := hashFile(path); h != "" {
+			seeded[filepath.ToSlash(rel)] = h
+		}
+		return nil
+	})
+	return seeded
 }
 
 func symbolsErr(err error) error {
