@@ -246,6 +246,9 @@ type Run struct {
 	// KeepErrorLines keeps, in a tool result cut to the result cap or the window, the lines from the omitted middle that
 	// look like errors (loop.Config.KeepErrorLines), within the same limit. Default off; not an E1 arm setting.
 	KeepErrorLines bool `toml:"keep_error_lines"`
+	// DeathNotes says in a bash result why the command died: that it printed nothing for most of its timeout, or that
+	// the same command line keeps failing with no file changed (loop.Config.DeathNotes). Default off; not an E1 arm setting.
+	DeathNotes bool `toml:"death_notes"`
 	// MaskObservations replaces superseded reads and old command output with one-line stubs once the prompt passes 75% of
 	// the window, a compaction recorded as an event (loop.Config.MaskObservations; calibration §15.2). Default off.
 	MaskObservations bool `toml:"mask_observations"`

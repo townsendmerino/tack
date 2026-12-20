@@ -796,3 +796,33 @@ func TestKeepErrorLinesReachesTheSession(t *testing.T) {
 		}
 	}
 }
+
+// failingShell is a shell whose every command exits 1.
+type failingShell struct{}
+
+func (failingShell) Run(context.Context, string, time.Duration) (shell.Result, error) {
+	return shell.Result{Output: "boom\n", Exit: 1}, nil
+}
+
+// TestDeathNotesReachesTheSession: Options.DeathNotes reaches a session's loop, so a command line's third failure is
+// noted only with it on.
+func TestDeathNotesReachesTheSession(t *testing.T) {
+	for _, on := range []bool{false, true} {
+		ws := gitWorkspace(t, "")
+		var script []goinfertest.Reply
+		for i := range 3 {
+			script = append(script, goinfertest.Calls("", fmt.Sprintf("b%d", i), "bash",
+				fmt.Sprintf(`{"command":"go vet ./...","timeout_ms":%d}`, 1000+i)))
+		}
+		script = append(script, goinfertest.Calls("", "d1", "done", `{"reason":"x"}`), goinfertest.Calls("", "d2", "done", `{"reason":"x"}`))
+		evs, _ := editTurn(t, ws, func(o *Options) {
+			o.DeathNotes = on
+			o.Edit = func(root string, _ sandbox.Target) (EditKit, error) {
+				return EditKit{Shell: failingShell{}, Engine: &perms.Engine{Root: root, Sandboxed: true}}, nil
+			}
+		}, script...)
+		if got := strings.Contains(toolResults(evs)["b2"], "has now failed 3 times"); got != on {
+			t.Errorf("DeathNotes %v: the note is in the result: %v\n%s", on, got, toolResults(evs)["b2"])
+		}
+	}
+}

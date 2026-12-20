@@ -591,6 +591,21 @@ func (e *Engine) Analyze(command string) []Simple {
 	return cmds
 }
 
+// Canonical is command as the engine's parser reads it, printed again: two spellings that differ only in spacing, line
+// breaks or comments are one line, and operators, pipes, redirections and quoting are kept. A line that does not parse
+// is returned as written.
+func Canonical(command string) string {
+	f, err := syntax.NewParser().Parse(strings.NewReader(command), "")
+	if err != nil {
+		return command
+	}
+	var b strings.Builder
+	if err := syntax.NewPrinter(syntax.Minify(true)).Print(&b, f); err != nil {
+		return command
+	}
+	return strings.TrimSpace(b.String())
+}
+
 // HasPipe reports whether command, as it parses, has a pipe in it, or doesn't parse. A | in a quoted word or a || is none.
 func HasPipe(command string) bool {
 	f, err := syntax.NewParser().Parse(strings.NewReader(command), "")

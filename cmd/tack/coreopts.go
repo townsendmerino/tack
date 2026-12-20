@@ -35,7 +35,7 @@ func coreOptionsWithBM25(cfg *config.Config, name, stateDir string, st *store.St
 		servers = append(servers, "goinfer@"+n)
 	}
 	sort.Strings(servers)
-	opts := core.Options{Store: st, Version: version, Servers: servers, FitWindow: cfg.Run.FitWindow, FitReplyTokens: cfg.Run.FitReplyTokens, StopRepeats: cfg.Run.StopRepeats, KeepErrorLines: cfg.Run.KeepErrorLines, MaskObservations: cfg.Run.MaskObservations, Summarize: cfg.Run.Summarize, SummaryStatements: cfg.Run.SummaryStatements, SummaryInContext: cfg.Run.SummaryInContext, ResultNotes: cfg.Run.ResultNotes, EditMessages: cfg.Run.EditMessages, InstructionsHead: cfg.Run.InstructionsHead, RecentlyChanged: cfg.Run.RecentlyChanged, FindRelated: cfg.Run.FindRelated,
+	opts := core.Options{Store: st, Version: version, Servers: servers, FitWindow: cfg.Run.FitWindow, FitReplyTokens: cfg.Run.FitReplyTokens, StopRepeats: cfg.Run.StopRepeats, KeepErrorLines: cfg.Run.KeepErrorLines, DeathNotes: cfg.Run.DeathNotes, MaskObservations: cfg.Run.MaskObservations, Summarize: cfg.Run.Summarize, SummaryStatements: cfg.Run.SummaryStatements, SummaryInContext: cfg.Run.SummaryInContext, ResultNotes: cfg.Run.ResultNotes, EditMessages: cfg.Run.EditMessages, InstructionsHead: cfg.Run.InstructionsHead, RecentlyChanged: cfg.Run.RecentlyChanged, FindRelated: cfg.Run.FindRelated,
 		RefuseDuplicateEdits: cfg.Run.RefuseDuplicateEdits,
 		VerifyDone:           cfg.Run.VerifyDone,
 		VerifyCommands:       cfg.VerifyCommands,

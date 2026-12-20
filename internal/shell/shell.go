@@ -91,6 +91,10 @@ type Result struct {
 	Stopped string
 	Ran     []Ran    // the programs that ran
 	Wrote   []string // the files the shell's redirections opened for writing, absolute; the first maxRan
+	// TimedOut says the command was killed at its timeout, and Quiet is how long it had then printed nothing: since its
+	// last output, or since it started.
+	TimedOut bool
+	Quiet    time.Duration
 }
 
 // maxOutput caps what a command's output keeps in memory; the loop truncates further for the model and stores the
@@ -208,6 +212,7 @@ func (s *Session) run(ctx context.Context, command string, timeout time.Duration
 	if s.Wrap != nil {
 		cmd = s.Wrap(cmd, s.Group.Mark, target.Mark)
 	}
+	started := time.Now()
 	if err := cmd.Start(); err != nil {
 		wr.Close()
 		return Result{}, fmt.Errorf("shell: starting the child: %w", err)
@@ -215,9 +220,11 @@ func (s *Session) run(ctx context.Context, command string, timeout time.Duration
 	wr.Close()
 	done := make(chan struct{})
 	killed := make(chan string, 1) // what the kill adds to Stopped
+	var quiet time.Duration        // set before killed is sent on, when ctx ends
 	go func() {
 		select {
 		case <-ctx.Done():
+			quiet = time.Since(out.lastWrite(started))          // before the kill: what it flushes dying is not the command talking
 			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) // the whole process group
 			note := ""
 			if s.Sweep != nil {
@@ -247,6 +254,7 @@ func (s *Session) run(ctx context.Context, command string, timeout time.Duration
 		switch {
 		case errors.Is(ctx.Err(), context.DeadlineExceeded):
 			res.Stopped = fmt.Sprintf("the command ran past its timeout (%s) and was killed", timeout) + note
+			res.TimedOut, res.Quiet = true, quiet
 		case ctx.Err() != nil:
 			res.Stopped = "the command was cancelled and killed" + note
 		default:
@@ -287,6 +295,7 @@ type capped struct {
 	buf     bytes.Buffer
 	max     int
 	dropped int
+	wrote   time.Time // when output last arrived, kept or not
 }
 
 func (c *capped) Write(p []byte) (int, error) {
@@ -295,7 +304,20 @@ func (c *capped) Write(p []byte) (int, error) {
 	keep := min(len(p), max(c.max-c.buf.Len(), 0))
 	c.buf.Write(p[:keep])
 	c.dropped += len(p) - keep
+	if len(p) > 0 {
+		c.wrote = time.Now()
+	}
 	return len(p), nil
+}
+
+// lastWrite is when output last arrived, or since when none ever did.
+func (c *capped) lastWrite(since time.Time) time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.wrote.IsZero() {
+		return since
+	}
+	return c.wrote
 }
 
 func (c *capped) String() string {

@@ -736,3 +736,21 @@ func TestKeepErrorLinesSetting(t *testing.T) {
 		}
 	}
 }
+
+// TestDeathNotesSetting: [run] death_notes is off unless set, in no profile, and a wrong type or name fails.
+func TestDeathNotesSetting(t *testing.T) {
+	const server = "main = \"m\"\n[servers.m]\nkind = \"goinfer-remote\"\nurl = \"http://x\"\nmodel = \"q\"\n"
+	for _, run := range []string{"", "[run]\nprofile = \"bundle-v1\"\n", "[run]\nprofile = \"interactive-v1\"\n"} {
+		if c, err := load(t, server+run); err != nil || c.Run.DeathNotes {
+			t.Fatalf("%q: %v", run, err)
+		}
+	}
+	if c, err := load(t, server+"[run]\ndeath_notes = true\n"); err != nil || !c.Run.DeathNotes {
+		t.Fatalf("set: %v", err)
+	}
+	for _, bad := range []string{"[run]\ndeath_notes = 1\n", "[run]\ndeath_note = true\n"} {
+		if _, err := load(t, server+bad); err == nil {
+			t.Errorf("%q loaded", bad)
+		}
+	}
+}
