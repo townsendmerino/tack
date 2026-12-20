@@ -103,7 +103,7 @@ adopted goes into a new profile name.
 
 ### L7. Say why a command died (S; ordinary engineering)
 
-> **Status 2026-12-19: built** behind `[run] death_notes`, off by default, in no profile: the stall note and the
+> **Status 2026-12-19: built** (townsendmerino/tack#338) behind `[run] death_notes`, off by default, in no profile: the stall note and the
 > repeated-failure note. No out-of-memory note: the shell learns only the signal that ended a program.
 
 - **CodeAF:** its shell tool tells the model when a command stalled (no output before the timeout, "a larger timeout
