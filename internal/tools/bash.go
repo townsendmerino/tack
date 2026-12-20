@@ -52,6 +52,9 @@ func (t bashTool) Run(ctx context.Context, _ *Workspace, input json.RawMessage) 
 		out = "(no output)\n"
 	}
 	res := Result{Text: out, Ran: r.Ran, Wrote: r.Wrote}
+	if r.TimedOut {
+		res.TimedOut, res.Quiet = timeout, r.Quiet
+	}
 	switch {
 	case r.Stopped != "":
 		res.Text, res.IsError = out+"error: stopped: "+r.Stopped+"\n", true

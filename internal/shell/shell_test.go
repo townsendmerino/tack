@@ -1108,3 +1108,29 @@ func TestEnvForOverrideIsRestoredUnlessTheCommandKeptItsOwn(t *testing.T) {
 		}
 	}
 }
+
+// TestTimeoutSaysHowLongItWasQuiet: a command killed at its timeout says so, with how long it had printed nothing: most
+// of the timeout when it went silent early, little when it printed until the end. One that ends in time says neither.
+func TestTimeoutSaysHowLongItWasQuiet(t *testing.T) {
+	const limit = 2 * time.Second
+	for _, c := range []struct {
+		name, cmd       string
+		timedOut, quiet bool
+	}{
+		{"printed, then silent", "echo start; sleep 30", true, true},
+		{"never printed", "sleep 30", true, true},
+		{"printed to the end", "while true; do echo tick; sleep 0.1; done", true, false},
+		{"ended in time", "echo done", false, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			r, err := session(t, false).Run(context.Background(), c.cmd, limit)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if r.TimedOut != c.timedOut || (2*r.Quiet > limit) != c.quiet {
+				t.Errorf("timed out %v, quiet %s of %s: %+v", r.TimedOut, r.Quiet, limit, r.Stopped)
+			}
+		})
+	}
+}

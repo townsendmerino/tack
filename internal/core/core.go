@@ -91,6 +91,8 @@ type Options struct {
 	StopRepeats bool
 	// KeepErrorLines keeps the lines that look like errors in a cut tool result (loop.Config.KeepErrorLines).
 	KeepErrorLines bool
+	// DeathNotes says in a bash result why the command died (loop.Config.DeathNotes).
+	DeathNotes bool
 	// MaskObservations compacts a session's history past 75% of the window (loop.Config.MaskObservations).
 	MaskObservations bool
 	// Summarize adds compaction's summarizing step (loop.Config.Summarize).
@@ -1065,7 +1067,7 @@ func (c *Core) build(id proto.SessionID, log *store.Log, ws *tools.Workspace, cr
 		FindRelated: c.opt.FindRelated, CodeMode: c.opt.CodeMode, History: ownLog}
 	to := ro // the session's tools; auto mode widens them
 	cfg := loop.Config{Source: src, Tools: tools.New(ro), ReadLines: ro.WholeReadLines(), WS: ws, Log: log,
-		Blobs: c.opt.Store.Blobs, Budget: c.opt.Budget, Sampling: c.opt.Sampling, Emit: bind.emitTurn, Record: bind.recordTurn, FitWindow: c.opt.FitWindow, FitReplyTokens: c.opt.FitReplyTokens, StopRepeats: c.opt.StopRepeats, KeepErrorLines: c.opt.KeepErrorLines, MaskObservations: c.opt.MaskObservations, Summarize: c.opt.Summarize, SummaryStatements: c.opt.SummaryStatements, SummaryInContext: c.opt.SummaryInContext, History: c.opt.History, SummaryRetrieve: c.opt.SummaryRetrieve, Searcher: retrieve, CompactAtCliff: c.opt.CompactAtCliff, WidenRepeats: c.opt.WidenRepeats, ResultNotes: c.opt.ResultNotes,
+		Blobs: c.opt.Store.Blobs, Budget: c.opt.Budget, Sampling: c.opt.Sampling, Emit: bind.emitTurn, Record: bind.recordTurn, FitWindow: c.opt.FitWindow, FitReplyTokens: c.opt.FitReplyTokens, StopRepeats: c.opt.StopRepeats, KeepErrorLines: c.opt.KeepErrorLines, DeathNotes: c.opt.DeathNotes, MaskObservations: c.opt.MaskObservations, Summarize: c.opt.Summarize, SummaryStatements: c.opt.SummaryStatements, SummaryInContext: c.opt.SummaryInContext, History: c.opt.History, SummaryRetrieve: c.opt.SummaryRetrieve, Searcher: retrieve, CompactAtCliff: c.opt.CompactAtCliff, WidenRepeats: c.opt.WidenRepeats, ResultNotes: c.opt.ResultNotes,
 		VerifyDone: c.opt.VerifyDone, RestateTask: c.opt.RestateTask, TripwireLimit: c.opt.TripwireThreshold,
 		CodeModeHint: c.opt.CodeModeHint}
 	if c.opt.VerifyCommands != nil {

@@ -118,37 +118,20 @@ func subsequence(q, s string) bool {
 	return i == len(qr)
 }
 
-// build walks the workspace once, outside the walks' skips. A directory's .gitignore is read as the walk enters it, so
-// its patterns come after its parents' (a later pattern wins, as in git), and a path the patterns so far ignore is left
-// out, an ignored directory without being entered.
+// build walks the workspace once and keeps what completion offers: no secrets, and regular files and directories only.
 func (c *Completer) build() []completeEntry {
 	if c.buildHook != nil {
 		c.buildHook()
 	}
-	root := c.ws.Root()
 	out := []completeEntry{}
-	var patterns []gitignore.Pattern
-	var m gitignore.Matcher
-	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
+	walkUnignored(c.ws, func(p, rel string, d fs.DirEntry) error {
+		switch {
+		case isSecret(p):
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
 			return nil
-		}
-		rel := filepath.ToSlash(c.ws.Rel(p))
-		if d.IsDir() {
-			if p != root && (skipDir(d.Name()) || isSecret(p)) {
-				return filepath.SkipDir
-			}
-			if p != root && m != nil && m.Match(strings.Split(rel, "/"), true) {
-				return filepath.SkipDir
-			}
-			if ps := ignorePatterns(filepath.Join(p, ".gitignore"), dirSegments(rel)); len(ps) > 0 {
-				patterns = append(patterns, ps...)
-				m = gitignore.NewMatcher(patterns)
-			}
-			if p == root {
-				return nil
-			}
-		} else if !d.Type().IsRegular() || isSecret(p) || m != nil && m.Match(strings.Split(rel, "/"), false) {
+		case !d.IsDir() && !d.Type().IsRegular():
 			return nil
 		}
 		if c.entryHook != nil {
@@ -158,6 +141,48 @@ func (c *Completer) build() []completeEntry {
 		return nil
 	})
 	return out
+}
+
+// walkUnignored walks the workspace outside the walks' skips and calls visit for every entry under the root that no
+// .gitignore file ignores, with its path and its slash-separated path in the workspace. A directory's .gitignore is read
+// as the walk enters it, so its patterns come after its parents' (a later pattern wins, as in git), and an ignored
+// directory is not entered. An unreadable entry is passed over. visit may return filepath.SkipDir or SkipAll.
+func walkUnignored(ws *Workspace, visit func(path, rel string, d fs.DirEntry) error) {
+	root := ws.Root()
+	var patterns []gitignore.Pattern
+	var m gitignore.Matcher
+	enter := func(dir, rel string) {
+		if ps := ignorePatterns(filepath.Join(dir, ".gitignore"), dirSegments(rel)); len(ps) > 0 {
+			patterns = append(patterns, ps...)
+			m = gitignore.NewMatcher(patterns)
+		}
+	}
+	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		rel := filepath.ToSlash(ws.Rel(p))
+		if p == root {
+			enter(p, rel)
+			return nil
+		}
+		if d.IsDir() && skipDir(d.Name()) {
+			return filepath.SkipDir
+		}
+		if m != nil && m.Match(strings.Split(rel, "/"), d.IsDir()) {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if err := visit(p, rel, d); err != nil {
+			return err
+		}
+		if d.IsDir() {
+			enter(p, rel)
+		}
+		return nil
+	})
 }
 
 // dirSegments is a workspace-relative directory's path segments, none for the root ("." or "").

@@ -19,6 +19,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/townsendmerino/tack/internal/perms"
 	"github.com/townsendmerino/tack/internal/proto"
@@ -67,6 +68,10 @@ type Result struct {
 	// Ran and Wrote are set by bash: what the shell's own record says ran and what its redirections wrote (shell.Result).
 	Ran   []shell.Ran
 	Wrote []string
+	// TimedOut is set by bash to the command's timeout when it was killed at it, and Quiet to how long it had then
+	// printed nothing (shell.Result): what Config.DeathNotes reads.
+	TimedOut time.Duration
+	Quiet    time.Duration
 	// Retrieval is set by search / find_related when a traced searcher ran (proposal-cross-layer-trace, T2).
 	Retrieval *proto.RetrievalTrace
 }

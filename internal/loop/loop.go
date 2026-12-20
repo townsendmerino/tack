@@ -101,6 +101,9 @@ type Config struct {
 	// StopRepeats ends a turn with repeat_loop when one call repeats RepeatLimit times with an unchanged result
 	// (RepeatGuard; calibration pre-registration §4.5).
 	StopRepeats bool
+	// DeathNotes adds to a bash result why the command died (deathnotes.go): that it stalled, or that it keeps failing
+	// with no file changed.
+	DeathNotes bool
 	// MaskObservations compacts the history once the last prompt reaches 75% of the served window: a read of a file
 	// that a later read of the same version covers, and command output older than the last 3 requests, each become a
 	// one-line stub, and a compaction event records what was replaced. The next compaction waits for the prompt to grow
@@ -431,6 +434,7 @@ func (s *Session) Run(ctx context.Context) (string, error) {
 	resent := 0                                             // resends of this request after a refusal for no tool call (NoToolCallNudge)
 	var room *int                                           // bytes this response's results may still take (Config.FitWindow); nil: no window cap
 	var repeats RepeatGuard                                 // the turn's unchanged repeats (Config.StopRepeats)
+	deaths := deathNotes{ws: s.cfg.WS}                      // the turn's failed commands (Config.DeathNotes)
 	var stopKeys []string                                   // this response's calls that reached RepeatLimit answered with the nearly-full note
 	stopAway := false                                       // a call of this response reached RepeatLimit away from the cliff
 	s.cliffNote, s.cliffDone, s.stuckDone = false, false, 0 // Config.CompactAtCliff's per-turn arming
@@ -601,6 +605,7 @@ func (s *Session) Run(ctx context.Context) (string, error) {
 			var ran tools.Result // what the tool itself returned, when it ran: its Empty and State
 			ranTool := false     // the tool ran to an outcome, ok or error: it was not refused, cancelled or over a budget
 			level := 0           // the call's widening (tools.WithWiden), 0 for none
+			tree := ""           // the workspace before a command that has failed already (deathNotes.before)
 			key := callKey(b)
 			switch {
 			case resp.Malformed[b.ID] != "":
@@ -731,6 +736,9 @@ func (s *Session) Run(ctx context.Context) (string, error) {
 					inner = &innerCalls{s: s, turn: &calls, bud: bud}
 					tctx = tools.WithInnerCall(tctx, inner.call)
 				}
+				if s.cfg.DeathNotes && b.Name == "bash" {
+					tree = deaths.before(bashCommand(b))
+				}
 				if fin, full, ran, err = s.runTool(tctx, b, callEv.Seq, room, pick); err != nil {
 					return proto.StopError, err
 				}
@@ -786,6 +794,10 @@ func (s *Session) Run(ctx context.Context) (string, error) {
 				if s.cfg.ResultNotes {
 					fin.Result += resultNotes(b.Name, ran.Empty, n, s.cfg.StopRepeats)
 				}
+			}
+			// Why a command died follows its output, after the repeat rule has compared the result.
+			if s.cfg.DeathNotes && ranTool && b.Name == "bash" {
+				fin.Result += deaths.after(bashCommand(b), tree, ran)
 			}
 			if s.cfg.BuildAfterEdit && fin.Outcome == proto.OutcomeOK && !ran.IsError && (b.Name == "edit" || b.Name == "write") {
 				fin.Result += s.buildNote(ctx, b.Input)
