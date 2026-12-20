@@ -76,6 +76,8 @@ adopted goes into a new profile name.
 ### L4. Keep error lines when a result is cut (S; ordinary engineering)
 
 > **Status 2026-12-19: built** (townsendmerino/tack#337) behind `[run] keep_error_lines`, off by default, in no profile.
+> A failure message of several lines (under a `go test` message or a Rust panic) is kept as one, as far as the share
+> reaches. A first or last line too long for its part is shown in part, the one case where a cut divides a line.
 
 - **CodeAF:** `internal/seniordev/session/outputoffload/outputoffload.go:ExtractRelevant` keeps the first 20 lines, the
   last 40, and every line in between that looks like an error, with repeated lines dropped.

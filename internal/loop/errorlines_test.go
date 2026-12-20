@@ -87,7 +87,7 @@ func TestErrorLinePatterns(t *testing.T) {
 		"thread 'tests::a' panicked at src/lib.rs:5:9:", "test tests::a ... FAILED", "npm ERR! Test failed.",
 		"npm error code ELIFECYCLE",
 	} {
-		if !errorLines([]string{l})[0] {
+		if marks, _ := errorLines([]string{l}); !marks[0] {
 			t.Errorf("%q does not count", l)
 		}
 	}
@@ -96,7 +96,7 @@ func TestErrorLinePatterns(t *testing.T) {
 		"    a_test.go:12: a passing test's log", "a.go:12: no column", "Error handling is below", "warning: unused variable",
 		"EOF", "npm warn deprecated x",
 	} {
-		if errorLines([]string{l})[0] {
+		if marks, _ := errorLines([]string{l}); marks[0] {
 			t.Errorf("%q counts", l)
 		}
 	}
@@ -112,7 +112,7 @@ func TestErrorLinePatterns(t *testing.T) {
 		{[]string{"error[E0425]: no `y`", "  --> src/lib.rs:2:5"}, []bool{true, true}},
 		{[]string{"warning: unused", "  --> src/lib.rs:2:5"}, []bool{false, false}},
 	} {
-		if got := errorLines(c.lines); !slices.Equal(got, c.want) {
+		if got, _ := errorLines(c.lines); !slices.Equal(got, c.want) {
 			t.Errorf("%q: %v, want %v", c.lines, got, c.want)
 		}
 	}
@@ -120,8 +120,9 @@ func TestErrorLinePatterns(t *testing.T) {
 
 var omittedMarker = regexp.MustCompile(`^\[… (\d+) bytes \(\d+ lines\) omitted`)
 
-// checkKeptCut checks what every cut that keeps error lines promises, whatever it kept: within limit, valid UTF-8, each
-// line a whole line of text in its order, and markers whose counts account for every byte left out.
+// checkKeptCut checks what every cut that keeps error lines promises, whatever it kept: within limit, valid UTF-8, lines
+// of text in their order, each whole but the one a head may end and a tail may start inside, and markers whose counts
+// account for every byte left out.
 func checkKeptCut(t *testing.T, text, cut string, limit int) {
 	t.Helper()
 	if len(cut) > limit {
@@ -130,20 +131,44 @@ func checkKeptCut(t *testing.T, text, cut string, limit int) {
 	if !utf8.ValidString(cut) {
 		t.Fatalf("limit %d: not valid UTF-8: %q", limit, cut)
 	}
-	at, omitted := 0, 0
+	parts, gaps := []string{""}, []int{} // what is shown, and the bytes left out between
 	for line := range strings.Lines(cut) {
 		if m := omittedMarker.FindStringSubmatch(line); m != nil {
 			n, _ := strconv.Atoi(m[1])
-			omitted, at = omitted+n, at+n
+			gaps, parts = append(gaps, n), append(parts, "")
 			continue
 		}
-		if at+len(line) > len(text) || text[at:at+len(line)] != line || at > 0 && text[at-1] != '\n' {
-			t.Fatalf("limit %d: %q is not the whole line at byte %d", limit, line, at)
-		}
-		at += len(line)
+		parts[len(parts)-1] += line
 	}
-	if at != len(text) {
-		t.Fatalf("limit %d: the lines and markers account for %d of %d bytes (%d omitted)", limit, at, len(text), omitted)
+	// account says why the parts and gaps are not text, taking the head as its first head bytes.
+	account := func(head int) string {
+		if head < 0 || head > len(text) || text[:head] != parts[0][:head] {
+			return fmt.Sprintf("the head %q does not start the text", parts[0])
+		}
+		at := head
+		for i, n := range gaps {
+			at += n
+			part := parts[i+1]
+			if at+len(part) > len(text) || text[at:at+len(part)] != part {
+				return fmt.Sprintf("%q is not at byte %d", part, at)
+			}
+			if i+1 < len(gaps) && (text[at-1] != '\n' || !strings.HasSuffix(part, "\n")) {
+				return fmt.Sprintf("%q is not whole lines", part)
+			}
+			at += len(part)
+		}
+		if at != len(text) {
+			return fmt.Sprintf("the parts and markers account for %d of %d bytes", at, len(text))
+		}
+		return ""
+	}
+	// A head that ends inside a line has a newline added before the marker.
+	why := account(len(parts[0]))
+	if why != "" && strings.HasSuffix(parts[0], "\n") && account(len(parts[0])-1) == "" {
+		why = ""
+	}
+	if why != "" {
+		t.Fatalf("limit %d: %s", limit, why)
 	}
 }
 
@@ -332,4 +357,145 @@ func padding(n int) string {
 		fmt.Fprintf(&b, "log %06d %s\n", i, strings.Repeat(".", max(0, min(20, n-b.Len()-12))))
 	}
 	return b.String()
+}
+
+// TestKeptCutKeepsAWholeFailureMessage: a failure message of several lines is kept whole, in go test's forms and in a
+// Rust panic's. Two messages that open with the same line are two messages.
+func TestKeptCutKeepsAWholeFailureMessage(t *testing.T) {
+	for name, message := range map[string]string{
+		"t.Errorf":        "--- FAIL: TestA (0.00s)\n    a_test.go:9: got:\n        {\n          \"n\": 3\n        }\n        want:\n        {\n          \"n\": 4\n        }\n",
+		"go test -v":      "=== RUN   TestA\n    a_test.go:9: got:\n        3\n        want:\n        4\n--- FAIL: TestA (0.00s)\n",
+		"testify":         "--- FAIL: TestA (0.00s)\n    a_test.go:9: \n        \tError:      \tNot equal: \n        \t            \texpected: 1\n        \t            \tactual  : 2\n",
+		"same first line": "--- FAIL: TestA (0.00s)\n    a_test.go:9: got:\n        3\n    a_test.go:9: got:\n        5\n",
+		"a Rust panic":    "thread 'tests::a' panicked at src/lib.rs:5:9:\nassertion `left == right` failed\n  left: 1\n right: 2\n",
+	} {
+		// 3000 bytes in, the message lies across the end of the plain head; 4000 in, past it.
+		for _, before := range []int{3000, 4000} {
+			text := padding(before) + message + "note: run with `RUST_BACKTRACE=1`\n" + padding(4000)
+			cut, ok := keepErrorLines(text, 4096, testDetail)
+			if !ok || !strings.Contains(cut, message[strings.Index(message, "\n")+1:]) {
+				t.Errorf("%s after %d bytes: ok %v, the message is not whole:\n%s", name, before, ok, cut)
+				continue
+			}
+			checkKeptCut(t, text, cut, 4096)
+		}
+	}
+}
+
+// TestKeptCutKeepsTheStartAndEndOfLongLines: a first or last line too long for its part is shown in part, as the plain
+// cut shows it, rather than leaving the result without a start or an end.
+func TestKeptCutKeepsTheStartAndEndOfLongLines(t *testing.T) {
+	long := func(open, shut string) string { return open + strings.Repeat("é", 4000) + shut }
+	middle := padding(4000) + "panic: in the middle\n" + padding(4000)
+	for name, text := range map[string]string{
+		"a long first line":               long("FIRST", "\n") + middle + "LAST\n",
+		"a long last line":                "FIRST\n" + middle + long("", "LAST\n"),
+		"both, no newline at the end":     long("FIRST", "\n") + middle + long("", "LAST"),
+		"a long line after a short first": "FIRST\n" + long("", "\n") + middle + "LAST\n",
+		"a long line before a short last": "FIRST\n" + middle + long("", "\n") + "LAST\n",
+	} {
+		cut, ok := keepErrorLines(text, 4096, testDetail)
+		if !ok {
+			t.Errorf("%s: no cut", name)
+			continue
+		}
+		first := strings.Index(cut, "[… ")
+		last := strings.LastIndex(cut, "omitted")
+		end := cut[last+strings.IndexByte(cut[last:], '\n')+1:]
+		if !strings.HasPrefix(cut, "FIRST") || first < 1500 && name != "a long last line" {
+			t.Errorf("%s: the start is %d bytes", name, first)
+		}
+		if !strings.HasSuffix(strings.TrimRight(cut, "\n"), "LAST") || len(end) < 500 && name != "a long first line" {
+			t.Errorf("%s: the end is %d bytes", name, len(end))
+		}
+		if !strings.Contains(cut, "\npanic: in the middle\n") || len(cut) > 4096 || !utf8.ValidString(cut) {
+			t.Errorf("%s: %d bytes:\n%s", name, len(cut), cut)
+		}
+	}
+}
+
+// TestKeptCutAtEveryLimit: at each byte of a small limit, where a part is a few bytes or none, over long lines that end
+// in characters of several bytes.
+func TestKeptCutAtEveryLimit(t *testing.T) {
+	long := strings.Repeat("é✓", 300)
+	for _, text := range []string{
+		long + "\nFAIL\n" + long,
+		long + "\nFAIL\n" + long + "\n",
+		"FAIL " + long + "\npanic: x\n" + long + "✓",
+	} {
+		for limit := 1; limit < 700; limit++ {
+			if cut, ok := keepErrorLines(text, limit, testDetail); ok {
+				checkKeptCut(t, text, cut, limit)
+			}
+		}
+	}
+}
+
+// TestKeptCutTakesFirstLinesFirst: with more failures than the share can show whole, each one's first line is kept
+// before the lines under any of them.
+func TestKeptCutTakesFirstLinesFirst(t *testing.T) {
+	var b strings.Builder
+	b.WriteString(padding(4000))
+	for i := range 6 {
+		fmt.Fprintf(&b, "--- FAIL: Test%d (0.00s)\n    a_test.go:%d: got:\n", i, i+10)
+		for j := range 30 {
+			fmt.Fprintf(&b, "        value %d-%02d of the message\n", i, j)
+		}
+	}
+	b.WriteString(padding(4000))
+	cut, ok := keepErrorLines(b.String(), 4096, testDetail)
+	if !ok {
+		t.Fatal("nothing kept")
+	}
+	checkKeptCut(t, b.String(), cut, 4096)
+	for i := range 6 {
+		for _, line := range []string{fmt.Sprintf("--- FAIL: Test%d (", i), fmt.Sprintf("a_test.go:%d: got:\n", i+10)} {
+			if !strings.Contains(cut, line) {
+				t.Errorf("%q is not kept:\n%s", line, cut)
+			}
+		}
+	}
+	if !strings.Contains(cut, "value 0-00 of") || strings.Contains(cut, "value 5-29 of") {
+		t.Errorf("the share does not go to the opening lines of the first message:\n%s", cut)
+	}
+}
+
+// TestKeptCutDoesNotDivideAnErrorLine: an error line lying across the start of the tail is kept whole before it, not
+// shown in part, though the tail is then under half its size.
+func TestKeptCutDoesNotDivideAnErrorLine(t *testing.T) {
+	line := "x.go:3:4: " + strings.Repeat("e", 900) + "\n"
+	text := padding(6000) + line + padding(200)
+	cut, ok := keepErrorLines(text, 4096, testDetail)
+	if !ok || !strings.Contains(cut, "\n"+line) {
+		t.Fatalf("ok %v:\n%s", ok, cut)
+	}
+	checkKeptCut(t, text, cut, 4096)
+}
+
+// TestErrorLinesMarkMessages: where a message of several lines ends.
+func TestErrorLinesMarkMessages(t *testing.T) {
+	long := []string{"thread 'a' panicked at src/lib.rs:1:1:"}
+	for range rustMessageLines + 5 {
+		long = append(long, "more")
+	}
+	for _, c := range []struct {
+		lines []string
+		cont  int // the lines that carry on the first
+	}{
+		{[]string{"thread 'a' panicked at src/lib.rs:1:1:", "one", "two", "note: run with", "three"}, 2},
+		{[]string{"thread 'a' panicked at src/lib.rs:1:1:", "test value was wrong", "", "three"}, 1},
+		{[]string{"thread 'a' panicked at src/lib.rs:1:1:", "one", "test tests::b ... ok"}, 1},
+		{long, rustMessageLines},
+		{[]string{"    a_test.go:9: got:", "        1", "        ", "        2", "    a_test.go:10: next", "--- FAIL: TestA"}, 3},
+		{[]string{"    a_test.go:9: a log:", "        1", "--- PASS: TestA"}, 0},
+	} {
+		_, cont := errorLines(c.lines)
+		n := 0
+		for n+1 < len(cont) && cont[n+1] {
+			n++
+		}
+		if n != c.cont {
+			t.Errorf("%q: %d lines carry on the first, want %d", c.lines, n, c.cont)
+		}
+	}
 }
