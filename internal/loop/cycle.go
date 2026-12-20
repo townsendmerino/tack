@@ -8,7 +8,8 @@ import (
 
 // The stop rule for short cycles (Config.StopCycles; docs/tasks/task-loop-lessons-from-codeaf-2026-12.md, L5). A cycle
 // is a sequence of minCyclePeriod to maxCyclePeriod calls that comes back with every call answered as it was the time
-// before, by RepeatGuard's measure (CallKey, RepeatResult). One call over and over is RepeatGuard's rule, not this one.
+// before, by RepeatGuard's measure (CallKey, RepeatResult). It holds at least two
+// different calls: one call over and over, whatever it answers, is left to RepeatGuard.
 // A call that changed a file ends whatever was building up (changedAFile).
 const (
 	minCyclePeriod = 2
@@ -34,7 +35,7 @@ func (g *cycleGuard) observe(key, result string) int {
 			break
 		}
 		last := g.recent[len(g.recent)-p*CycleRounds:]
-		if slices.Equal(last[p:], last[:len(last)-p]) && slices.ContainsFunc(last[1:p], func(c cycleCall) bool { return c != last[0] }) {
+		if slices.Equal(last[p:], last[:len(last)-p]) && slices.ContainsFunc(last[1:p], func(c cycleCall) bool { return c.key != last[0].key }) {
 			return p
 		}
 	}

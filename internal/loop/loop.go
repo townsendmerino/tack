@@ -811,6 +811,7 @@ func (s *Session) Run(ctx context.Context) (string, error) {
 			if s.cfg.StopCycles {
 				if changedAFile(b.Name, ran) {
 					cycles.reset()
+					cycled = false // a later call of the same response can undo the cycle
 				} else if cycles.observe(key, RepeatResult(fin.Result, ran.State)) > 0 {
 					cycled = true
 				}
