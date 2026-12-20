@@ -62,6 +62,12 @@ func rebuild(evs []proto.Event, workspaceRoot string, base server.Conversation) 
 					return nil, st, fmt.Errorf("rebuild: seq %d: %w", ev.Seq, err)
 				}
 			}
+		case proto.BudgetWarning:
+			// Joined to the tool answer as steering is, after any steering of the same request.
+			made = append(made, ev.Seq)
+			if err := conv.AddToAnswer(p.Text); err != nil {
+				return nil, st, fmt.Errorf("rebuild: seq %d: %w", ev.Seq, err)
+			}
 		case proto.UserMessage:
 			var text strings.Builder
 			for _, b := range p.Content {

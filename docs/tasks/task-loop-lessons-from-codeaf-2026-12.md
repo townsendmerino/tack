@@ -88,6 +88,10 @@ adopted goes into a new profile name.
 
 ### L5. A loop guard that sees short cycles, and a warning before a budget ends (S; ordinary engineering, behind a setting)
 
+> **Status 2026-12-19: built** behind `[run] stop_cycles` and `[run] budget_warning`, each off by default, in no profile.
+> `RepeatGuard` alone does stop an A-B-A-B with unchanged results, at its 17th call; `stop_cycles` stops it at its 6th.
+> A command that rewrites a file itself (`sed -i`) does not count as a change.
+
 - **CodeAF:** `internal/seniordev/session/loopguard/loopguard.go` stops a run that cycles through a short sequence of
   actions (a period of up to four, seen twice), and warns once at 80% of a budget.
 - **tack (checked):** `internal/loop/repeat.go:RepeatGuard` counts unchanged repeats of one identical call, with a limit

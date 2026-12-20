@@ -249,6 +249,12 @@ type Run struct {
 	// DeathNotes says in a bash result why the command died: that it printed nothing for most of its timeout, or that
 	// the same command line keeps failing with no file changed (loop.Config.DeathNotes). Default off; not an E1 arm setting.
 	DeathNotes bool `toml:"death_notes"`
+	// StopCycles ends a turn with cycle_loop when a sequence of 2 to 4 calls has run 3 times with unchanged results
+	// (loop.Config.StopCycles). Default off; not an E1 arm setting.
+	StopCycles bool `toml:"stop_cycles"`
+	// BudgetWarning tells the model once a turn that a per-turn budget (requests, tool calls, wall time, tokens) has passed
+	// 80% (loop.Config.BudgetWarning). Default off; not an E1 arm setting.
+	BudgetWarning bool `toml:"budget_warning"`
 	// MaskObservations replaces superseded reads and old command output with one-line stubs once the prompt passes 75% of
 	// the window, a compaction recorded as an event (loop.Config.MaskObservations; calibration §15.2). Default off.
 	MaskObservations bool `toml:"mask_observations"`

@@ -36,7 +36,8 @@ import (
 // Exit codes for tack run: 0 the model finished; 1 an error or a cancel; 2 bad usage; 3 a budget tripped; 4 the answer
 // hit max_tokens; 5 tack is halted (tack halt); 7 the context window filled (6 is eval pilot's gated "not run"); 8 the
 // --preflight command failed, or [run] preflight's build check failed for the environment, before any model request;
-// 9 one call repeated unchanged until [run] stop_repeats ended the turn.
+// 9 calls repeated unchanged until a loop rule ended the turn: one call ([run] stop_repeats) or a short sequence of them
+// ([run] stop_cycles).
 const (
 	exitOK         = 0
 	exitError      = 1
@@ -383,6 +384,8 @@ func ask(ctx context.Context, cl *core.Client, ws, question string, mode proto.M
 			fmt.Fprintf(stderr, "tack: %s error: %s\n", e.Class, e.Message)
 		case proto.DaemonHalted:
 			fmt.Fprintf(stderr, "tack: halted (%s) %s\n", e.Trigger, e.Reason)
+		case proto.BudgetWarning:
+			fmt.Fprintf(stderr, "tack: budget nearly used: %s (%g of %g); the model was told\n", e.Budget, e.Value, e.Limit)
 		case proto.BudgetExceeded:
 			fmt.Fprintf(stderr, "tack: budget exceeded: %s (limit %g)\n", e.Budget, e.Limit)
 		case proto.TurnEnd:
@@ -467,7 +470,7 @@ func ask(ctx context.Context, cl *core.Client, ws, question string, mode proto.M
 		return exitMaxTokens
 	case proto.StopWindowFull:
 		return exitWindowFull
-	case proto.StopRepeatLoop:
+	case proto.StopRepeatLoop, proto.StopCycleLoop:
 		return exitRepeatLoop
 	case proto.StopEnvironment:
 		return exitPreflight

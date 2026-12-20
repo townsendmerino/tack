@@ -243,6 +243,8 @@ func (v *View) Apply(ev proto.Event) {
 		case proto.PreflightFailed:
 			v.note("· preflight: " + e.Command + ": the workspace does not build; the model starts with it as it is")
 		}
+	case proto.BudgetWarning:
+		v.note(fmt.Sprintf("· the %s budget is nearly used (%g of %g); the model was told", strings.ReplaceAll(e.Budget, "_", " "), e.Value, e.Limit))
 	case proto.BudgetExceeded:
 		v.note(fmt.Sprintf("! the %s budget tripped: %g of %g", strings.ReplaceAll(e.Budget, "_", " "), e.Value, e.Limit))
 	case proto.DaemonHalted:
