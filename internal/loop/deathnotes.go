@@ -50,7 +50,7 @@ func (d *deathNotes) after(command, before string, ran tools.Result) string {
 	// Stalled: it printed nothing for most of its time limit.
 	if ran.TimedOut > 0 && 2*ran.Quiet > ran.TimedOut {
 		note = fmt.Sprintf("%sstalled: the command printed nothing for the last %s of its %s timeout, so a longer timeout alone "+
-			"is unlikely to help. Look for what it waits on (a server, a lock, a loop that never ends), or run a smaller part of it.]",
+			"is unlikely to help, unless it holds its output until it ends (go test without -v, a pipe into tail, a redirect). Else look for what it waits on (a server, a lock, a loop that never ends), or run a smaller part of it.]",
 			noteOpen, ran.Quiet.Round(time.Second), ran.TimedOut)
 	}
 	key := perms.Canonical(command)
@@ -76,7 +76,7 @@ func (d *deathNotes) after(command, before string, ran tools.Result) string {
 	d.fails[key] = f
 	if f.n == failedNoteAt {
 		note += fmt.Sprintf("%sthis command has now failed %d times in this turn with no file changed in between (ignored "+
-			"files aside). Run unchanged, it is likely to fail the same way again: change something first, or find out why.]",
+			"files and dependency folders aside). Run unchanged, it is likely to fail the same way again: change something first, or find out why.]",
 			noteOpen, f.n)
 	}
 	return note

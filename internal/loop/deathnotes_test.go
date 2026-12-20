@@ -120,6 +120,9 @@ func TestStallNote(t *testing.T) {
 			if got := strings.Contains(result, "[tack: stalled: "); got != c.want {
 				t.Errorf("the stall note: %v, want %v\n%s", got, c.want, result)
 			}
+			if c.want && !strings.Contains(result, "unless it holds its output until it ends") {
+				t.Errorf("the note does not say when a longer timeout would help:\n%s", result)
+			}
 			if c.want && StripNotes(result) == result {
 				t.Errorf("StripNotes leaves the note: %q", result)
 			}
