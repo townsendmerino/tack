@@ -76,11 +76,20 @@ func (s *Session) fit(fin proto.ToolFinished, text string, room, reserve int) (p
 		s.cliffNote = true // the cliff: Config.CompactAtCliff compacts before the next request
 		return fin, full, nil
 	}
-	head, tail := wholeCut(text, limit*3/4, limit/4)
 	pages := ""
 	if _, ok := s.cfg.Tools.Get("read_output"); ok {
 		pages = fmt.Sprintf("; read_output with handle %q pages the rest", handle)
 	}
+	if s.cfg.KeepErrorLines {
+		if cut, ok := keepErrorLines(text, limit, func(omitted, omittedLines int) string {
+			return fmt.Sprintf("; %d of %d bytes (%d of %d lines) cut %s, lines that look like errors kept; narrow it with grep, or read a line range with offset and limit%s",
+				omitted, len(text), omittedLines, lineCount(text), why, pages)
+		}); ok {
+			fin.Result = cut
+			return fin, full, nil
+		}
+	}
+	head, tail := wholeCut(text, limit*3/4, limit/4)
 	cutLines := lineCount(text) - lineCount(head) - lineCount(tail)
 	fin.Result = head + fmt.Sprintf("\n[… cut %d of %d bytes (%d of %d lines) %s; narrow it with grep, or read a line range with offset and limit%s …]\n",
 		len(text)-len(head)-len(tail), len(text), max(0, cutLines), lineCount(text), why, pages) + tail

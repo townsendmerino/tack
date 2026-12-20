@@ -85,6 +85,8 @@ type Config struct {
 	// MaxResultBytes caps a tool result the model sees; beyond it, head and tail are kept and the full output goes to
 	// the blob store. Default 16 KiB.
 	MaxResultBytes int
+	// KeepErrorLines also keeps, in a cut result, the lines from the omitted middle that look like errors (errorlines.go).
+	KeepErrorLines bool
 	// FitWindow also caps each result at the room the window has left after the last request, less a reserve for the
 	// next reply (fitRoom); a long result that meets less than fitMinBytes of room becomes a "window nearly full" note,
 	// and every cut says how much it cut and how to narrow it. Off, results are capped by MaxResultBytes alone
@@ -1095,10 +1097,19 @@ func (s *Session) runTool(ctx context.Context, b proto.ModelBlock, callSeq int64
 		head, tail := wholeCut(r.Text, capBytes*3/4, capBytes/4)
 		handle := store.HandleOf(full)
 		omitted := fmt.Sprintf("\n[… %d bytes omitted …]\n", len(r.Text)-len(head)-len(tail))
+		pages := ""
 		if _, ok := s.cfg.Tools.Get("read_output"); ok {
 			omitted = fmt.Sprintf("\n[… %d bytes omitted; read_output with handle %q pages them …]\n", len(r.Text)-len(head)-len(tail), handle)
+			pages = fmt.Sprintf("; read_output with handle %q pages the output", handle)
 		}
 		fin.Result = head + omitted + tail
+		if s.cfg.KeepErrorLines {
+			if cut, ok := keepErrorLines(r.Text, capBytes, func(all, _ int) string {
+				return fmt.Sprintf("; %d of %d bytes cut, lines that look like errors kept%s", all, len(r.Text), pages)
+			}); ok {
+				fin.Result = cut
+			}
+		}
 		fin.Truncated, fin.Blob = true, handle
 	}
 	fin.Result = withNote(fin.Result, note)

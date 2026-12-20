@@ -718,3 +718,21 @@ func TestSessionDefault(t *testing.T) {
 		}
 	}
 }
+
+// TestKeepErrorLinesSetting: [run] keep_error_lines is off unless set, in no profile, and a wrong type or name fails.
+func TestKeepErrorLinesSetting(t *testing.T) {
+	const server = "main = \"m\"\n[servers.m]\nkind = \"goinfer-remote\"\nurl = \"http://x\"\nmodel = \"q\"\n"
+	for _, run := range []string{"", "[run]\nprofile = \"bundle-v1\"\n", "[run]\nprofile = \"interactive-v1\"\n"} {
+		if c, err := load(t, server+run); err != nil || c.Run.KeepErrorLines {
+			t.Fatalf("%q: %v", run, err)
+		}
+	}
+	if c, err := load(t, server+"[run]\nkeep_error_lines = true\n"); err != nil || !c.Run.KeepErrorLines {
+		t.Fatalf("set: %v", err)
+	}
+	for _, bad := range []string{"[run]\nkeep_error_lines = \"yes\"\n", "[run]\nkeep_error_line = true\n"} {
+		if _, err := load(t, server+bad); err == nil {
+			t.Errorf("%q loaded", bad)
+		}
+	}
+}
