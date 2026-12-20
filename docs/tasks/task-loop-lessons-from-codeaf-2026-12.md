@@ -75,7 +75,7 @@ adopted goes into a new profile name.
 
 ### L4. Keep error lines when a result is cut (S; ordinary engineering)
 
-> **Status 2026-12-19: built** behind `[run] keep_error_lines`, off by default, in no profile.
+> **Status 2026-12-19: built** (townsendmerino/tack#337) behind `[run] keep_error_lines`, off by default, in no profile.
 
 - **CodeAF:** `internal/seniordev/session/outputoffload/outputoffload.go:ExtractRelevant` keeps the first 20 lines, the
   last 40, and every line in between that looks like an error, with repeated lines dropped.
