@@ -900,6 +900,7 @@ func TestARefusedSendThatCannotBeRequeuedSaysSo(t *testing.T) {
 	f := newFixture(t, goinfertest.Says("must not run"))
 	sid := f.session(t)
 	f.client.Call(proto.MethodSessionSubscribe, proto.SessionSubscribeParams{Session: sid}, nil)
+	waitSubscribers(t, f, sid, 1) // the error is live-only: one emitted before the subscriber is registered never reaches it
 	s := f.sessionOf(t, sid)
 	s.mu.Lock()
 	s.ending = 99
