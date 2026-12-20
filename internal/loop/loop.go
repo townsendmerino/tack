@@ -104,6 +104,11 @@ type Config struct {
 	// DeathNotes adds to a bash result why the command died (deathnotes.go): that it stalled, or that it keeps failing
 	// with no file changed.
 	DeathNotes bool
+	// StopCycles ends a turn with cycle_loop when a sequence of calls with period 2 to 4 has run CycleRounds times with
+	// unchanged results (cycle.go).
+	StopCycles bool
+	// BudgetWarning tells the model once a turn that a per-turn budget is nearly used (budgetwarn.go).
+	BudgetWarning bool
 	// MaskObservations compacts the history once the last prompt reaches 75% of the served window: a read of a file
 	// that a later read of the same version covers, and command output older than the last 3 requests, each become a
 	// one-line stub, and a compaction event records what was replaced. The next compaction waits for the prompt to grow
@@ -435,6 +440,8 @@ func (s *Session) Run(ctx context.Context) (string, error) {
 	var room *int                                           // bytes this response's results may still take (Config.FitWindow); nil: no window cap
 	var repeats RepeatGuard                                 // the turn's unchanged repeats (Config.StopRepeats)
 	deaths := deathNotes{ws: s.cfg.WS}                      // the turn's failed commands (Config.DeathNotes)
+	var cycles cycleGuard                                   // the turn's recent calls (Config.StopCycles)
+	cycled, warned := false, false                          // a cycle completed; the budget warning went out (BudgetWarning)
 	var stopKeys []string                                   // this response's calls that reached RepeatLimit answered with the nearly-full note
 	stopAway := false                                       // a call of this response reached RepeatLimit away from the cliff
 	s.cliffNote, s.cliffDone, s.stuckDone = false, false, 0 // Config.CompactAtCliff's per-turn arming
@@ -495,6 +502,16 @@ func (s *Session) Run(ctx context.Context) (string, error) {
 		if err != nil {
 			return fail("internal", err)
 		}
+		// The budget warning follows the steering, and is sent and taken back as it is.
+		var warning *proto.BudgetWarning
+		if s.cfg.BudgetWarning && !warned && s.conv.EndsWithAnswer() {
+			if w, ok := nearBudget(bud, requests-1, calls, tokens, s.cfg.Now().Sub(budgetFrom), s.cfg.EditTask); ok {
+				if err := s.conv.AddToAnswer(w.Text); err != nil {
+					return fail("internal", err)
+				}
+				warning = &w
+			}
+		}
 		sentBytes, reqBytes := 0, 0
 		if b, err := json.Marshal(s.conv.Request()); err == nil {
 			sentBytes = len(b)
@@ -504,6 +521,11 @@ func (s *Session) Run(ctx context.Context) (string, error) {
 			over := s.overWindow(ctx, srv, w, reqBytes)
 			if over || ctx.Err() != nil { // not sent: the session does not count the request
 				s.requests--
+				if warning != nil {
+					if err := s.conv.DropFromAnswer(1); err != nil {
+						return fail("internal", err)
+					}
+				}
 				if err := s.takeBackSteers(steers); err != nil {
 					return fail("internal", err)
 				}
@@ -515,6 +537,12 @@ func (s *Session) Run(ctx context.Context) (string, error) {
 		}
 		if err := s.recordSteers(steers, cause); err != nil {
 			return fail("internal", err)
+		}
+		if warning != nil {
+			warned = true
+			if _, err := s.record(proto.EvBudgetWarning, cause, *warning); err != nil {
+				return fail("internal", err)
+			}
 		}
 		// The one request this step sends: the size recorded in request.sent is measured on it, and Stream is given it, so the
 		// number is the size of what is sent and not of a second copy.
@@ -779,6 +807,15 @@ func (s *Session) Run(ctx context.Context) (string, error) {
 					}
 				}
 			}
+			// The cycle rule reads the result the repeat rule reads, before any note.
+			if s.cfg.StopCycles {
+				if changedAFile(b.Name, ran) {
+					cycles.reset()
+					cycled = false // a later call of the same response can undo the cycle
+				} else if cycles.observe(key, RepeatResult(fin.Result, ran.State)) > 0 {
+					cycled = true
+				}
+			}
 			// The repeat count is taken on the result before any note, so a note's own count cannot make a repeat
 			// look changed; a replay recovers that result with StripNotes.
 			if s.cfg.StopRepeats || s.cfg.ResultNotes {
@@ -883,6 +920,9 @@ func (s *Session) Run(ctx context.Context) (string, error) {
 		stopKeys, stopAway = nil, false
 		if repeatLoop {
 			return end(proto.StopRepeatLoop)
+		}
+		if cycled {
+			return end(proto.StopCycleLoop)
 		}
 		if errorsInARow >= bud.MaxErrors {
 			return trip("consecutive_errors", float64(bud.MaxErrors), float64(errorsInARow))

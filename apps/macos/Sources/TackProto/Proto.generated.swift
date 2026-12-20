@@ -68,6 +68,20 @@ public struct BudgetExceeded: Codable, Equatable, Sendable {
     }
 }
 
+public struct BudgetWarning: Codable, Equatable, Sendable {
+    public var budget: String
+    public var limit: Double
+    public var value: Double
+    public var text: String
+
+    enum CodingKeys: String, CodingKey {
+        case budget = "budget"
+        case limit = "limit"
+        case value = "value"
+        case text = "text"
+    }
+}
+
 public struct Capabilities: Codable, Equatable, Sendable {
     public var ken: String
     public var servers: [String]
@@ -1050,6 +1064,7 @@ public enum EventPayload: Equatable, Sendable {
     case assistantDelta(AssistantDelta)
     case assistantMessage(AssistantMessage)
     case budgetExceeded(BudgetExceeded)
+    case budgetWarning(BudgetWarning)
     case checkpoint(Checkpoint)
     case compaction(Compaction)
     case contextAssembled(ContextAssembled)
@@ -1105,6 +1120,7 @@ public struct Event: Codable, Equatable, Sendable {
         case "assistant.delta": payload = .assistantDelta(try c.decode(AssistantDelta.self, forKey: .payload))
         case "assistant.message": payload = .assistantMessage(try c.decode(AssistantMessage.self, forKey: .payload))
         case "budget.exceeded": payload = .budgetExceeded(try c.decode(BudgetExceeded.self, forKey: .payload))
+        case "budget.warning": payload = .budgetWarning(try c.decode(BudgetWarning.self, forKey: .payload))
         case "checkpoint": payload = .checkpoint(try c.decode(Checkpoint.self, forKey: .payload))
         case "compaction": payload = .compaction(try c.decode(Compaction.self, forKey: .payload))
         case "context.assembled": payload = .contextAssembled(try c.decode(ContextAssembled.self, forKey: .payload))
@@ -1146,6 +1162,7 @@ public struct Event: Codable, Equatable, Sendable {
         case .assistantDelta(let p): try c.encode(p, forKey: .payload)
         case .assistantMessage(let p): try c.encode(p, forKey: .payload)
         case .budgetExceeded(let p): try c.encode(p, forKey: .payload)
+        case .budgetWarning(let p): try c.encode(p, forKey: .payload)
         case .checkpoint(let p): try c.encode(p, forKey: .payload)
         case .compaction(let p): try c.encode(p, forKey: .payload)
         case .contextAssembled(let p): try c.encode(p, forKey: .payload)

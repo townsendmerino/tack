@@ -54,6 +54,7 @@ const (
 	EvFollowupQueued      EventType = "followup.queued"
 	EvFollowupResolved    EventType = "followup.resolved"
 	EvPreflight           EventType = "preflight"
+	EvBudgetWarning       EventType = "budget.warning"
 )
 
 // EventSpec describes an event type: its payload, whether the log persists it (live-only events are streamed and
@@ -98,6 +99,7 @@ var EventTypes = map[EventType]EventSpec{
 	EvFollowupQueued:      {reflect.TypeFor[FollowupQueued](), true, false},
 	EvFollowupResolved:    {reflect.TypeFor[FollowupResolved](), true, false},
 	EvPreflight:           {reflect.TypeFor[Preflight](), true, false},
+	EvBudgetWarning:       {reflect.TypeFor[BudgetWarning](), true, false},
 }
 
 // ModelStatus is how a session's model server stands while a turn waits on it (DESIGN §8.2, §10), live only, for the
@@ -368,6 +370,17 @@ type BudgetExceeded struct {
 	Value  float64 `json:"value"`
 }
 
+// BudgetWarning is the one warning a turn gets that a per-turn budget is nearly used (DESIGN §6.3): Text joined the user
+// message that answers the previous response's tool calls, after their results, as steering does. Budget is one of
+// "requests", "wall_ms", "tokens" and "tool_calls", and Value how much of Limit was used. Its cause is the turn's
+// user.message.
+type BudgetWarning struct {
+	Budget string  `json:"budget"`
+	Limit  float64 `json:"limit"`
+	Value  float64 `json:"value"`
+	Text   string  `json:"text"`
+}
+
 // Stop reasons for turn.end.
 const (
 	StopEndTurn   = "end_turn"   // the model finished
@@ -381,6 +394,9 @@ const (
 	StopWindowFull = "window_full"
 	// StopRepeatLoop: one call repeated with an unchanged result until the loop's repeat rule ended the turn.
 	StopRepeatLoop = "repeat_loop"
+	// StopCycleLoop: a short sequence of calls kept coming back with unchanged results until the loop's cycle rule ended
+	// the turn.
+	StopCycleLoop = "cycle_loop"
 	// StopInterrupted: tack stopped inside the turn (a crash or a kill); recorded when the session is next opened (DESIGN §6.1).
 	StopInterrupted = "interrupted"
 	// StopShutdown: the daemon shut down between the turn's steps (DESIGN §6.1, drain); the session can be continued.

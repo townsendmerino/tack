@@ -754,3 +754,22 @@ func TestDeathNotesSetting(t *testing.T) {
 		}
 	}
 }
+
+// TestCycleAndWarningSettings: [run] stop_cycles and budget_warning are off unless set, in no profile, and a wrong type
+// or name fails.
+func TestCycleAndWarningSettings(t *testing.T) {
+	const server = "main = \"m\"\n[servers.m]\nkind = \"goinfer-remote\"\nurl = \"http://x\"\nmodel = \"q\"\n"
+	for _, run := range []string{"", "[run]\nprofile = \"bundle-v1\"\n", "[run]\nprofile = \"interactive-v1\"\n"} {
+		if c, err := load(t, server+run); err != nil || c.Run.StopCycles || c.Run.BudgetWarning {
+			t.Fatalf("%q: %v", run, err)
+		}
+	}
+	if c, err := load(t, server+"[run]\nstop_cycles = true\nbudget_warning = true\n"); err != nil || !c.Run.StopCycles || !c.Run.BudgetWarning {
+		t.Fatalf("set: %v", err)
+	}
+	for _, bad := range []string{"[run]\nstop_cycles = 3\n", "[run]\nbudget_warning = 0.8\n", "[run]\nstop_cycle = true\n"} {
+		if _, err := load(t, server+bad); err == nil {
+			t.Errorf("%q loaded", bad)
+		}
+	}
+}
