@@ -284,3 +284,52 @@ func TestKeepErrorLinesHoldsTheLimitThroughTheLoop(t *testing.T) {
 		}
 	}
 }
+
+// TestKeptCutAddsOrChangesNothing: when the lines that fit would show nothing the plain head-and-tail cut does not, there
+// is no error-line cut. Here the only omitted error is too long for the share, and the plain cut already shows the short
+// one.
+func TestKeptCutAddsOrChangesNothing(t *testing.T) {
+	text := padding(2940) + "x.go:3:4: boom\n" + padding(560) + "error: " + strings.Repeat("a", 2000) + "\n" + padding(3000)
+	head, _ := wholeCut(text, 4096*3/4, 4096/4)
+	if !strings.Contains(head, "boom") {
+		t.Fatal("the plain cut does not show the short error: the case checks nothing")
+	}
+	if cut, ok := keepErrorLines(text, 4096, testDetail); ok {
+		t.Errorf("a cut that adds no error line was made:\n%s", cut)
+	}
+}
+
+// TestKeptCutSharesWithItsMarkers: the kept lines and the markers between them stay within their share after a line the
+// head or tail came to show is dropped from between two others, which adds a marker.
+func TestKeptCutSharesWithItsMarkers(t *testing.T) {
+	const limit = 4096
+	// Long first lines leave the head well under its part, so the limit does not trim what the share should.
+	top := strings.Repeat(strings.Repeat("h", 700)+"\n", 5)
+	for pad := 215; pad <= 230; pad++ {
+		long := func(n int) string { return fmt.Sprintf("E   %d %s\n", n, strings.Repeat("a", pad)) }
+		for back := 110; back <= 160; back++ {
+			// The short lines come again at the end, where only the final, larger tail shows them.
+			text := top + long(1) + "E\n" + long(2) + "E \n" + long(3) + "E  \n" + long(4) + padding(1500) + "E\nE \nE  \n" + padding(600) + strings.Repeat("z", back) + "\n"
+			cut, ok := keepErrorLines(text, limit, testDetail)
+			if !ok {
+				continue
+			}
+			checkKeptCut(t, text, cut, limit)
+			from := strings.Index(cut, "E   ")
+			to := strings.LastIndex(cut, "E   ")
+			to += strings.IndexByte(cut[to:], '\n') + 1
+			if to-from > limit/errorLineShare {
+				t.Fatalf("pad %d, back %d: the kept lines and their markers take %d of %d bytes", pad, back, to-from, limit/errorLineShare)
+			}
+		}
+	}
+}
+
+// padding is about n bytes of lines that read as no error.
+func padding(n int) string {
+	var b strings.Builder
+	for i := 0; b.Len() < n; i++ {
+		fmt.Fprintf(&b, "log %06d %s\n", i, strings.Repeat(".", max(0, min(20, n-b.Len()-12))))
+	}
+	return b.String()
+}

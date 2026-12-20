@@ -70,7 +70,7 @@ type lineSpan struct{ start, end int }
 // at line ends and, between them, the omitted lines that read as errors, in their order, each whole and a repeated one
 // once. Each gap says how much it left out, and the first also carries detail, told the bytes and lines left out in all.
 // ok is false when the cut the caller makes otherwise (wholeCut of limit*3/4 and limit/4) omits no error line, or when
-// none fits in limit: the caller then makes that cut.
+// the error lines that fit would show nothing that cut does not: the caller then makes that cut.
 func keepErrorLines(text string, limit int, detail func(omitted, omittedLines int) string) (cut string, ok bool) {
 	var spans []lineSpan
 	var lines []string
@@ -178,9 +178,22 @@ func keepErrorLines(text string, limit int, detail func(omitted, omittedLines in
 		gap(len(text))
 		return b.String()
 	}
-	// The limit is held here, on the text as it goes out: dropping a line from between two others adds a marker.
-	for ; len(kept) > 0; kept = kept[:len(kept)-1] {
-		if out := render(); len(out) <= limit {
+	// shared is what the kept lines take of their share, a marker counted for each run of them.
+	shared := func() (n int) {
+		for j, i := range kept {
+			n += spans[i].end - spans[i].start
+			if j == 0 || kept[j-1] != i-1 {
+				n += mostShort
+			}
+		}
+		return n
+	}
+	// A line the plain cut shows whole adds nothing to it.
+	plain := visible(len(head0), len(text)-len(tail0))
+	adds := func(i int) bool { return !plain[lines[i]] }
+	// Both bounds are held here, on the lines as they go out: dropping a line from between two others adds a marker.
+	for ; slices.ContainsFunc(kept, adds); kept = kept[:len(kept)-1] {
+		if out := render(); len(out) <= limit && shared() <= share {
 			return out, true
 		}
 	}
