@@ -1,6 +1,6 @@
 # Task: loop lessons from CodeAF (2026-12)
 
-> **Status 2026-12-18: open; nothing here is built.** Francis asked what tack's loop could learn from CodeAF
+> **Status: open; each item built so far says so under its heading.** Francis asked what tack's loop could learn from CodeAF
 > (`github.com/Agent-Field/CodeAF`, Apache-2.0). This is that read, saved at his request. CodeAF was read at `319ad6e`
 > (2026-12-18) and tack at main `4e01d2d`. "Checked" below means read in tack's tree at that commit. CodeAF's side is its
 > source and comments only: nothing of CodeAF's was run, and its benchmark figures are its own.
@@ -74,6 +74,8 @@ adopted goes into a new profile name.
   request budget, not on time, and its text goes in the tail (append-only context).
 
 ### L4. Keep error lines when a result is cut (S; ordinary engineering)
+
+> **Status 2026-12-19: built** (townsendmerino/tack#337) behind `[run] keep_error_lines`, off by default, in no profile.
 
 - **CodeAF:** `internal/seniordev/session/outputoffload/outputoffload.go:ExtractRelevant` keeps the first 20 lines, the
   last 40, and every line in between that looks like an error, with repeated lines dropped.

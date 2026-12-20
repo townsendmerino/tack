@@ -770,3 +770,29 @@ func TestSectionSearchSkipsAPromptThatWillBeRefused(t *testing.T) {
 		t.Errorf("ken was asked for a refused prompt: %q", ps.asked)
 	}
 }
+
+// printShell is a shell whose every command prints out and exits 1.
+type printShell struct{ out string }
+
+func (p printShell) Run(context.Context, string, time.Duration) (shell.Result, error) {
+	return shell.Result{Output: p.out, Exit: 1}, nil
+}
+
+// TestKeepErrorLinesReachesTheSession: Options.KeepErrorLines reaches a session's loop, so a failing line in the middle of
+// a long command output is in the result only with it on.
+func TestKeepErrorLinesReachesTheSession(t *testing.T) {
+	out := strings.Repeat("=== RUN   TestOK\n", 2000) + "--- FAIL: TestMiddle (0.01s)\n" + strings.Repeat("=== RUN   TestOK\n", 2000)
+	for _, on := range []bool{false, true} {
+		ws := gitWorkspace(t, "")
+		evs, _ := editTurn(t, ws, func(o *Options) {
+			o.KeepErrorLines = on
+			o.Edit = func(root string, _ sandbox.Target) (EditKit, error) {
+				return EditKit{Shell: printShell{out: out}, Engine: &perms.Engine{Root: root, Sandboxed: true}}, nil
+			}
+		}, goinfertest.Calls("", "b1", "bash", `{"command":"go test -v ./..."}`), goinfertest.Calls("", "d1", "done", `{"reason":"x"}`),
+			goinfertest.Calls("", "d2", "done", `{"reason":"x"}`))
+		if got := strings.Contains(toolResults(evs)["b1"], "--- FAIL: TestMiddle"); got != on {
+			t.Errorf("KeepErrorLines %v: the line is in the result: %v\n%s", on, got, toolResults(evs)["b1"])
+		}
+	}
+}

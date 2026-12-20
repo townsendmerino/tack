@@ -243,6 +243,9 @@ type Run struct {
 	// StopRepeats ends a turn when one call repeats unchanged (loop.Config.StopRepeats;
 	// e1-calibration-preregistration-2026-10-18.md §4.5). In bundle-v1.
 	StopRepeats bool `toml:"stop_repeats"`
+	// KeepErrorLines keeps, in a tool result cut to the result cap or the window, the lines from the omitted middle that
+	// look like errors (loop.Config.KeepErrorLines), within the same limit. Default off; not an E1 arm setting.
+	KeepErrorLines bool `toml:"keep_error_lines"`
 	// MaskObservations replaces superseded reads and old command output with one-line stubs once the prompt passes 75% of
 	// the window, a compaction recorded as an event (loop.Config.MaskObservations; calibration §15.2). Default off.
 	MaskObservations bool `toml:"mask_observations"`
