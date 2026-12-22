@@ -230,6 +230,94 @@ func TestSweepIndexesSkipsWorkspaceWithRunningTurn(t *testing.T) {
 	}
 }
 
+// TestSweepIndexesReleasesRootBeforeTurnEnd verifies that a turn releases its workspace-root hold and stamps the
+// workspace's idle clock before turn.end reaches subscribers, rather than waiting for the turn goroutine's afterTurn
+// work to finish. Otherwise a sweep after waitTurnEnd either sees the root still pinned or gets its idle clock reset
+// by a delayed defer releaseRoot.
+func TestSweepIndexesReleasesRootBeforeTurnEnd(t *testing.T) {
+	clk := newFakeClock()
+	var closes atomic.Int32
+	inModel := make(chan struct{})
+	releaseModel := make(chan struct{})
+	inner := goinfertest.NewScripted("m", 16384, goinfertest.Says("done"))
+	var once sync.Once
+	blocking := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/messages") {
+			once.Do(func() { close(inModel) })
+			<-releaseModel
+		}
+		inner.ServeHTTP(w, r)
+	})
+	f := newFixtureSet(t, blocking, func(o *Options) {
+		o.IndexIdle = 5 * time.Minute
+		o.Now = clk.Now
+		o.OpenSearcher = func(context.Context, string) (tools.Searcher, error) {
+			return &trackedIndex{closes: &closes}, nil
+		}
+	})
+	ws := gitWorkspace(t, "")
+	sid, err := f.sessionIn(t, ws, proto.ModePlan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.client.Call(proto.MethodSessionSubscribe, proto.SessionSubscribeParams{Session: sid}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.client.Call(proto.MethodSessionPrompt, proto.SessionPromptParams{Session: sid,
+		Content: []proto.ContentBlock{proto.Text("Wait.")}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	<-inModel
+
+	// Queue undelivered steering and pause afterTurn's followup.queued append so the turn goroutine is guaranteed not to
+	// have exited yet when waitTurnEnd returns.
+	inAfterTurn := make(chan struct{})
+	releaseAfterTurn := make(chan struct{})
+	s := f.sessionOf(t, sid)
+	s.beforeAside = func(typ proto.EventType) error {
+		if typ == proto.EvFollowupQueued {
+			s.beforeAside = nil
+			close(inAfterTurn)
+			<-releaseAfterTurn
+		}
+		return nil
+	}
+	t.Cleanup(func() {
+		select {
+		case <-releaseAfterTurn:
+		default:
+			close(releaseAfterTurn)
+		}
+	})
+	if err := f.client.Call(proto.MethodSessionSteer, proto.SessionSteerParams{Session: sid,
+		Content: []proto.ContentBlock{proto.Text("leftover steering")}}, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	clk.Advance(30 * time.Minute)
+	close(releaseModel)
+	f.waitTurnEnd(t)
+	<-inAfterTurn
+
+	// Turn end already released the root at T0+30m even though afterTurn is still blocked: 4m later it is still warm,
+	// and 6m later it is evicted.
+	clk.Advance(4 * time.Minute)
+	if err := f.core.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if closes.Load() != 0 {
+		t.Fatalf("evicted before full IndexIdle after turn end: closes=%d", closes.Load())
+	}
+	clk.Advance(2 * time.Minute)
+	if err := f.core.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if closes.Load() != 1 {
+		t.Fatalf("not evicted once idle past IndexIdle while afterTurn still running: closes=%d", closes.Load())
+	}
+	close(releaseAfterTurn)
+}
+
 // TestDeletedWorktreeClosesIndexesWithoutWaitingForTTL verifies that removing an ephemeral git worktree directory
 // frees its cached searcher, fallback retriever and spans immediately on sweep (or at turn end), even when IndexIdle
 // is disabled or has not elapsed.
