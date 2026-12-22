@@ -184,6 +184,11 @@ var tackLayers = map[string]allow{
 		Imports: []string{"tools/gate"},
 	},
 	"tools/lint/canary": {},
+	"tools/macsoak": {
+		Imports: []string{"internal/models", "internal/proc", "internal/server", "internal/server/goinfer",
+			"internal/server/openai", "tools/gate"},
+		Tests: []string{"internal/server/goinfer/goinfertest"},
+	},
 	"tools/p1screen": {
 		Imports: []string{"internal/eval/pilot", "tools/gate"},
 	},
