@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -34,13 +35,15 @@ func MarkMalformed(r *Response, tools []Tool) {
 	}
 }
 
-// DecodeModels reads a GET /v1/models response body. context_window and fast_model are goinfer's additions, absent
-// elsewhere and from a model whose window is unknown.
+// DecodeModels reads a GET /v1/models response body. ContextWindow prefers context_window (goinfer), falling back to
+// context_length and max_model_len used by OpenAI-compatible local servers; fast_model is goinfer's thinking-off alias.
 func DecodeModels(body io.Reader) ([]ModelInfo, error) {
 	var out struct {
 		Data []struct {
 			ID            string `json:"id"`
 			ContextWindow int    `json:"context_window"`
+			ContextLength int    `json:"context_length"`
+			MaxModelLen   int    `json:"max_model_len"`
 			FastModel     string `json:"fast_model"`
 		} `json:"data"`
 	}
@@ -49,7 +52,11 @@ func DecodeModels(body io.Reader) ([]ModelInfo, error) {
 	}
 	var ms []ModelInfo
 	for _, d := range out.Data {
-		ms = append(ms, ModelInfo{ID: d.ID, ContextWindow: d.ContextWindow, FastModel: d.FastModel})
+		ms = append(ms, ModelInfo{
+			ID:            d.ID,
+			ContextWindow: cmp.Or(d.ContextWindow, d.ContextLength, d.MaxModelLen),
+			FastModel:     d.FastModel,
+		})
 	}
 	return ms, nil
 }

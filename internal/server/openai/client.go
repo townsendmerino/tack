@@ -10,6 +10,7 @@ package openai
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -151,7 +152,7 @@ func (c *Client) Stream(ctx context.Context, req server.Request, onDelta func(se
 		return nil, err
 	}
 	start := c.now()
-	resp, err := c.post(ctx, "/v1/chat/completions", toWire(req))
+	resp, err := c.post(ctx, "/v1/chat/completions", toWire(req), req.RequestID)
 	if err != nil {
 		return nil, err
 	}
@@ -174,6 +175,7 @@ type chunk struct {
 		Delta struct {
 			Content          string `json:"content"`
 			ReasoningContent string `json:"reasoning_content"`
+			Reasoning        string `json:"reasoning"`
 			ToolCalls        []struct {
 				Index    *int   `json:"index"`
 				ID       string `json:"id"`
@@ -232,7 +234,7 @@ func parseStream(body io.Reader, onDelta func(server.Delta)) (*server.Response, 
 			if d := u.PromptTokensDetails; d != nil && d.CachedTokens != nil {
 				// cached_tokens are included in prompt_tokens: InputTokens is then the prefilled share (server.Usage).
 				r := *d.CachedTokens
-				out.Usage.Reused, out.Usage.InputTokens = &r, u.PromptTokens-r
+				out.Usage.Reused, out.Usage.InputTokens = &r, max(0, u.PromptTokens-r)
 			}
 		}
 		if tm := ch.Timings; tm != nil {
@@ -251,9 +253,9 @@ func parseStream(body io.Reader, onDelta func(server.Delta)) (*server.Response, 
 		}
 		for _, choice := range ch.Choices {
 			d := choice.Delta
-			if d.ReasoningContent != "" {
-				thinking.WriteString(d.ReasoningContent)
-				onDelta(server.Delta{Index: 0, Kind: "thinking", Text: d.ReasoningContent})
+			if r := cmp.Or(d.ReasoningContent, d.Reasoning); r != "" {
+				thinking.WriteString(r)
+				onDelta(server.Delta{Index: 0, Kind: "thinking", Text: r})
 			}
 			if d.Content != "" {
 				if textIndex < 0 {
@@ -387,7 +389,7 @@ func (c *Client) Models(ctx context.Context) ([]server.ModelInfo, error) {
 	return ms, nil
 }
 
-func (c *Client) post(ctx context.Context, path string, body any) (*http.Response, error) {
+func (c *Client) post(ctx context.Context, path string, body any, reqID string) (*http.Response, error) {
 	b, err := json.Marshal(body)
 	if err != nil {
 		return nil, err
@@ -397,6 +399,9 @@ func (c *Client) post(ctx context.Context, path string, body any) (*http.Respons
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if reqID != "" {
+		req.Header.Set("X-Request-Id", reqID)
+	}
 	c.auth(req)
 	return c.http.Do(req)
 }
