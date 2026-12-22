@@ -270,7 +270,11 @@ type session struct {
 	loop    *loop.Session
 	running bool
 	cancel  context.CancelCauseFunc // the running turn's
-	queue   followups               // follow-ups waiting for a turn to end (followup.go)
+	// releaseRoot releases the running turn's hold on the workspace root (Core.releaseRoot), once. Set at turn start
+	// and called in emitTurn before turn.end is fanned out (or when the turn's goroutine exits without recording
+	// turn.end), so a subscriber that hears turn.end never races with the root hold. Under mu.
+	releaseRoot func()
+	queue       followups // follow-ups waiting for a turn to end (followup.go)
 
 	// beforeAside, when set (tests), runs in appendAside with wmu held, just before the append; an error it returns
 	// fails that append as a failed write would, leaving the log as it was.
@@ -1279,6 +1283,16 @@ func (s *session) emitTurn(ev proto.Event) {
 		s.emit(ev)
 		return
 	}
+	// Release the workspace root hold before turn.end reaches any subscriber, so once a client hears turn.end the
+	// workspace is no longer pinned by this turn and its idle timestamp is already stamped. Done outside s.mu to
+	// keep the lock order c.mu before s.mu.
+	s.mu.Lock()
+	release := s.releaseRoot
+	s.releaseRoot = nil
+	s.mu.Unlock()
+	if release != nil {
+		release()
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.running {
@@ -1296,7 +1310,7 @@ func (s *session) emitTurn(ev proto.Event) {
 // wmu, that is exactly those the log holds before the turn's end, as followupsFrom reads them back.
 func (s *session) endTurn(normal bool) {
 	_ = s.log.Idle() // between turns another process may write the log (tack rewind)
-	s.running, s.cancel = false, nil
+	s.running, s.cancel, s.releaseRoot = false, nil, nil
 	s.ending, s.endedAbnormally = s.turn, !normal
 	if !normal {
 		s.queue.wait()
@@ -1416,10 +1430,12 @@ func (c *Core) prompt(p proto.SessionPromptParams) (any, *proto.Error) {
 	}
 	// Hold the workspace root across pre-prompt index work and the running turn so an idle sweep never closes it mid-turn.
 	c.holdRoot(s.root)
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { c.releaseRoot(s.root) }) }
 	turnStarted := false
 	defer func() {
 		if !turnStarted {
-			c.releaseRoot(s.root)
+			release()
 		}
 	}()
 	// The injection is built before any lock is taken: opening ken's index takes seconds.
@@ -1488,7 +1504,7 @@ func (c *Core) prompt(p proto.SessionPromptParams) (any, *proto.Error) {
 	// turn running always has its queue (Core.steer) and never an earlier turn's.
 	steers := &loop.SteerQueue{}
 	s.steers = steers
-	s.running, s.cancel = true, cancel
+	s.running, s.cancel, s.releaseRoot = true, cancel, release
 	// The instructions, the map and the injection join the first message itself, so the log holds exactly what the model
 	// was sent. Map and injection sit after the head and before the task, so the message still ends with the task.
 	// The sections ken found go last before the task, so the message still ends with it and Replay finds their note's
@@ -1546,7 +1562,7 @@ func (c *Core) prompt(p proto.SessionPromptParams) (any, *proto.Error) {
 	}
 	s.mu.Lock()
 	if err != nil {
-		s.running, s.cancel = false, nil
+		s.running, s.cancel, s.releaseRoot = false, nil, nil
 		_ = s.log.Idle()
 	} else {
 		// Only once the user.message is logged: a prompt refused here added nothing, so the next one is still the
@@ -1574,7 +1590,7 @@ func (c *Core) prompt(p proto.SessionPromptParams) (any, *proto.Error) {
 	})
 	turnStarted = true
 	go func() {
-		defer c.releaseRoot(s.root)
+		defer release()
 		stop, _ := s.loop.Run(tctx)
 		cancel(nil)
 		// A turn whose turn.end was recorded was freed as it went out (emitTurn), and the next turn may already be running.
@@ -1588,6 +1604,7 @@ func (c *Core) prompt(p proto.SessionPromptParams) (any, *proto.Error) {
 		}
 		s.mu.Unlock()
 		s.wmu.Unlock()
+		release()
 		c.afterTurn(s, stop, turn, steers.Take())
 	}()
 	return proto.SessionPromptResult{Seq: seq}, nil
