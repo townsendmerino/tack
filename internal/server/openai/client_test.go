@@ -48,6 +48,7 @@ type fake struct {
 	header  http.Header
 	bodies  []map[string]any
 	auth    []string
+	reqIDs  []string
 	paths   []string
 }
 
@@ -56,6 +57,7 @@ func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer f.mu.Unlock()
 	f.paths = append(f.paths, r.URL.Path)
 	f.auth = append(f.auth, r.Header.Get("Authorization"))
+	f.reqIDs = append(f.reqIDs, r.Header.Get("X-Request-Id"))
 	if r.URL.Path == "/v1/models" {
 		io.WriteString(w, `{"object":"list","data":[{"id":"qwen","object":"model","context_window":16384,"fast_model":"qwen-fast"}]}`)
 		return
@@ -328,5 +330,66 @@ func TestWireBytesIsTheBodyStreamPosts(t *testing.T) {
 	}
 	if len(got) != 1 || got[0] != n {
 		t.Fatalf("Stream posted %v bytes; WireBytes said %d", got, n)
+	}
+}
+
+// TestRequestIDHeader: Request.RequestID goes as X-Request-Id when non-empty and is omitted when empty.
+func TestRequestIDHeader(t *testing.T) {
+	f := &fake{streams: []string{textStream, textStream}}
+	c := client(t, f)
+	req := simple()
+	req.RequestID = "s_01ABC.3"
+	if _, err := c.Stream(context.Background(), req, func(server.Delta) {}); err != nil {
+		t.Fatal(err)
+	}
+	req.RequestID = ""
+	if _, err := c.Stream(context.Background(), req, func(server.Delta) {}); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.reqIDs) != 2 || f.reqIDs[0] != "s_01ABC.3" || f.reqIDs[1] != "" {
+		t.Fatalf("X-Request-Id headers = %q, want [\"s_01ABC.3\" \"\"]", f.reqIDs)
+	}
+}
+
+// TestCombinedFinalChunkUsageAndClamp: a final SSE chunk carrying both finish_reason and usage with cached_tokens
+// records reuse cleanly, and InputTokens never goes negative if cached_tokens exceeds prompt_tokens.
+func TestCombinedFinalChunkUsageAndClamp(t *testing.T) {
+	combined := sse(
+		`{"choices":[{"index":0,"delta":{"role":"assistant","content":"ok"},"finish_reason":null}]}`,
+		`{"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":1000,"completion_tokens":4,"prompt_tokens_details":{"cached_tokens":800}}}`)
+	overCached := sse(
+		`{"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":100,"completion_tokens":2,"prompt_tokens_details":{"cached_tokens":150}}}`)
+
+	r, err := client(t, &fake{streams: []string{combined}}).Stream(context.Background(), simple(), func(server.Delta) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.StopReason != "end_turn" || r.Usage.Reused == nil || *r.Usage.Reused != 800 || r.Usage.InputTokens != 200 || r.Usage.OutputTokens != 4 {
+		t.Fatalf("combined chunk usage = %+v (stop %q), want reused=800 input=200 output=4", r.Usage, r.StopReason)
+	}
+	r2, err := client(t, &fake{streams: []string{overCached}}).Stream(context.Background(), simple(), func(server.Delta) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r2.Usage.InputTokens != 0 || r2.Usage.Reused == nil || *r2.Usage.Reused != 150 {
+		t.Fatalf("over-cached usage = %+v, want InputTokens clamped to 0 and Reused=150", r2.Usage)
+	}
+}
+
+// TestReasoningFallbackField: delta.reasoning streams as thinking when delta.reasoning_content is absent.
+func TestReasoningFallbackField(t *testing.T) {
+	s := sse(
+		`{"choices":[{"index":0,"delta":{"reasoning":"plan step"},"finish_reason":null}]}`,
+		`{"choices":[{"index":0,"delta":{"content":"done"},"finish_reason":"stop"}]}`)
+	var kinds []string
+	r, err := client(t, &fake{streams: []string{s}}).Stream(context.Background(), simple(), func(d server.Delta) {
+		kinds = append(kinds, d.Kind+":"+d.Text)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Content) != 2 || r.Content[0].Type != "thinking" || r.Content[0].Thinking != "plan step" ||
+		strings.Join(kinds, "|") != "thinking:plan step|text:done" {
+		t.Fatalf("content=%+v deltas=%q", r.Content, kinds)
 	}
 }
