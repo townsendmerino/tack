@@ -1642,8 +1642,20 @@ that led to this doc, where re-prefilling "only the stale spans" was floated.)
   swap counters: other apps move them, and goinfer's own gates read them only as context (its 2026-10-15 rule reads the
   process, not the system). Not RSS either, which inverts under pressure on Darwin. At *warning* no new job starts on the
   Mac's model; at *critical* the model unloads and the session moves to nobara's server if one is configured, or waits.
+  tack keeps those triggers unconditional rather than gating them on the child's own footprint ratio: on a 16 GB Mac an
+  external app pushing the machine to critical needs `goinfer-serve` to yield memory immediately.
   G4's test reads the goinfer child's own footprint against its plan while a scripted day load (Xcode and a browser
   open) runs.
+  - **Measuring the child and running the G4 soak (prior-art notes, 2026-12-22):** `internal/models/supervisor.go:Supervisor.PeakRSS`
+    only reads post-exit `Maxrss`. For G4's live check, read Darwin `proc_pid_rusage(childPID, RUSAGE_INFO_V4, ...)`
+    through `purego` in `internal/proc` (`CGO_ENABLED=0`; `purego` is already pinned for
+    `internal/sandbox/sweep_darwin.go:check`, and `internal/models` already imports `internal/proc`): one call yields
+    live `ri_phys_footprint`, `ri_lifetime_max_phys_footprint`, and `ri_diskio_bytesread` (which catches silent `mmap`
+    weight page-cache thrashing even when `vm.swapusage` reads 0 MB). G4's soak harness (a Go tool under `tools/`, no
+    Python) should mix sustained short decode turns with periodic 8k–16k prefill bursts and record per-minute throughput
+    drift alongside `phys_footprint`, `disk_read_bytes`, `kern.memorystatus_vm_pressure_level`, and Darwin's unprivileged
+    thermal level (`notify_register_check("com.apple.system.thermalpressurelevel")` + `notify_get_state` via `purego`)
+    so thermal throttling is separated from memory reclamation.
 
 ### 8.2 goinfer on nobara
 
@@ -2017,6 +2029,10 @@ As in §7.7, plus a per-day usage chart (Swift Charts: tokens, prefill and decod
 - **The open question is the 16 GB Mac** (risk R12): goinfer has no agent setup measured working there yet. E0 decides
   what the first-run screen says to a 16 GB owner — a smaller model with clear limits, or a recommendation to use a
   remote server — and it says that plainly rather than letting a model that does not fit fail later.
+  - **Tier presentation note (2026-12-22):** key the picker on Apple Silicon's real `hw.memsize` tiers (`<24`, `24`,
+    `32–36`, `48`, `64`, `96+` GB) and show 2–3 transparent options per tier (estimated footprint, context window, and
+    IDE/browser headroom trade-off), with every entry backed by E0 measurements and `goinfer`'s own fit plan — never
+    tack's arithmetic — and `<24 GB` honestly offering a 4B-class local option or a remote server.
 
 ---
 
@@ -2216,7 +2232,7 @@ constrained tool calls with several tools; `serve check`; KV0–KV3 shipped in v
 | G4 | KV7, the disk tier | sessions resumed after a restart start warm | P6, on goinfer's schedule |
 | G5 | whatever P6's span-reuse experiments need from the KV manager | research | P6 |
 | G6 | a safety net: the night queue stops a tack-facing `goinfer-serve` on nobara if one is still running when the queue starts (tack starts it on demand and never while the timing lock is held, §8.2) | no tack traffic on the GPU during a timed run | P1 |
-| G7 | a way to pin a session's KV blocks while its turn is open (or a slot reserved for side jobs), so other requests cannot evict them; verify first what the slot design already guarantees | side jobs without evicting an open turn (§8.3) | P3 |
+| G7 | a way to pin a session's KV blocks while its turn is open (or a slot reserved for side jobs), so other requests cannot evict them; verify first what the slot design already guarantees (`docs/briefs/goinfer-g7-side-jobs-and-slot-protection.md`) | side jobs without evicting an open turn (§8.3) | P3 |
 | G8 | model download (`pull`) on the admin socket, with progress as JSON events and sha256 verification | the first-run screen (§11.12) | P4 |
 | G9 | a release artifact tack can bundle: a darwin/arm64 Metal `goinfer-serve` with a version tack can check at start | one install (§8.1) | P4 |
 | G10 | a new user message must not change how earlier turns render on the Qwen3.5/3.6 history rule (today the previous turn's assistant messages drop their empty `<think>` block, and the whole turn is prefilled again: 313 s on nobara); `docs/briefs/goinfer-g10-turn-boundary-reuse.md` | the first request of every question after a turn with tool calls | P1 |
