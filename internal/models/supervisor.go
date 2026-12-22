@@ -415,6 +415,16 @@ func (s *Supervisor) Running() (child, loaded bool) {
 	return up, up && s.loaded
 }
 
+// ChildPID is the running child's process id, or 0 when no child is running.
+func (s *Supervisor) ChildPID() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cmd == nil || s.cmd.Process == nil || s.dead() {
+		return 0
+	}
+	return s.cmd.Process.Pid
+}
+
 // Stop ends the child: SIGTERM, then SIGKILL after 10s.
 func (s *Supervisor) Stop() error {
 	s.mu.Lock()

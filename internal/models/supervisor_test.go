@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/townsendmerino/tack/internal/config"
+	"github.com/townsendmerino/tack/internal/proc"
 )
 
 // The supervisor's tests run this test binary as the child: with TACK_FAKE_GOINFER=1 it behaves as a small
@@ -632,5 +634,37 @@ func TestAnUnloadForgetsThePlan(t *testing.T) {
 	s.Tick(ctx)
 	if pl, loaded := s.Plan(); loaded || pl != (Plan{}) {
 		t.Fatalf("after the idle unload: %+v, loaded %v; want no plan", pl, loaded)
+	}
+}
+
+// TestChildPIDMatchesRunningLifecycle: ChildPID is 0 before start and after stop, and returns the live child's pid
+// while running (on Darwin, readable through proc.Footprint for G4's live footprint checks).
+func TestChildPIDMatchesRunningLifecycle(t *testing.T) {
+	ctx := context.Background()
+	s, _, _ := newSup(t, "/m/model.gguf")
+	if pid := s.ChildPID(); pid != 0 {
+		t.Fatalf("before Ensure: ChildPID = %d, want 0", pid)
+	}
+	if _, err := s.Ensure(ctx); err != nil {
+		t.Fatal(err)
+	}
+	pid := s.ChildPID()
+	if pid <= 0 {
+		t.Fatalf("while running: ChildPID = %d, want > 0", pid)
+	}
+	if runtime.GOOS == "darwin" {
+		u, err := proc.Footprint(pid)
+		if err != nil {
+			t.Fatalf("proc.Footprint(child %d): %v", pid, err)
+		}
+		if u.PhysFootprint == 0 || u.LifetimeMax == 0 {
+			t.Fatalf("proc.Footprint(child %d) = %+v; want PhysFootprint > 0 and LifetimeMax > 0", pid, u)
+		}
+	}
+	if err := s.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	if pid := s.ChildPID(); pid != 0 {
+		t.Fatalf("after Stop: ChildPID = %d, want 0", pid)
 	}
 }
