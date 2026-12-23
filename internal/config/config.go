@@ -90,15 +90,25 @@ func (c *Config) VerifyCommands(root string) []string {
 	return nil
 }
 
-// realPath is p made absolute and clean, with symlinks resolved when it exists.
+// realPath is p made absolute and clean, with symlinks resolved through its deepest existing ancestor.
 func realPath(p string) string {
+	p = filepath.Clean(p)
 	if a, err := filepath.Abs(p); err == nil {
 		p = a
 	}
-	if r, err := filepath.EvalSymlinks(p); err == nil {
-		return r
+	var rest []string
+	for d := p; ; d = filepath.Dir(d) {
+		if r, err := filepath.EvalSymlinks(d); err == nil {
+			for _, seg := range slices.Backward(rest) {
+				r = filepath.Join(r, seg)
+			}
+			return r
+		}
+		if filepath.Dir(d) == d {
+			return p
+		}
+		rest = append(rest, filepath.Base(d))
 	}
-	return filepath.Clean(p)
 }
 
 // Session is [session] in the owner's own config.toml. A repository's .tack/config.toml has a [session] of its own with no
@@ -158,7 +168,7 @@ const (
 	KindChild  = "goinfer-child"  // a goinfer-serve tack starts and supervises on this machine (DESIGN §8.1)
 	KindRemote = "goinfer-remote" // a goinfer-serve running elsewhere, e.g. on nobara (DESIGN §8.2)
 	// KindOpenAI is a server speaking the OpenAI-compatible /v1/chat/completions (internal/server/openai; P1 step 7):
-	// goinfer's own, or another. It takes url, token_file and model, as a goinfer-remote does, and nothing on demand.
+	// goinfer's own, or another. It takes url, token_file, model and optional ctx, as a goinfer-remote does, and nothing on demand.
 	KindOpenAI = "openai-remote"
 )
 
@@ -168,10 +178,12 @@ type Server struct {
 	// Model is the model id to request. For a child it is also the name the model is loaded under.
 	Model string `toml:"model"`
 
-	// goinfer-child
-	Binary     string   `toml:"binary"`      // path to goinfer-serve
-	ModelPath  string   `toml:"model_path"`  // the checkpoint, read from ~/models (never the archive)
-	Ctx        int      `toml:"ctx"`         // explicit context: goinfer's planner admits or refuses it as asked
+	// goinfer-child (and optional ctx fallback on goinfer-remote and openai-remote)
+	Binary    string `toml:"binary"`     // path to goinfer-serve, or program name on PATH
+	ModelPath string `toml:"model_path"` // the checkpoint, read from ~/models (never the archive)
+	// Ctx is the context window in tokens: required on goinfer-child (goinfer's planner admits or refuses it as asked),
+	// and optional on goinfer-remote and openai-remote as a fallback window when /v1/models reports none.
+	Ctx        int      `toml:"ctx"`
 	Args       []string `toml:"args"`        // extra goinfer-serve flags, e.g. ["-backend", "metal"]
 	IdleUnload Duration `toml:"idle_unload"` // unload the model after this long without a request (default 10m)
 	IdleExit   Duration `toml:"idle_exit"`   // stop the child after this long without a request (default 30m)
@@ -587,17 +599,18 @@ func (c *Config) validate() error {
 	if err := c.validateVerify(); err != nil {
 		return err
 	}
-	for i, p := range c.Sandbox.Read {
-		p = filepath.Clean(expand(p))
-		if r, err := filepath.EvalSymlinks(p); err == nil {
-			p = r // Seatbelt matches real paths
+	for i, raw := range c.Sandbox.Read {
+		p := filepath.Clean(expand(raw))
+		if !filepath.IsAbs(p) {
+			return fmt.Errorf("sandbox.read[%d] = %q: want an absolute directory or one under ~/, not ~ or a directory holding it", i, raw)
 		}
+		p = realPath(p)
 		home, _ := os.UserHomeDir()
-		if h, err := filepath.EvalSymlinks(home); err == nil {
-			home = h
+		if home != "" {
+			home = realPath(home)
 		}
-		if rel, err := filepath.Rel(p, filepath.Clean(home)); !filepath.IsAbs(p) || err == nil && !strings.HasPrefix(rel, "..") {
-			return fmt.Errorf("sandbox.read[%d] = %q: want an absolute directory or one under ~/, not ~ or a directory holding it", i, c.Sandbox.Read[i])
+		if rel, err := filepath.Rel(p, filepath.Clean(home)); home != "" && err == nil && !strings.HasPrefix(rel, "..") {
+			return fmt.Errorf("sandbox.read[%d] = %q: want an absolute directory or one under ~/, not ~ or a directory holding it", i, raw)
 		}
 		c.Sandbox.Read[i] = p
 	}
@@ -616,6 +629,7 @@ func (c *Config) validate() error {
 		return fmt.Errorf("main = %q names no server", c.Main)
 	}
 	for name, s := range c.Servers {
+		rawBinary, rawModelPath, rawTokenFile := s.Binary, s.ModelPath, s.TokenFile
 		s.Binary, s.ModelPath, s.TokenFile = expand(s.Binary), expand(s.ModelPath), expand(s.TokenFile)
 		if (s.Temperature != nil && *s.Temperature < 0) || (s.TopP != nil && (*s.TopP <= 0 || *s.TopP > 1)) ||
 			(s.TopK != nil && *s.TopK < 1) {
@@ -628,6 +642,12 @@ func (c *Config) validate() error {
 			}
 			if s.URL != "" || s.TokenFile != "" || s.OnDemand || len(s.Start) > 0 {
 				return fmt.Errorf("servers.%s: url, token_file, on_demand and start are for %s", name, KindRemote)
+			}
+			if (strings.ContainsRune(rawBinary, '/') || strings.ContainsRune(rawBinary, filepath.Separator) || rawBinary == "~") && !filepath.IsAbs(s.Binary) {
+				return fmt.Errorf("servers.%s: binary = %q: want an absolute path, one under ~/, or a program name on PATH", name, rawBinary)
+			}
+			if !filepath.IsAbs(s.ModelPath) {
+				return fmt.Errorf("servers.%s: model_path = %q: want an absolute path or one under ~/", name, rawModelPath)
 			}
 			if s.Model == "" {
 				s.Model = strings.TrimSuffix(filepath.Base(s.ModelPath), ".gguf")
@@ -648,15 +668,27 @@ func (c *Config) validate() error {
 			if len(s.Start) > 0 && !s.OnDemand {
 				return fmt.Errorf("servers.%s: start is for a server with on_demand = true", name)
 			}
-			if s.Binary != "" || s.ModelPath != "" || s.Ctx != 0 || len(s.Args) > 0 || s.AllowDevel {
-				return fmt.Errorf("servers.%s: binary, model_path, ctx, args and allow_devel are for %s", name, KindChild)
+			if s.Ctx < 0 {
+				return fmt.Errorf("servers.%s: ctx is %d; it may not be negative", name, s.Ctx)
+			}
+			if s.Binary != "" || s.ModelPath != "" || len(s.Args) > 0 || s.AllowDevel {
+				return fmt.Errorf("servers.%s: binary, model_path, args and allow_devel are for %s", name, KindChild)
+			}
+			if s.TokenFile != "" && !filepath.IsAbs(s.TokenFile) {
+				return fmt.Errorf("servers.%s: token_file = %q: want an absolute path or one under ~/", name, rawTokenFile)
 			}
 		case KindOpenAI:
 			if s.URL == "" {
 				return fmt.Errorf("servers.%s: a %s needs url", name, KindOpenAI)
 			}
-			if s.OnDemand || len(s.Start) > 0 || s.Binary != "" || s.ModelPath != "" || s.Ctx != 0 || len(s.Args) > 0 || s.AllowDevel {
-				return fmt.Errorf("servers.%s: a %s takes url, token_file and model only", name, KindOpenAI)
+			if s.Ctx < 0 {
+				return fmt.Errorf("servers.%s: ctx is %d; it may not be negative", name, s.Ctx)
+			}
+			if s.OnDemand || len(s.Start) > 0 || s.Binary != "" || s.ModelPath != "" || len(s.Args) > 0 || s.AllowDevel {
+				return fmt.Errorf("servers.%s: a %s takes url, token_file, model and ctx only", name, KindOpenAI)
+			}
+			if s.TokenFile != "" && !filepath.IsAbs(s.TokenFile) {
+				return fmt.Errorf("servers.%s: token_file = %q: want an absolute path or one under ~/", name, rawTokenFile)
 			}
 		default:
 			return fmt.Errorf("servers.%s: kind %q, want %q, %q or %q", name, s.Kind, KindChild, KindRemote, KindOpenAI)
@@ -754,9 +786,13 @@ func (c *Config) validate() error {
 		default:
 			return fmt.Errorf("ken.dense_retriever %q, want flat, flat-i8 or flat-binary-i8", k.DenseRetriever)
 		}
+		rawModelDir := k.ModelDir
 		k.ModelDir = expand(k.ModelDir)
 		if k.Mode != "bm25" && k.ModelDir == "" {
 			return fmt.Errorf("ken.model_dir is required for mode %s (tack passes it to ken explicitly)", k.Mode)
+		}
+		if k.ModelDir != "" && !filepath.IsAbs(k.ModelDir) {
+			return fmt.Errorf("ken.model_dir = %q: want an absolute directory or one under ~/", rawModelDir)
 		}
 	}
 	switch g := c.Daemon.ShutdownGrace; {
@@ -775,8 +811,12 @@ func (c *Config) validate() error {
 		if srv, ok := c.Servers[s.Server]; !ok || srv.Kind != KindChild {
 			return fmt.Errorf("serve.server = %q: want the name of a %s in [servers]", s.Server, KindChild)
 		}
+		rawKey := s.KeyFile
 		if s.KeyFile = expand(s.KeyFile); s.KeyFile == "" {
 			return errors.New("serve.key_file is required: every client of tack serve presents its key")
+		}
+		if !filepath.IsAbs(s.KeyFile) {
+			return fmt.Errorf("serve.key_file = %q: want an absolute path or one under ~/", rawKey)
 		}
 		switch d := s.IdleUnload.Duration; {
 		case d < 0:
@@ -787,13 +827,21 @@ func (c *Config) validate() error {
 		if s.TimingLock == "" {
 			s.TimingLock = "~/.goinfer-timing.lock"
 		}
+		rawLock := s.TimingLock
 		s.TimingLock = expand(s.TimingLock)
+		if !filepath.IsAbs(s.TimingLock) {
+			return fmt.Errorf("serve.timing_lock = %q: want an absolute path or one under ~/", rawLock)
+		}
 	}
 	// As written: expand cleans the path as text, which would drop the "..".
 	if slices.Contains(strings.Split(c.StateDir, string(filepath.Separator)), "..") {
 		return fmt.Errorf("state_dir = %q holds \"..\"; name it without (after a symlink the daemon and the sandbox would resolve it differently)", c.StateDir)
 	}
+	rawState := c.StateDir
 	c.StateDir = expand(c.StateDir)
+	if c.StateDir != "" && !filepath.IsAbs(c.StateDir) {
+		return fmt.Errorf("state_dir = %q: want an absolute directory or one under ~/", rawState)
+	}
 	return nil
 }
 

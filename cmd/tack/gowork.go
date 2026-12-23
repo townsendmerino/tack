@@ -67,9 +67,7 @@ func goWorkEnvAt(dir, root string, read []string, gowork string) (env, note stri
 	case grant == "":
 		return "GOWORK=off", "go.work at " + path + " " + why + ", so tack's commands build with GOWORK=off"
 	}
-	return "GOWORK=off", "go.work at " + path + " " + why + ", which the sandbox cannot read, so tack's commands build " +
-		"with GOWORK=off: the module's go.mod and its pinned versions, as CI builds it. To build with the go.work " +
-		"instead, add " + grant + " to [sandbox] read in config.toml."
+	return "GOWORK=off", "go.work " + path + " " + why + " (GOWORK=off); [sandbox] read in config.toml needs " + grant
 }
 
 // goWorkBlocked says why the go.work at path cannot be used in the sandbox and which directory granting would allow it,
@@ -95,14 +93,10 @@ func goWorkBlocked(path string, readable func(string) bool) (why, grant string) 
 	return "", ""
 }
 
-// realPath is p cleaned, with its symlinks resolved when it exists (macOS's /var is /private/var), as the sandbox,
-// which matches real paths, sees it.
+// realPath is p cleaned and made absolute, with symlinks resolved through its deepest existing ancestor (macOS's /var
+// is /private/var), as the sandbox, which matches real paths, sees it.
 func realPath(p string) string {
-	p = filepath.Clean(p)
-	if r, err := filepath.EvalSymlinks(p); err == nil {
-		return r
-	}
-	return p
+	return resolveAncestors(p)
 }
 
 // findGoWork is the go.work Go would use for a command run in root: root's own, else the nearest above it.

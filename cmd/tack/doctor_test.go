@@ -168,15 +168,15 @@ func TestDoctorKenWithoutKenIsNA(t *testing.T) {
 func TestDoctorCommand(t *testing.T) {
 	cfg := writeConfig(t, "http://127.0.0.1:1")
 	ws := t.TempDir()
-	sandboxLine, count := "ok    sandbox: a command runs in it", "tack doctor: 4 passed, 1 failed, 3 n/a"
+	sandboxLine, count := "ok    sandbox: a command runs in it", "tack doctor: 5 passed, 1 failed, 3 n/a"
 	if runtime.GOOS != "darwin" {
-		sandboxLine, count = "FAIL  sandbox: edit mode needs tack's sandbox, which is macOS-only", "tack doctor: 3 passed, 2 failed, 3 n/a"
+		sandboxLine, count = "FAIL  sandbox: edit mode needs tack's sandbox, which is macOS-only", "tack doctor: 4 passed, 2 failed, 3 n/a"
 	}
 	var stdout, stderr bytes.Buffer
 	code := dispatch([]string{"doctor", "-config", cfg, "-workspace", ws}, &stdout, &stderr)
 	out := stdout.String()
 	for _, want := range []string{"ok    config: ", "ok    halt: not halted", "ok    daemon: not running", "FAIL  server local: ",
-		"n/a   ken: no [ken]", "n/a   instructions: no AGENTS.md, CLAUDE.md or CONTEXT.md", sandboxLine, "n/a   build check: tack knows no build check", count} {
+		"n/a   ken: no [ken]", "ok    trust: ", "n/a   instructions: no AGENTS.md, CLAUDE.md or CONTEXT.md", sandboxLine, "n/a   build check: tack knows no build check", count} {
 		if !strings.Contains(out, want) {
 			t.Errorf("no %q in\n%s", want, out)
 		}
@@ -184,8 +184,8 @@ func TestDoctorCommand(t *testing.T) {
 	if code != exitError {
 		t.Errorf("exit %d with a server down", code)
 	}
-	if strings.Count(out, "\n") != 9 {
-		t.Errorf("%d lines, want 9 (8 checks and the count):\n%s", strings.Count(out, "\n"), out)
+	if strings.Count(out, "\n") != 10 {
+		t.Errorf("%d lines, want 10 (9 checks and the count):\n%s", strings.Count(out, "\n"), out)
 	}
 }
 

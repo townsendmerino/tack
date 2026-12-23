@@ -31,8 +31,12 @@ func coreOptions(cfg *config.Config, name, stateDir string, st *store.Store, hc 
 
 func coreOptionsWithBM25(cfg *config.Config, name, stateDir string, st *store.Store, hc *http.Client, stderr io.Writer, bm25 *bm25Pool) core.Options {
 	var servers []string
-	for n := range cfg.Servers {
-		servers = append(servers, "goinfer@"+n)
+	for n, srv := range cfg.Servers {
+		prefix := "goinfer@"
+		if srv.Kind == config.KindOpenAI {
+			prefix = "openai@"
+		}
+		servers = append(servers, prefix+n)
 	}
 	sort.Strings(servers)
 	opts := core.Options{Store: st, Version: version, Servers: servers, FitWindow: cfg.Run.FitWindow, FitReplyTokens: cfg.Run.FitReplyTokens, StopRepeats: cfg.Run.StopRepeats, KeepErrorLines: cfg.Run.KeepErrorLines, DeathNotes: cfg.Run.DeathNotes, StopCycles: cfg.Run.StopCycles, BudgetWarning: cfg.Run.BudgetWarning, MaskObservations: cfg.Run.MaskObservations, Summarize: cfg.Run.Summarize, SummaryStatements: cfg.Run.SummaryStatements, SummaryInContext: cfg.Run.SummaryInContext, ResultNotes: cfg.Run.ResultNotes, EditMessages: cfg.Run.EditMessages, InstructionsHead: cfg.Run.InstructionsHead, RecentlyChanged: cfg.Run.RecentlyChanged, FindRelated: cfg.Run.FindRelated,

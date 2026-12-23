@@ -197,3 +197,38 @@ func TestTrustedRequiresAnExplicitCurrentGrant(t *testing.T) {
 		t.Fatal("a modified invalid config remained Trusted")
 	}
 }
+
+// TestCheckRepoValidatesMaxMode: [session] max_mode in .tack/config.toml is validated by CheckRepo (and Trusted),
+// accepting "" and the four modes while rejecting unknown mode strings; ReadRepo still returns the decoded Repo and
+// digest so out-of-band grants can fail closed in core.
+func TestCheckRepoValidatesMaxMode(t *testing.T) {
+	if err := CheckRepo(Repo{}); err != nil {
+		t.Fatalf("empty max_mode: %v", err)
+	}
+	for _, m := range []string{"plan", "ask", "edits", "auto"} {
+		r, digest, err := ReadRepo(repoWith(t, "[session]\nmax_mode = \""+m+"\"\n"))
+		if err != nil || CheckRepo(r) != nil || r.Session.MaxMode != m || len(digest) != 64 {
+			t.Errorf("max_mode %q: %+v, %q, read=%v, check=%v", m, r, digest, err, CheckRepo(r))
+		}
+	}
+	st := Open(t.TempDir())
+	for _, bad := range []string{"bogus_mode", "yolo", "AUTO", " plan"} {
+		ws := repoWith(t, "[session]\nmax_mode = \""+bad+"\"\n")
+		r, digest, err := ReadRepo(ws)
+		if err != nil {
+			t.Fatalf("ReadRepo(%q) unexpected decode error: %v", bad, err)
+		}
+		if cerr := CheckRepo(r); cerr == nil || !strings.Contains(cerr.Error(), "not a mode") {
+			t.Errorf("max_mode %q: CheckRepo = %v, want error containing 'not a mode'", bad, cerr)
+		}
+		if len(digest) != 64 {
+			t.Errorf("max_mode %q: digest = %q, want 64 hex chars", bad, digest)
+		}
+		if err := st.Trust(ws, digest, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		if st.Trusted(ws) {
+			t.Errorf("max_mode %q: Trusted reported true on invalid max_mode", bad)
+		}
+	}
+}

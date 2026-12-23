@@ -57,6 +57,76 @@ cleared its rule so far, the two-night bundle run.
 **What has not been measured.** tack against another agent on the same model, the full evaluation the design
 describes (E1), and any of the context features the design bets on. Those bets are still bets.
 
+## Quickstart
+
+### 1. Build `tack`
+
+Requires Go (matching `go.mod`) with `cgo` disabled:
+
+```sh
+CGO_ENABLED=0 go build -o ~/.local/bin/tack ./cmd/tack
+```
+
+### 2. Create `~/.config/tack/config.toml`
+
+Every file or directory path in `config.toml` must be absolute or start with `~/`. Pick one of the two minimal
+setups below (`[ken] mode = "bm25"` turns on `ken` code and symbol search with no external embedding weights):
+
+**Option A — local `goinfer-serve` child on Apple Silicon (Metal):**
+
+```toml
+main = "local"
+
+[servers.local]
+kind = "goinfer-child"
+binary = "goinfer-serve"
+model_path = "~/models/qwen3-8b-q4_k_m.gguf"
+ctx = 16384
+args = ["-backend", "metal"]
+
+[ken]
+mode = "bm25"
+```
+
+**Option B — local OpenAI-compatible server (Ollama, LM Studio, or `llama-server`):**
+
+```toml
+main = "ollama"
+
+[servers.ollama]
+kind = "openai-remote"
+url = "http://127.0.0.1:11434"
+model = "qwen3:8b"
+ctx = 16384
+
+[ken]
+mode = "bm25"
+```
+
+(Or add a server from the CLI: `tack servers add ollama -kind openai-remote -url http://127.0.0.1:11434 -model qwen3:8b -ctx 16384 -main`.)
+
+### 3. Verify and run
+
+```sh
+# Check config, server window, ken index, repo trust, Seatbelt sandbox, and workspace build:
+tack doctor
+
+# Start the interactive terminal UI (auto-spawns the per-user daemon):
+tack
+
+# One-shot read-only question in a repository:
+tack run "where are config files loaded and validated?"
+
+# Headless sandboxed edit task (macOS):
+tack run --edit "add a unit test for empty input in ParseDuration"
+
+# Fix a failing test command in the sandbox (macOS):
+tack fix "go test -run TestParseDuration ./internal/config"
+```
+
+If you work inside a linked `git worktree` on macOS, trust the main repository root once from your terminal so
+sandboxed `git` commands can reach the shared `.git` directory: `tack trust -yes none /path/to/main-repo`.
+
 ## License
 
 MIT. See [`LICENSE`](LICENSE). To report a vulnerability, see [`SECURITY.md`](SECURITY.md).

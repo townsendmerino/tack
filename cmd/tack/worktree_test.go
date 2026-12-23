@@ -49,8 +49,10 @@ func TestLinkedWorktreeGitVerification(t *testing.T) {
 		t.Fatalf("normal repo: common=%q wt=%q note=%q", c, w, note)
 	}
 
-	// Linked worktree before tack trust: refused with a note naming tack trust on the parent repository.
-	if c, w, note := linkedWorktreeGit(wt, st, []string{elsewhere}); c != "" || w != "" || !strings.Contains(note, "tack trust "+realPath(mainRepo)) {
+	// Linked worktree before tack trust: refused with a note naming tack trust -yes none on the parent repository,
+	// explaining that git in bash cannot read or write the parent .git directory.
+	if c, w, note := linkedWorktreeGit(wt, st, []string{elsewhere}); c != "" || w != "" ||
+		!strings.Contains(note, "tack trust -yes none "+realPath(mainRepo)) || !strings.Contains(note, "cannot read or write") {
 		t.Fatalf("untrusted worktree: common=%q wt=%q note=%q", c, w, note)
 	}
 

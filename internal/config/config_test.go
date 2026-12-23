@@ -63,7 +63,7 @@ func TestLoadFailsLoudly(t *testing.T) {
 		"unknown kind":                     {"[servers.a]\nkind = \"ollama\"\n", "kind"},
 		"child no ctx":                     {"[servers.a]\nkind = \"goinfer-child\"\nbinary = \"b\"\nmodel_path = \"m\"\n", "ctx"},
 		"remote no url":                    {"[servers.a]\nkind = \"goinfer-remote\"\n", "url"},
-		"mixed":                            {"[servers.a]\nkind = \"goinfer-remote\"\nurl = \"u\"\nctx = 4\n", "for goinfer-child"},
+		"mixed":                            {"[servers.a]\nkind = \"goinfer-remote\"\nurl = \"u\"\nmodel_path = \"/m\"\n", "for goinfer-child"},
 		"main missing":                     {"main = \"z\"\n[servers.a]\nkind = \"goinfer-remote\"\nurl = \"u\"\n", "names no server"},
 		"no servers":                       {"main = \"z\"\n", "no [servers"},
 		"bad duration":                     {"[servers.a]\nkind = \"goinfer-child\"\nbinary = \"b\"\nmodel_path = \"m\"\nctx = 1\nidle_unload = \"soon\"\n", "duration"},
@@ -771,5 +771,105 @@ func TestCycleAndWarningSettings(t *testing.T) {
 		if _, err := load(t, server+bad); err == nil {
 			t.Errorf("%q loaded", bad)
 		}
+	}
+}
+
+// TestRemoteOptionalCtx: goinfer-remote and openai-remote accept an optional non-negative ctx fallback window, reject a
+// negative ctx, and leave goinfer-child requiring ctx > 0.
+func TestRemoteOptionalCtx(t *testing.T) {
+	for _, kind := range []string{KindRemote, KindOpenAI} {
+		c, err := load(t, fmt.Sprintf("[servers.r]\nkind = %q\nurl = \"http://127.0.0.1:11434\"\nmodel = \"qwen\"\nctx = 16384\n", kind))
+		if err != nil || c.Servers["r"].Ctx != 16384 {
+			t.Fatalf("%s ctx=16384: %+v, %v", kind, c, err)
+		}
+		c, err = load(t, fmt.Sprintf("[servers.r]\nkind = %q\nurl = \"http://127.0.0.1:11434\"\nmodel = \"qwen\"\n", kind))
+		if err != nil || c.Servers["r"].Ctx != 0 {
+			t.Fatalf("%s ctx omitted: %+v, %v", kind, c, err)
+		}
+		if _, err := load(t, fmt.Sprintf("[servers.r]\nkind = %q\nurl = \"http://127.0.0.1:11434\"\nctx = -1\n", kind)); err == nil || !strings.Contains(err.Error(), "ctx") {
+			t.Errorf("%s ctx=-1: %v, want error naming ctx", kind, err)
+		}
+	}
+	if _, err := load(t, "[servers.c]\nkind = \"goinfer-child\"\nbinary = \"/b\"\nmodel_path = \"/m.gguf\"\nctx = 0\n"); err == nil || !strings.Contains(err.Error(), "ctx") {
+		t.Errorf("child ctx=0: %v, want refused", err)
+	}
+}
+
+// TestRejectRelativeConfigPaths: file and directory settings in config.toml must be absolute or under ~/ (except binary,
+// which may also be a bare program name on PATH without a path separator).
+func TestRejectRelativeConfigPaths(t *testing.T) {
+	const remote = "[servers.a]\nkind = \"goinfer-remote\"\nurl = \"http://127.0.0.1:8080\"\n"
+	const child = "[servers.c]\nkind = \"goinfer-child\"\nbinary = \"/opt/goinfer-serve\"\nmodel_path = \"/m/q.gguf\"\nctx = 4096\n"
+
+	// Bare binary name on PATH is allowed; ~/ paths are allowed.
+	if c, err := load(t, "[servers.c]\nkind = \"goinfer-child\"\nbinary = \"goinfer-serve\"\nmodel_path = \"~/models/q.gguf\"\nctx = 4096\n"); err != nil || c.Servers["c"].Binary != "goinfer-serve" {
+		t.Fatalf("bare binary + ~/ model_path: %+v, %v", c, err)
+	}
+	if _, err := load(t, "state_dir = \"~/tack-state\"\n"+remote+"[ken]\nmodel_dir = \"~/ken-model\"\n"); err != nil {
+		t.Fatalf("~/ state_dir and ken.model_dir: %v", err)
+	}
+
+	bad := map[string]struct{ body, want string }{
+		"relative state_dir":      {"state_dir = \"state\"\n" + remote, "state_dir"},
+		"dot-slash state_dir":     {"state_dir = \"./state\"\n" + remote, "state_dir"},
+		"tilde-only state_dir":    {"state_dir = \"~\"\n" + remote, "state_dir"},
+		"relative model_path":     {"[servers.c]\nkind = \"goinfer-child\"\nbinary = \"/b\"\nmodel_path = \"models/q.gguf\"\nctx = 4096\n", "model_path"},
+		"dot-slash binary":        {"[servers.c]\nkind = \"goinfer-child\"\nbinary = \"./goinfer-serve\"\nmodel_path = \"/m/q.gguf\"\nctx = 4096\n", "binary"},
+		"subdir binary":           {"[servers.c]\nkind = \"goinfer-child\"\nbinary = \"bin/goinfer-serve\"\nmodel_path = \"/m/q.gguf\"\nctx = 4096\n", "binary"},
+		"relative token_file":     {"[servers.a]\nkind = \"goinfer-remote\"\nurl = \"http://x\"\ntoken_file = \"tok\"\n", "token_file"},
+		"openai relative token":   {"[servers.a]\nkind = \"openai-remote\"\nurl = \"http://x\"\ntoken_file = \"./tok\"\n", "token_file"},
+		"relative serve.key_file": {child + "[serve]\nserver = \"c\"\nkey_file = \"serve.key\"\n", "serve.key_file"},
+		"relative serve.timing":   {child + "[serve]\nserver = \"c\"\nkey_file = \"/k\"\ntiming_lock = \"timing.lock\"\n", "serve.timing_lock"},
+		"relative ken.model_dir":  {remote + "[ken]\nmodel_dir = \"models/ken\"\n", "ken.model_dir"},
+		"bm25 relative ken.model": {remote + "[ken]\nmode = \"bm25\"\nmodel_dir = \"models/ken\"\n", "ken.model_dir"},
+	}
+	for name, tc := range bad {
+		if _, err := load(t, tc.body); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: got %v, want error containing %q", name, err, tc.want)
+		}
+	}
+}
+
+// TestRealPathNonexistentLeafUnderSymlink: [sandbox] read and [[verify]] workspace entries whose leaf directory does
+// not exist yet still resolve symlinks on existing ancestor directories (such as /tmp -> /private/tmp on macOS).
+func TestRealPathNonexistentLeafUnderSymlink(t *testing.T) {
+	realBase, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	symParent := filepath.Join(t.TempDir(), "symroot")
+	if err := os.Symlink(realBase, symParent); err != nil {
+		t.Fatal(err)
+	}
+	throughSym := filepath.Join(symParent, "future", "ws")
+	wantReal := filepath.Join(realBase, "future", "ws")
+
+	body := fmt.Sprintf(`[servers.a]
+kind = "goinfer-remote"
+url = "http://127.0.0.1:8080"
+
+[sandbox]
+read = [%q]
+
+[[verify]]
+workspace = %q
+commands = ["make test"]
+build = "make build"
+`, throughSym, throughSym)
+	c, err := load(t, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Sandbox.Read) != 1 || c.Sandbox.Read[0] != wantReal {
+		t.Errorf("Sandbox.Read = %q, want [%q]", c.Sandbox.Read, wantReal)
+	}
+	if err := os.MkdirAll(wantReal, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.VerifyBuild(wantReal); got != "make build" {
+		t.Errorf("VerifyBuild(%q) = %q, want %q", wantReal, got, "make build")
+	}
+	if got := c.VerifyCommands(throughSym); !slices.Equal(got, []string{"make test"}) {
+		t.Errorf("VerifyCommands(%q) = %q, want [\"make test\"]", throughSym, got)
 	}
 }

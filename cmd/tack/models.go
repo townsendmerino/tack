@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -15,21 +16,46 @@ import (
 	"github.com/townsendmerino/tack/internal/models"
 )
 
+func modelsUsage(w io.Writer) {
+	fmt.Fprint(w, `usage: tack models list [-server NAME] [-config FILE]
+
+Flags:
+  -config FILE    config file (default ~/.config/tack/config.toml)
+  -server NAME    query only this configured server
+`)
+}
+
 // modelsCmd is `tack models list [-server NAME] [-config FILE]` (DESIGN §10).
 func modelsCmd(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "usage: tack models list [-server NAME] [-config FILE]")
+		modelsUsage(stderr)
 		return exitUsage
 	}
-	if args[0] != "list" {
+	switch args[0] {
+	case "help", "-h", "--help":
+		modelsUsage(stdout)
+		return exitOK
+	case "list":
+	default:
 		fmt.Fprintf(stderr, "tack models: unknown command %q; want list\n", args[0])
 		return exitUsage
 	}
 	fl := flag.NewFlagSet("models list", flag.ContinueOnError)
 	fl.SetOutput(stderr)
+	fl.Usage = func() {}
 	cfgPath := fl.String("config", "", "config file (default ~/.config/tack/config.toml)")
 	srvFlag := fl.String("server", "", "query only this configured server")
-	if err := fl.Parse(args[1:]); err != nil || fl.NArg() != 0 {
+	if err := fl.Parse(args[1:]); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			modelsUsage(stdout)
+			return exitOK
+		}
+		modelsUsage(stderr)
+		return exitUsage
+	}
+	if fl.NArg() != 0 {
+		fmt.Fprintf(stderr, "tack models list: unexpected argument %q (use -server NAME)\n", fl.Arg(0))
+		modelsUsage(stderr)
 		return exitUsage
 	}
 	cfg, _, stateDir, err := daemonConfig(*cfgPath)
@@ -101,6 +127,8 @@ func modelsCmd(args []string, stdout, stderr io.Writer) int {
 				win := "—"
 				if m.ContextWindow > 0 {
 					win = fmt.Sprintf("%d", m.ContextWindow)
+				} else if s.Ctx > 0 {
+					win = fmt.Sprintf("%d", s.Ctx)
 				}
 				fast := m.FastModel
 				if fast == "" {
@@ -111,7 +139,7 @@ func modelsCmd(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	_ = tw.Flush()
-	if hadErr && *srvFlag != "" {
+	if hadErr {
 		return exitError
 	}
 	return exitOK
