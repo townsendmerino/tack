@@ -36,12 +36,7 @@ func Probe(ctx context.Context, cfg *config.Config, name, stateDir string, load 
 	defer cancel()
 	switch s.Kind {
 	case config.KindChild:
-		// A load gets a directory of its own, so its pidfile, socket and stale-child sweep never touch the daemon's child.
-		dir := filepath.Join(stateDir, "goinfer", name)
-		if load {
-			dir += "-doctor"
-		}
-		return probeChild(ctx, s, dir, load, hc, pressure)
+		return probeChild(ctx, s, stateDir, name, load, hc, pressure)
 	case config.KindRemote, config.KindOpenAI:
 		tok := ""
 		if s.TokenFile != "" {
@@ -51,12 +46,13 @@ func Probe(ctx context.Context, cfg *config.Config, name, stateDir string, load 
 			}
 		}
 		if s.Kind == config.KindOpenAI {
-			return probeRemote(ctx, NewOpenAI(name, s.URL, tok, s.Model, hc))
+			return probeRemote(ctx, NewOpenAI(name, s.URL, tok, s.Model, hc).WithFallbackWindow(s.Ctx))
 		}
 		if !s.OnDemand {
-			return probeRemote(ctx, NewRemote(name, s.URL, tok, s.Model, hc))
+			return probeRemote(ctx, NewRemote(name, s.URL, tok, s.Model, hc).WithFallbackWindow(s.Ctx))
 		}
 		o := NewOnDemand(name, s.URL, tok, s.Model, s.Start, nil, hc)
+		o.WithFallbackWindow(s.Ctx)
 		st, err := o.call(ctx, http.MethodGet, "/tack/status")
 		if se, ok := errors.AsType[*serveError](err); ok && (se.Status == http.StatusUnauthorized || se.Status == http.StatusForbidden) {
 			return "", fmt.Errorf("%s refused the token (token_file must match tack serve's [serve] key_file): %w", name, err)
@@ -101,17 +97,41 @@ func probeRemote(ctx context.Context, r *Remote) (string, error) {
 		return "", err
 	}
 	if w := r.Window(); w > 0 {
+		if !r.WindowReported() {
+			return fmt.Sprintf("serves %s, window %d tokens (configured ctx; server did not report one)", r.Model(), w), nil
+		}
 		return fmt.Sprintf("serves %s, window %d tokens", r.Model(), w), nil
 	}
 	return fmt.Sprintf("serves %s; window unknown: it does not report one", r.Model()), nil
 }
 
-func probeChild(ctx context.Context, s config.Server, dir string, load bool, hc *http.Client,
+func probeChild(ctx context.Context, s config.Server, stateDir, name string, load bool, hc *http.Client,
 	pressure func() (Pressure, error)) (string, error) {
 	if _, err := os.Stat(s.ModelPath); err != nil {
 		return "", fmt.Errorf("model file: %w", err)
 	}
-	sup, err := NewSupervisor(ChildConfig{Binary: s.Binary, ModelPath: s.ModelPath, Model: s.Model, Ctx: s.Ctx, Args: s.Args,
+	// Check the daemon's own directory first so `tack doctor` and `tack doctor -load` enforce the same socket budget
+	// the daemon needs when starting the child.
+	daemonDir := filepath.Join(stateDir, "goinfer", name)
+	if err := checkAdminSocketPath(daemonDir); err != nil {
+		return "", err
+	}
+	dir := daemonDir
+	if load {
+		// A load gets a directory of its own, so its pidfile, socket and stale-child sweep never touch the daemon's
+		// child. When appending "-doctor" alone pushes admin.sock past 103 bytes, use a short 0700 temp directory
+		// cleaned up after Stop.
+		dir = daemonDir + "-doctor"
+		if checkAdminSocketPath(dir) != nil {
+			tmp, err := makeShortDoctorDir()
+			if err != nil {
+				return "", err
+			}
+			defer os.RemoveAll(tmp)
+			dir = tmp
+		}
+	}
+	sup, err := NewSupervisor(ChildConfig{Name: name, Binary: s.Binary, ModelPath: s.ModelPath, Model: s.Model, Ctx: s.Ctx, Args: s.Args,
 		Dir: dir, IdleUnload: s.IdleUnload.Duration, IdleExit: s.IdleExit.Duration, HTTPClient: hc, Admission: true,
 		AllowDevel: s.AllowDevel, Pressure: pressure})
 	if err != nil {
@@ -133,6 +153,13 @@ func probeChild(ctx context.Context, s config.Server, dir string, load bool, hc 
 	}
 	p, _ := sup.Plan()
 	return loadedLine(p), nil
+}
+
+func makeShortDoctorDir() (string, error) {
+	if dir, err := os.MkdirTemp("/tmp", "tkdoc-"); err == nil {
+		return dir, nil
+	}
+	return os.MkdirTemp("", "tkdoc-")
 }
 
 // loadedLine is a loaded child's probe line from its plan: goinfer's fit line, its decode path, and the window it

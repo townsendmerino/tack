@@ -229,6 +229,59 @@ func TestRuleMalformedToolCallsCaught(t *testing.T) {
 	}
 }
 
+func TestRuleTruncatedToolInputNormalizedForLogAndNextTurn(t *testing.T) {
+	q := msg("user", text("look"))
+	truncSSE := strings.Join([]string{
+		`event: message_start`,
+		`data: {"type":"message_start","message":{"id":"msg_trunc","usage":{"input_tokens":50}}}`,
+		``,
+		`event: content_block_start`,
+		`data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"t_bad","name":"read","input":{}}}`,
+		``,
+		`event: content_block_delta`,
+		`data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"path\":\"a.go"}}`,
+		``,
+		`event: content_block_stop`,
+		`data: {"type":"content_block_stop","index":0}`,
+		``,
+		`event: message_delta`,
+		`data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":7}}`,
+		``,
+		`event: message_stop`,
+		`data: {"type":"message_stop"}`,
+		``,
+	}, "\n")
+	c, r := synthetic(cassette.Interaction{Request: wireReq("disabled", q), Response: sseResp(truncSSE)})
+	conv := newConv()
+	_ = conv.BeginTurn("look", false)
+	resp, err := c.Stream(context.Background(), conv.Request(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Done(); err != nil {
+		t.Fatal(err)
+	}
+	why := resp.Malformed["t_bad"]
+	if why == "" || !strings.Contains(why, "a.go") {
+		t.Fatalf("Malformed = %v; want reason quoting truncated input", resp.Malformed)
+	}
+	if len(resp.Content) != 1 || string(resp.Content[0].Input) != "{}" {
+		t.Fatalf("Content = %+v; want normalized \"{}\"", resp.Content)
+	}
+	if _, err := json.Marshal(proto.AssistantMessage{Request: 1, Content: resp.Content, StopReason: resp.StopReason}); err != nil {
+		t.Fatalf("json.Marshal(AssistantMessage): %v", err)
+	}
+	if err := conv.AddResponse(resp.Content); err != nil {
+		t.Fatal(err)
+	}
+	if err := conv.AnswerTools([]server.ToolResult{{ID: "t_bad", Result: "error: malformed tool call: " + why, IsError: true}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := server.Validate(conv.Request()); err != nil {
+		t.Fatalf("Validate after normalized truncated tool_use: %v", err)
+	}
+}
+
 // roundTripFunc answers every request with 200 and the SSE body body() returns.
 type roundTripFunc func() string
 
