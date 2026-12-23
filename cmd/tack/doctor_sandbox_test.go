@@ -80,3 +80,38 @@ func TestAGoWorkNamingASiblingStillBuilds(t *testing.T) {
 		t.Fatalf("the build check with a go.work naming a sibling:\n%s\nstderr: %s", out, stderr.String())
 	}
 }
+
+// TestDoctorWithoutConfigStillChecksSandboxAndBuild: when config.toml does not exist yet, tack doctor prints a
+// bootstrap hint on the config line and still runs the workspace checks (trust, instructions, sandbox, build check) in
+// the real Seatbelt profile.
+func TestDoctorWithoutConfigStillChecksSandboxAndBuild(t *testing.T) {
+	missingCfg := filepath.Join(t.TempDir(), "missing-config.toml")
+	ws, _ := filepath.EvalSymlinks(t.TempDir())
+	if err := os.WriteFile(filepath.Join(ws, "go.mod"), []byte("module example.com/w\n\ngo 1.22\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, "w.go"), []byte("package w\n\nfunc Ok() int { return 1 }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	code := dispatch([]string{"doctor", "-config", missingCfg, "-workspace", ws}, &stdout, &stderr)
+	out := stdout.String()
+	if code != exitError {
+		t.Fatalf("exit %d, want %d:\n%s", code, exitError, out)
+	}
+	if strings.Contains(out, "nothing else was checked") {
+		t.Fatalf("aborted early on missing config:\n%s", out)
+	}
+	for _, want := range []string{
+		"FAIL  config:",
+		"tack servers add",
+		"README.md",
+		"ok    trust:",
+		"ok    sandbox: a command runs in it",
+		"ok    build check: go build -o /dev/null ./... passed in the sandbox",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in\n%s", want, out)
+		}
+	}
+}

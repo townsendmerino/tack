@@ -1,6 +1,6 @@
 # tack — design
 
-> **Status, 2026-11-30: P0 is built and P1 is in progress; §16.1 says what is built, what is behind a setting and what
+> **Status, 2026-12-23: P0 is built and P1 is in progress; §16.1 says what is built, what is behind a setting and what
 > is planned.** First drafted 2026-10-16 for the owner's review, before anything was built; sections without an "as
 > built" note still describe the plan. Scope: a Go daemon with a CLI and TUI, then a
 > native macOS app. A Qt Linux app follows later and is designed for here, not built. One consolidated doc by request:
@@ -391,17 +391,23 @@ flowchart LR
 
 ### 5.3 Where things live
 
-macOS paths; Linux uses the XDG equivalents.
+Exact paths (`internal/config/config.go:Path`, `internal/config/config.go:StateDir`). Settings come from `config.toml`
+and CLI flags, never environment variables (`XDG_CONFIG_HOME` and `XDG_STATE_HOME` are not read):
 
-- `~/Library/Application Support/tack/` — `daemon.sock` (0600, in a 0700 directory), `daemon.lock`, `client.token`,
-  `sessions/<id>/events.jsonl`, `blobs/` (sha256-addressed: file pre-images, large tool outputs, images), `index.db`
-  (SQLite, derived), `logs/`, `HALT` (§6.6), and the Mac goinfer's `-session-dir`. Sandboxed commands can neither read
-  nor write any of it (§6.6).
-- `~/.config/tack/config.toml` — user settings, shared by the CLI and the app (the app edits them through the daemon).
-- The Keychain — the bearer token for a remote goinfer, written and read by the daemon only, through Security.framework
-  called with purego: no cgo, and no secret on a command line, which `/usr/bin/security` would need.
-- In a repo — tack reads `AGENTS.md` and `CLAUDE.md` (§2.3 on their size), `.claude/skills/`, and an optional
-  `.tack/config.toml`; ken keeps its own `.ken/` snapshot and `.kenignore`.
+- `~/Library/Application Support/tack/` on macOS, `~/.local/state/tack/` on Linux (overridable via `state_dir` in
+  `config.toml`, absolute or `~/…`) — `daemon.sock` (0600, in a 0700 directory), `daemon.lock`, `client.token`,
+  `trust.json`, `sessions/<id>/events.jsonl`, `blobs/` (sha256-addressed: file pre-images, large tool outputs, images),
+  `index.db` (SQLite, derived), `logs/`, `HALT` (§6.6), and the supervised `goinfer-serve`'s `-session-dir`. Sandboxed
+  commands can neither read nor write any of it (§6.6).
+- `~/.config/tack/config.toml` on every platform (overridable via `-config`) — user settings, shared by the CLI and
+  the app (the app edits them through the daemon). Every file or directory setting in `config.toml` must be absolute or
+  under `~/` (`binary` may also be a bare program name on `PATH`).
+- Remote server bearer tokens — **today:** `token_file` in `[servers.<name>]`, an owner-only (`0600`) file read by
+  `internal/config/config.go:ReadToken`. **Planned for P4:** the macOS Keychain, written and read by the daemon only
+  through `Security.framework` called with `purego` (no cgo, and no secret on a command line).
+- In a repo — tack reads `AGENTS.md`, `CLAUDE.md` or `CONTEXT.md` (§2.3 on their size), `.agents/knowledge/` (when
+  `[run] knowledge` is on, ADR-007), `.claude/skills/` (planned), and an optional `.tack/config.toml` (§6.6); ken keeps
+  its own `.ken/` snapshot and `.kenignore`.
 
 ---
 
@@ -1068,9 +1074,14 @@ tool-use smoke set compares this merged set against the split one before it is f
 - **A repo's own configuration is untrusted until the owner trusts the repo.** Its hooks, MCP servers (P5) and
   `.tack/config.toml` take effect only after a trust step, recorded as an event; MCP servers then run under a sandbox
   profile of their own.
-  - **As built** (`internal/trust`; `internal/core/trust.go`; `cmd/tack/trust.go`): only `.tack/config.toml` exists to
-    trust, with one setting, `[commands] env`, the names of tack's environment variables that reach the repo's commands
-    beyond the short list. Hooks and MCP servers arrive with P5 and join the same grant.
+  - **As built** (`internal/trust`; `internal/core/trust.go`; `cmd/tack/trust.go`): `.tack/config.toml` has two
+    settings: `[commands] env`, the names of tack's environment variables that reach the repo's commands beyond the
+    short list, and `[session] max_mode`, a ceiling (`plan`, `ask`, `edits` or `auto`, validated by
+    `internal/trust/trust.go:CheckRepo` and enforced by `internal/core/trust.go:Core.clampMode`) that can only lower a
+    session's mode, never pick or raise one. Trusting a repository with no `.tack/config.toml` (`tack trust -yes none
+    <path>`) also records an explicit root grant that authorizes its verified linked `git worktree` checkouts in the
+    sandbox (`cmd/tack/worktree.go:linkedWorktreeGit`) while pinning the absence of `.tack/config.toml`. Hooks and MCP
+    servers arrive with P5 and join the same grant.
     - **A grant names the file's exact content** (SHA-256), not just the repo, the way direnv's does. A file changed after
       the grant, one that was not there when the owner trusted a repo with none, and a repo with no grant are all untrusted;
       the session's first prompt gets a warning (the `instructions` class, as the prompt-text scan's) saying which and what
@@ -1837,26 +1848,33 @@ and small, because tack's session model was drawn close to ACP's.
 - `tack [-mode plan|ask|edits|auto]` — the TUI, in the current directory's workspace. It starts in the `-mode` given, else
   `[session] mode` in the owner's own `~/.config/tack/config.toml`, else `plan` (§6.6, "Which mode a session starts in"). A
   value that is not a mode is a usage error before anything starts.
-- `tack run "<prompt>" [--mode] [--model] [--budget] [--json]` — headless; non-zero exit on failure or a budget trip;
-  `--json` streams events.
-- `tack sessions list|show|attach|fork|export`, `tack ctx <session>` (the context ledger), `tack usage [--since]`.
-- `tack models list|load|unload`, `tack servers add|list`.
-- `tack halt`, `tack resume`, `tack daemon start|stop|status|install|uninstall|logs`.
-- `tack doctor` — one line each, ok, FAIL or n/a: the config, the halt file, the daemon (with the `[run]` profile it
+- `tack run [flags] "<prompt>"` — headless (`--edit` for sandboxed edit tasks on macOS, `--daemon` to run over the
+  daemon, `--json` to stream events); non-zero exit on failure or a budget trip.
+- `tack fix [-task TEXT] "<test command>"` — make a failing test pass in the sandbox on macOS (§17.1).
+- `tack sessions list|show|attach|fork|export`, `tack trace [-json] [-html FILE] <session>`, `tack usage [-since] [-utc]`,
+  `tack rewind [-yes [-no-undo]] <session> [seq]`, `tack trust [-yes DIGEST] [path]`. (`tack ctx <session>`, the
+  context ledger CLI, is not built yet — P2.)
+- `tack models list [-server NAME]` (`models load|unload` are not built yet),
+  `tack servers list|add|remove|set-main`.
+- `tack halt [-reason TEXT] [-dry-run]`, `tack resume`,
+  `tack daemon run|start|stop|status|logs|install|uninstall` (and `tack daemon --fake <fixture>`).
+- `tack serve [-detach]` — the on-demand model server front (§8.2).
+- `tack doctor` — one line each, ok, FAIL or n/a: the config (when missing, prints a bootstrap hint and still checks the
+  workspace), the halt file, the daemon (with the `[run]` profile it
   applied, or, with none running, the one a daemon started now would apply), each configured server
-  (answering and serving its model, with its window as the server reports it, or "window unknown until it loads" (or,
-  for an on-demand server loading or busy, "until it is ready") for
-  one not loaded; the window is the server's, never a profile's; an on-demand server counts as "not started yet" only when nothing listens; never
-  started, and a child's model loaded only under `-load`, which prints goinfer's own fit line, runs the child from a
-  directory of its own and refuses while a daemon is up), ken's index for the workspace, the sandbox, and the
-  workspace's build check run in the sandbox within `-cap`. The build check is the workspace's `build` declared in
-  `[[verify]]`, never its `commands` (which may be its tests), else `go build -o /dev/null ./...`, which writes nothing into the workspace
-  (`internal/tools/buildcheck.go:BuildCheck`). A failed build check says whether the environment caused it
-  (`internal/shell/envfail.go:EnvironmentFailure`: tack's shell finding no program, the sandbox refusing an exec, or
-  the Go toolchain's own unindented `go:` line), it ran to the cap, or the code caused it. Built
-  (`cmd/tack/doctor.go`); instruction files and their token sizes against the window are not reported yet. ken's
-  `doctor` and goinfer's `serve check` are the models.
-- `tack acp`, `tack eval …` (§15), `tack eval models` (E0).
+  (answering and serving its model, with its window as the server reports it or from `ctx`, warning when neither gives a
+  window that window fitting and compaction stay inactive until `ctx` is set; an on-demand server counts as "not started
+  yet" only when nothing listens and is never started; a child's model is loaded only under `-load`, which prints
+  goinfer's own fit line, runs the child from a directory of its own and refuses while a daemon is up), ken's index for
+  the workspace, repository trust (`.tack/config.toml`, linked `git worktree` trust, and `go.work` `[sandbox] read`
+  notes), the workspace's instruction file and its token size against the window budget, the sandbox, and the
+  workspace's build check run in the sandbox within `-cap` (noting any `[[verify]]` ancestor/subdirectory near-miss).
+  The build check is the workspace's `build` declared in
+  `[[verify]]`, never its `commands` (which may be its tests), else `go build -o /dev/null ./...`, which writes nothing
+  into the workspace (`internal/tools/buildcheck.go:BuildCheck`). A failed build check says whether the environment
+  caused it (`internal/shell/envfail.go:EnvironmentFailure`), it ran to the cap, or the code caused it. Built
+  (`cmd/tack/doctor.go`). ken's `doctor` and goinfer's `serve check` are the models.
+- `tack eval models` (E0, §15). (`tack acp` is not built yet — P5.)
 
 **TUI** (Bubble Tea): the transcript; a multi-line composer where `@` completes files and symbols from ken and `/` runs
 commands; a status line (model and server, a model load in progress such as "loading model on nobara", what is in flight, mode, window fill and its reused share, ken state); toggled panes for the
@@ -2379,26 +2397,26 @@ active worktrees, not `10`). Cross-worktree `ken` index sharing waits for P5 beh
 memory already at `N = 2` (avoiding retention overhead that loses at low checkout counts) and keep single-file `Refresh`
 under `2,000 ms`.
 
-### 16.1 Where the build stands (2026-11-30)
+### 16.1 Where the build stands (2026-12-23)
 
-Read from the tree at main `24b2074` on 2026-11-30, row by row (the earlier readings were at PR #138, 2026-11-09, and at
-`e0a7801`, 2026-11-21). "Behind a setting" means built, off by default in `config.toml`'s `[run]`,
-and not adopted by a screen unless the row says so. `docs/design/p1-notes.md` has each step's detail.
+Read from the tree on 2026-12-23, row by row (earlier readings were on 2026-11-09, 2026-11-21 and 2026-11-30). "Behind
+a setting" means built, off by default in `config.toml`'s `[run]`, and not adopted by a screen unless the row says so.
+`docs/design/p1-notes.md` has each step's detail.
 
 | area | built | behind a setting | not built |
 |---|---|---|---|
-| protocol, store (§6.2, §9) | event log, blobs, JSON-RPC types, Swift generator, fixtures; `session/new`, `session/subscribe`, `session/prompt`, `session/cancel`, `session/fork`, `session/setMode`, `session/release`, `session/rewind`, `session/list`, `permission/respond`, `workspace/complete`, `workspace/trust`, `daemon/status`, `daemon/shutdown`, `usage/summary` | — | the rest of §9.2's methods |
-| daemon (§6.1) | lock, socket, peer check, client token, auto-spawn, crash recovery, drain | — | LaunchAgent install; `tack doctor` (planned, with a session-start probe: `docs/tasks/task-design-review-build-2026-11.md`, Track P) |
-| model servers (§6.4, §8) | goinfer client and supervised child, admission by `fit` (G2) and a memory-pressure check before a load, the run-time memory guard (the model unloads at *critical* pressure), the OpenAI-compatible adapter, nobara on demand (shape awaiting the owner) | — | the model registry; roles beyond `main` and the summarizer's alias |
-| loop (§6.3) | turns, the four modes, budgets, halt, the `done` report on tests, the pre-send window check (on whenever the server reports the window and a prompt size; no setting gates it, `fit_window` included: a request the server counts as over the window is not sent) | the bundle (adopted, §12.25 of the calibration pre-registration): `fit_window`, `stop_repeats`, `result_notes`, `instructions_head`, `refuse_duplicate_edits`, `verify_done`, `edit_tolerances`; also `subagents`, `best_of`, `build_after_edit`, `restate_task`, `edit_messages`, `no_instructions`; `keep_error_lines` (a cut result also keeps the lines from its omitted middle that look like errors, multi-line failure messages included, within the same limit); `stop_cycles` (a sequence of 2 to 4 calls that comes back three times with every result unchanged ends the turn, `cycle_loop`), `budget_warning` (the model is told once a turn, after the tool results, when a per-turn budget is 80% used) | mid-turn steering (a message into a running turn; `session/cancel`, which ends a running turn, is built); named profiles and `tack fix` (planned in the build task above, not built); `[run] handoff` (the explore-then-edit handoff): gate 0 missed on 2026-11-30 (`docs/measurements/e1-handoff-gate0-2026-11-30.md`); a new trigger (R3) was built and failed tier 1, 0 of 3 (`docs/measurements/e1-handoff-tier1-2026-11-30.md`); the owner stopped the handoff on 2026-11-30, so it is not built on main |
-| tools (§6.5) | `read`, `glob`, `grep`, `edit`, `write`, `bash`, `read_output`, `search`, `symbol`, `todo`, `ask_user`, `done`; `task` with `subagents` | `edit_lines`, `current_symbol`, `recently_changed`, `find_related`, `lean_results`, `history`; `death_notes` (a `bash` result says why the command died: it printed nothing for most of its timeout, or the same line has failed three times with no file changed) | `web_fetch`, MCP tools (P5); a verification command that is not Go's (planned) |
-| permissions and sandbox (§6.6) | modes, rules on parsed commands, `tackd shell` with its run-time check, the Seatbelt profile with escape tests, the read allowlist, the always-ask guard, redaction, the control-character escape, the short environment for commands, the prompt-text scan, the tripwire (`[guard] tripwire_threshold`, on at 3 unless the owner sets another; eval runs leave it off), repo trust for `.tack/config.toml` | — | one-spawn grants and the network proxy (P5); trusted hooks and MCP servers (P5) |
+| protocol, store (§6.2, §9) | event log, blobs, JSON-RPC types, Swift generator, fixtures; `session/new`, `session/subscribe`, `session/prompt`, `session/steer`, `session/followup`, `session/cancel`, `session/fork`, `session/setMode`, `session/release`, `session/rewind`, `session/list`, `permission/respond`, `workspace/complete`, `workspace/trust`, `daemon/status`, `daemon/shutdown`, `usage/summary`, `session/trace` | — | the rest of §9.2's methods |
+| daemon (§6.1) | lock, socket, peer check, client token, auto-spawn, crash recovery, drain, config-change detection (`config_stale`), workspace index idle close (`[daemon] index_idle`), LaunchAgent `tack daemon install|uninstall`, `tack daemon logs`, `tack doctor` | — | systemd user-unit install on Linux |
+| model servers (§6.4, §8) | goinfer client and supervised child, admission by `fit` (G2) and a memory-pressure check before a load, the run-time memory guard (the model unloads at *critical* pressure) with remote fallback, the OpenAI-compatible adapter, optional `ctx` fallback window on `goinfer-remote` and `openai-remote` (ADR-014), main-model thinking-off summarization fallback when no `-fast` alias is listed (ADR-014), `tack serve` on-demand front holding goinfer's timing lock shared and yielding to timed runs | — | the model registry; roles beyond `main` and the summarizer's alias |
+| loop (§6.3) | turns, the four modes, mid-turn steering (`session/steer`) and queued follow-ups (`session/followup`), named profiles (`bundle-v1` for in-process tasks, `interactive-v1` for daemon sessions, `none`; ADR-013), `[[verify]]` (`commands` and `build`) and non-Go verification (`pytest`, `npm`/`pnpm test`, `cargo build`/`test`, `make test`), budgets, halt, the `done` report on tests, the pre-send window check | `bundle-v1` (adopted, §12.25): `fit_window`, `stop_repeats`, `result_notes`, `instructions_head`, `refuse_duplicate_edits`, `verify_done`, `edit_tolerances`; `interactive-v1` adds `lean_results`, `mask_observations`, `summarize`, `history`, `summary_in_context` (plus `max_tokens = 4096`, `fit_reply_tokens = 2048`); opt-in: `preflight`, `code_mode`, `code_mode_hint`, `subagents`, `best_of`, `build_after_edit`, `restate_task`, `edit_messages`, `no_instructions`, `keep_error_lines`, `stop_cycles`, `budget_warning` | `[run] handoff` (stopped 2026-11-30 after gate 0 and tier 1; `docs/measurements/e1-handoff-tier1-2026-11-30.md`) |
+| tools (§6.5) | `read`, `glob`, `grep`, `edit`, `write`, `bash`, `search`, `symbol`, `done`; `read_output` and `todo` enabled in `interactive-v1` while `bundle-v1` stays frozen (ADR-014); `task` with `subagents`; `run_script` (Starlark) with `code_mode` | `edit_lines`, `current_symbol`, `recently_changed`, `find_related`, `lean_results`, `history`, `death_notes`, `code_mode` | `ask_user` stays off until attended question UI exists (ADR-014); `web_fetch`, MCP tools (P5) |
+| permissions and sandbox (§6.6) | modes, rules on parsed commands, `tackd shell` with its run-time check, the Seatbelt profile (strict `(deny network*)` including loopback, toolchain read roots and `$TMPDIR` caches, `[tack sandbox note]` denial attribution; ADR-014) with escape tests, the read allowlist, `go.work` `GOWORK=off` scoping, the always-ask guard (frozen), redaction, control-character and invisible-Unicode escaping, the short environment for commands, the prompt-text scan, the tripwire (`[guard] tripwire_threshold`), repo trust for `.tack/config.toml` (`[commands] env`, `[session] max_mode`) and verified linked `git worktree` roots | — | one-spawn grants and the network proxy (P5); trusted hooks and MCP servers (P5) |
 | checkpoints (§6.8) | shadow-repository snapshots before `bash`, edit and write pre-images, `tack rewind` restoring files and forking the conversation | `snapshots` (on by default) | — |
-| instructions (§6.7) | head and sections of instruction files | `knowledge` (ADR-007), `section_search` | memory pins on code hashes; dreaming; skills, hooks, slash commands |
+| instructions (§6.7) | head and sections of instruction files (`AGENTS.md`, `CLAUDE.md`, `CONTEXT.md`) | `knowledge` (ADR-007), `section_search` | memory pins on code hashes; dreaming; skills, hooks, slash commands |
 | context (§7) | — | turn-1 injection (`inject_context`), the repo map (`repo_map`), masking (`mask_observations`, `compact_at_cliff`, `widen_repeats`), summarizing and re-retrieval (`summarize`, `summary_statements`, `summary_in_context`, `summary_retrieve`) | the ledger and inspector; staleness (ken K3 is open); auto-context's modes; pinning what faults; the dead-weight trigger |
-| CLI and TUI (§10) | `tack run`, `daemon`, `serve`, `halt`, `resume`, `rewind`, `usage`, `eval`; the TUI: screen model and terminal layer (`internal/tui`, `tack` on a terminal) with inline approvals (a, s, d, and e to edit the rule), Esc to cancel, Enter during a run to queue a follow-up and Ctrl-S to steer (`/steer`, `/send`, `/drop`), `@` path completion, Shift+Tab to change mode (auto asks first), a multi-line composer, the start picker, `/` commands from one table, with a popup (`/help`, `/keys`, `/cancel`, `/release`, `/quit` or `/exit`, and one per pane; a bare `exit` or `quit` leaves too), and the todos, changes and inspector panes; `tack trust` | — | `/sessions` (the picker, opened while a session is on screen); `sessions`, `ctx`, `models`, `servers`, `doctor`, `acp` |
+| CLI and TUI (§10) | `tack run`, `fix`, `daemon` (`run\|start\|stop\|status\|logs\|install\|uninstall`, `--fake`), `serve`, `halt`, `resume`, `rewind`, `trust`, `sessions` (`list\|show\|attach\|fork\|export`), `servers` (`list\|add\|remove\|set-main`), `models` (`list`), `trace`, `usage`, `doctor`, `eval`; the TUI (`internal/tui`, `tack` on a terminal) with inline approvals (`a`, `s`, `d`, `e`, guarded by the 1 s wait and by a non-empty composer; ADR-009, ADR-014), `Esc` to cancel, `Ctrl+C` clearing a draft or cancelling a running turn before exiting (ADR-014), `Enter` during a run to queue a follow-up and `Ctrl-S` to steer (`/steer`, `/send`, `/drop`), `@` path completion, `Shift+Tab` to change mode (`auto` asks first), multi-line composer, start picker (ADR-011), `/` command popup, and todos, changes and inspector panes | — | `/sessions` (opening the picker while a session is on screen); `tack ctx`, `tack models load\|unload`, `tack acp` |
 | clients (§9.4, §11) | generated Swift protocol types | — | `internal/render`, `internal/acp`, the macOS app |
-| evaluation (§15) | E0, the E1 pilot and calibration runners (the pilot's `-screen` runs the P1 screen's two arms on one server), the task miner, `calreport`, the replay tools, `tools/p1screen` (the screen's read, as registered) | — | the P1 screen's record. The screen is registered (`docs/measurements/e1-full-run-p1-rule-registration-2026-11-16.md`, amended 2026-11-18, 2026-11-21 and 2026-11-22) and **ran on 2026-11-29 (night)**; its results are in `~/tack-runs/e1/p1-screen-2026-11-25/runs/results.jsonl` on the Mac (the directory is named for the registration date, not the run date). The record and the read are not written; this table states no verdict |
+| evaluation (§15) | E0, the E1 pilot and calibration runners (the pilot's `-screen` runs the P1 screen's two arms on one server), the task miner, `calreport`, the replay tools, `tools/p1screen`, `tools/macsoak` | — | the P1 screen's record (ran 2026-11-29 night; record and read not yet written) |
 
 **What the measurements have changed since the draft** (the records are in `docs/measurements/`; §0, §2.3 and §8.4 are
 not yet rewritten for them; `proposal-design-review-2026-11-09.md` proposes how). The owner decided on 2026-11-30

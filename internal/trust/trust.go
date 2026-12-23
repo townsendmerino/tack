@@ -40,8 +40,20 @@ type Repo struct {
 type Session struct {
 	// MaxMode is a ceiling on the mode a session starts in or is moved to: plan, ask, edits or auto. A session asks for a mode
 	// and gets the stricter of it and this; nothing here can raise a mode, and the repository has no setting that picks one.
-	// Its value is checked where it is used (core), since this package imports nothing of tack's.
+	// Granting and diagnostic callers validate it with CheckRepo; ReadRepo decodes the raw string so an out-of-band grant for an
+	// unknown mode still fails closed to plan in core.
 	MaxMode string `toml:"max_mode"`
+}
+
+// CheckRepo validates semantic constraints on a decoded repository configuration (such as [session] max_mode) before a
+// grant is recorded or reported valid.
+func CheckRepo(r Repo) error {
+	switch r.Session.MaxMode {
+	case "", "plan", "ask", "edits", "auto":
+		return nil
+	default:
+		return fmt.Errorf("%s: [session] max_mode: %q is not a mode (plan, ask, edits or auto)", ConfigPath, r.Session.MaxMode)
+	}
 }
 
 // Commands is [commands]: what the repository's commands are given.
@@ -232,8 +244,8 @@ func (s *Store) Trusted(root string) bool {
 	if s == nil {
 		return false
 	}
-	_, digest, rerr := ReadRepo(root)
-	if rerr != nil {
+	repo, digest, rerr := ReadRepo(root)
+	if rerr != nil || CheckRepo(repo) != nil {
 		return false
 	}
 	g, ok, err := s.Lookup(root)

@@ -92,15 +92,15 @@ func linkedWorktreeGit(root string, st *trust.Store, tackPaths []string) (common
 		t := resolveAncestors(tp)
 		if within(cDir, t) || within(t, cDir) {
 			return "", "", "linked git worktree's common .git directory " + cDir + " overlaps tack's own path " + t +
-				", so git writes stay denied in the sandbox"
+				", so git commands in bash cannot read or write the parent .git directory in the sandbox"
 		}
 	}
 
 	// If the worktree itself carries a .tack/config.toml (valid or broken), that worktree must hold a matching grant.
 	_, wtDigest, wtErr := trust.ReadRepo(ws)
 	if wtErr != nil || (wtDigest != "" && !st.Trusted(ws)) {
-		return "", "", "linked git worktree uses " + cDir + " outside the workspace, and this worktree's " +
-			trust.ConfigPath + " is not trusted, so git writes stay denied in the sandbox. To allow them, run: tack trust " + ws
+		return "", "", "linked git worktree's " + trust.ConfigPath +
+			" is not trusted, so git commands in bash cannot read or write the parent .git directory in the sandbox; run: tack trust " + ws
 	}
 	if st.Trusted(ws) {
 		return cDir, wtDir, ""
@@ -113,8 +113,10 @@ func linkedWorktreeGit(root string, st *trust.Store, tackPaths []string) (common
 		}
 		trustTarget = parent
 	}
-	return "", "", "linked git worktree uses " + cDir + " outside the workspace, which is not trusted, so git commands " +
-		"cannot write there in the sandbox. To allow it, run: tack trust " + trustTarget
+	if _, d, err := trust.ReadRepo(trustTarget); err == nil && d == "" {
+		return "", "", "linked git worktree's parent .git is untrusted (git commands in bash cannot read or write it in the sandbox); run: tack trust " + trustTarget + " -yes none"
+	}
+	return "", "", "linked git worktree's parent repository is untrusted (git commands in bash cannot read or write its .git directory in the sandbox); run: tack trust " + trustTarget
 }
 
 // readRegularLine reads the single trimmed line of path only when Lstat shows a regular file (never a symlink or

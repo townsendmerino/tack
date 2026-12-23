@@ -382,3 +382,50 @@ task tack runs itself keeps `bundle-v1`.
 **Consequences.** A daemon session waits longer for a compaction's summary and the cold prefill after it. `interactive-v1`
 stays unmeasured and may change until it is measured. `tools/drivesessions` loads its config as the daemon does, and its
 example config names `bundle-v1`, so its logs stay replayable.
+
+## ADR-014 — Usability defaults for OpenAI-compatible servers, Seatbelt toolchains, interactive tools and TUI keys
+
+**Status:** decided 2026-12-23 (owner).
+
+**Context.** A cold-start usability audit across `openai-remote` servers (Ollama, LM Studio, `llama-server`), daily
+macOS toolchain builds inside Seatbelt, multi-turn `interactive-v1` conversations, and the terminal UI found four gaps
+requiring product decisions:
+
+1. OpenAI-compatible `/v1/models` endpoints rarely report a context window or a `-fast` thinking-off alias, leaving
+   `fit_window` and compaction inactive and dropping model-written compaction summaries.
+2. Common macOS developer toolchains (Homebrew, rustup/cargo, pyenv/uv, nvm/volta/fnm, Xcode/CLT caches) read from user
+   toolchain directories or write per-run cache files outside Go's `GOCACHE`, while Seatbelt still cannot scope
+   loopback listeners safely (`ADR-005`).
+3. `read_output` (needed to page truncated tool results, especially under `lean_results`) and `todo` were built in
+   `internal/tools` without being wired into interactive sessions, while `bundle-v1`'s tool schema is frozen by its
+   calibration record and `ask_user` has no attended question UI yet.
+4. In the TUI, `Ctrl+C` exited the client immediately even with an unsent composer draft or an active turn, and typing
+   `a`, `s`, `d` or `e` into a non-empty composer more than one second after an inline approval arrived answered the
+   approval instead of inserting text.
+
+**Decision.**
+
+1. **Optional `ctx` fallback and main-model summarization fallback.** `openai-remote` and `goinfer-remote` servers
+   accept an optional non-negative `ctx` in `config.toml` (`internal/config/config.go:Server.Ctx`) used as the fallback
+   context window whenever `/v1/models` reports none (`0`); a server-reported window still wins. When no `-fast` alias
+   is listed by the server, compaction summarization falls back to the main model with thinking disabled instead of
+   skipping model summarization.
+2. **Toolchain Seatbelt roots and denial attribution, with network strictly denied.** Seatbelt widens read access to
+   standard local toolchain roots and routes mutable tool caches into the session's `$TMPDIR` while keeping
+   `SecNetwork` strictly `(deny network*)`, loopback included (preserving `ADR-005`'s hold until a port-scoped or VM
+   mechanism exists). When a sandboxed command fails on a permission or network error, its result appends a
+   `[tack sandbox note]` line attributing the sandbox boundary so neither the model nor the user mistakes it for a code
+   bug.
+3. **`read_output` and `todo` in `interactive-v1` only.** Sessions running under `interactive-v1` enable `read_output`
+   and `todo`. `bundle-v1` and `none` keep their exact calibrated tool set unchanged, and `ask_user` remains disabled
+   in all profiles until attended client UI supports answering it.
+4. **TUI `Ctrl+C` and composer approval guard.** Pressing `Ctrl+C` in the TUI clears a non-empty composer draft first,
+   or cancels a running turn when the composer is empty, exiting only when idle with an empty composer. Single-letter
+   approval keys (`a`, `s`, `d`, `e`) act on a pending approval only when the composer is empty (in addition to
+   `ADR-009`'s one-second initial guard), so typing a follow-up draft never answers a permission prompt.
+
+**Consequences.** OpenAI-compatible local servers gain window fitting and summarizing compaction once `ctx` is set on
+`[servers.<name>]` (`tack doctor` warns when a server reports no window and `ctx` is unset). `bundle-v1`'s fixed-prompt
+token count and E1 replay byte-identity do not move; `interactive-v1`'s fixed prompt grows by `read_output` and `todo`
+and stays within `ADR-003`'s fixed-prompt budget. Answering an approval by single-letter shortcut while a draft sits in
+the composer requires clearing or sending the draft first.

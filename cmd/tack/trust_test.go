@@ -91,7 +91,7 @@ func TestTrustShowsThenTrusts(t *testing.T) {
 	}
 	bare := repoWithConfig(t, "")
 	code, out, _ = trustRun(t, "-config", cfg, bare)
-	if code != exitOK || !strings.Contains(out, "nothing to trust") {
+	if code != exitOK || strings.Contains(out, "nothing to trust") || !strings.Contains(out, "worktree") {
 		t.Errorf("no file: %d %q", code, out)
 	}
 	if code, out, errs := trustRun(t, "-config", cfg, "-yes", shownDigest(t, out), bare); code != exitOK {

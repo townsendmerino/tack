@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"os"
 	"os/signal"
@@ -22,10 +23,12 @@ import (
 	"github.com/townsendmerino/tack/internal/kensearch"
 	"github.com/townsendmerino/tack/internal/loop"
 	"github.com/townsendmerino/tack/internal/models"
+	"github.com/townsendmerino/tack/internal/perms"
 	"github.com/townsendmerino/tack/internal/proto"
 	"github.com/townsendmerino/tack/internal/sandbox"
 	"github.com/townsendmerino/tack/internal/shell"
 	"github.com/townsendmerino/tack/internal/tools"
+	"github.com/townsendmerino/tack/internal/trust"
 	"github.com/townsendmerino/tack/internal/window"
 )
 
@@ -39,18 +42,43 @@ type doctorCheck struct {
 	run  func(context.Context) (string, error)
 }
 
+func doctorUsage(w io.Writer) {
+	fmt.Fprint(w, `usage: tack doctor [-workspace DIR] [-load] [-cap 2m] [-config FILE]
+
+Check whether tack can work in a workspace: config, halt, daemon, servers, ken, trust, instructions, sandbox and build check.
+
+Flags:
+  -workspace DIR    repository to check (default: git root of the current directory)
+  -load             start each goinfer-child server and load its model to read goinfer's fit line
+  -cap DURATION     maximum time for the build check and ken's index (default 2m0s)
+  -config FILE      config file (default ~/.config/tack/config.toml)
+`)
+}
+
 // doctorCmd is `tack doctor`: whether tack can work in a workspace, one line per check, before a session finds out. It
-// reports the config, the halt file, the daemon, each configured server, ken's index, the sandbox and the workspace's
-// build check in the sandbox. It changes nothing but ken's index under the workspace (as a session's first search
-// would) and loads no model unless -load is given. It exits 0 when no check failed and 1 when one did.
+// reports the config, the halt file, the daemon, each configured server, ken's index, repository trust, instructions,
+// the sandbox and the workspace's build check in the sandbox. It changes nothing but ken's index under the workspace
+// (as a session's first search would) and loads no model unless -load is given. It exits 0 when no check failed and 1
+// when one did.
 func doctorCmd(args []string, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	cfgPath := fs.String("config", "", "config file (default ~/.config/tack/config.toml)")
-	wsFlag := fs.String("workspace", "", "repository to check (default: the git root of the current directory)")
-	load := fs.Bool("load", false, "start each goinfer-child server and load its model, to read goinfer's fit line; this takes the machine's memory while it lasts")
-	limit := fs.Duration("cap", 2*time.Minute, "the most time the build check and ken's index may each take")
-	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
+	fl := flag.NewFlagSet("doctor", flag.ContinueOnError)
+	fl.SetOutput(stderr)
+	fl.Usage = func() {}
+	cfgPath := fl.String("config", "", "config file (default ~/.config/tack/config.toml)")
+	wsFlag := fl.String("workspace", "", "repository to check (default: the git root of the current directory)")
+	load := fl.Bool("load", false, "start each goinfer-child server and load its model, to read goinfer's fit line; this takes the machine's memory while it lasts")
+	limit := fl.Duration("cap", 2*time.Minute, "the most time the build check and ken's index may each take")
+	if err := fl.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			doctorUsage(stdout)
+			return exitOK
+		}
+		doctorUsage(stderr)
+		return exitUsage
+	}
+	if fl.NArg() != 0 {
+		fmt.Fprintf(stderr, "tack doctor: unexpected argument %q (use -workspace DIR)\n", fl.Arg(0))
+		doctorUsage(stderr)
 		return exitUsage
 	}
 	ws := *wsFlag
@@ -67,6 +95,23 @@ func doctorCmd(args []string, stdout, stderr io.Writer) int {
 
 	cfg, path, stateDir, err := daemonConfig(*cfgPath)
 	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			missingPath, createHint := *cfgPath, "it"
+			if missingPath == "" {
+				missingPath, _ = config.Path()
+				createHint = "~/.config/tack/config.toml"
+			} else if abs, aerr := filepath.Abs(missingPath); aerr == nil {
+				missingPath = abs
+			}
+			fallbackState, serr := config.StateDir()
+			if serr == nil && missingPath != "" {
+				checks := []doctorCheck{{"config", func(context.Context) (string, error) {
+					return "", fmt.Errorf("%s not found; run \"tack servers add ...\" or create %s; see README.md", missingPath, createHint)
+				}}}
+				checks = append(checks, doctorWorkspaceChecks(nil, filepath.Dir(missingPath), fallbackState, ws, *limit)...)
+				return runDoctor(ctx, checks, stdout)
+			}
+		}
 		fmt.Fprintf(stdout, "FAIL  config: %v\n", err)
 		fmt.Fprintln(stdout, "tack doctor: the config does not load; nothing else was checked")
 		return exitError
@@ -101,14 +146,40 @@ func doctorChecks(cfg *config.Config, configDir, stateDir, ws string, load bool,
 					return "", fmt.Errorf("-load starts no model beside a daemon's: %s; stop it (tack daemon stop) or drop -load", why)
 				}
 			}
-			return models.Probe(ctx, cfg, name, stateDir, load, nil, nil)
+			line, err := models.Probe(ctx, cfg, name, stateDir, load, nil, nil)
+			if err != nil {
+				return "", err
+			}
+			s := cfg.Servers[name]
+			if strings.Contains(line, "window unknown: it does not report one") {
+				if s.Ctx > 0 {
+					line = strings.Replace(line, "window unknown: it does not report one", fmt.Sprintf("window %d tokens (from config ctx)", s.Ctx), 1)
+				} else {
+					line += fmt.Sprintf(" (window fitting and compaction are inactive until ctx is set on [servers.%s])", name)
+				}
+			}
+			return line, nil
 		}})
 	}
-	edit := editKit(stateDir, configDir, cfg.Sandbox.Read)
-	checks = append(checks,
-		doctorCheck{"ken", func(ctx context.Context) (string, error) { return doctorKen(ctx, cfg.Ken, ws, limit) }},
-		doctorCheck{"instructions", func(context.Context) (string, error) { return doctorInstructions(ws, cfg) }},
-		doctorCheck{"sandbox", func(ctx context.Context) (string, error) {
+	checks = append(checks, doctorCheck{"ken", func(ctx context.Context) (string, error) { return doctorKen(ctx, cfg.Ken, ws, limit) }})
+	checks = append(checks, doctorWorkspaceChecks(cfg, configDir, stateDir, ws, limit)...)
+	return checks
+}
+
+// doctorWorkspaceChecks are the workspace checks that can run with or without a loaded config.toml.
+func doctorWorkspaceChecks(cfg *config.Config, configDir, stateDir, ws string, limit time.Duration) []doctorCheck {
+	var read []string
+	var declared string
+	if cfg != nil {
+		read = cfg.Sandbox.Read
+		declared = cfg.VerifyBuild(ws)
+	}
+	nearMiss := verifyNearMiss(cfg, ws)
+	edit := editKit(stateDir, configDir, read)
+	return []doctorCheck{
+		{"trust", func(context.Context) (string, error) { return doctorTrust(ws, stateDir, configDir, read) }},
+		{"instructions", func(context.Context) (string, error) { return doctorInstructions(ws, cfg) }},
+		{"sandbox", func(ctx context.Context) (string, error) {
 			res, err := sandboxRun(ctx, edit, ws, "true", 30*time.Second)
 			if err != nil {
 				return "", err
@@ -118,11 +189,87 @@ func doctorChecks(cfg *config.Config, configDir, stateDir, ws string, load bool,
 			}
 			return "a command runs in it", nil
 		}},
-		doctorCheck{"build check", func(ctx context.Context) (string, error) {
-			return doctorBuild(ctx, edit, ws, cfg.VerifyBuild(ws), limit)
+		{"build check", func(ctx context.Context) (string, error) {
+			line, err := doctorBuild(ctx, edit, ws, declared, limit)
+			if nearMiss == "" {
+				return line, err
+			}
+			if err != nil {
+				if errors.Is(err, errNA) {
+					base := strings.TrimSuffix(err.Error(), ": "+errNA.Error())
+					return "", fmt.Errorf("%s; %s: %w", base, nearMiss, errNA)
+				}
+				return "", fmt.Errorf("%w; %s", err, nearMiss)
+			}
+			return line + "; " + nearMiss, nil
 		}},
-	)
-	return checks
+	}
+}
+
+// doctorTrust checks ws's .tack/config.toml against the trust store, verifies linked git worktree trust before the
+// build check runs in the sandbox, and surfaces go.work GOWORK=off notes naming the required [sandbox] read root.
+func doctorTrust(ws, stateDir, configDir string, read []string) (string, error) {
+	st := trust.Open(stateDir)
+	repo, digest, rerr := trust.ReadRepo(ws)
+	if rerr != nil {
+		return "", rerr
+	}
+	if err := trust.CheckRepo(repo); err != nil {
+		return "", err
+	}
+	if err := perms.CheckExtraEnv(repo.Commands.Env); err != nil {
+		return "", fmt.Errorf("%s: %w", trust.ConfigPath, err)
+	}
+	if _, _, lerr := st.Lookup(ws); lerr != nil {
+		return "", lerr
+	}
+	if _, _, wtNote := linkedWorktreeGit(ws, st, []string{stateDir, configDir}); wtNote != "" {
+		if before, ok := strings.CutSuffix(wtNote, " -yes none"); ok {
+			wtNote = strings.Replace(before, "run: tack trust ", "run: tack trust -yes none ", 1)
+		}
+		return "", errors.New(wtNote)
+	}
+	var notes []string
+	chk := st.Check(ws)
+	switch {
+	case chk.Applied:
+		notes = append(notes, trust.ConfigPath+" trusted and applied")
+	case chk.Notice != "":
+		notes = append(notes, chk.Notice)
+	case digest == "" && st.Trusted(ws):
+		notes = append(notes, "repository root trusted (no "+trust.ConfigPath+")")
+	default:
+		notes = append(notes, "no "+trust.ConfigPath)
+	}
+	var envExtra []string
+	if chk.Applied {
+		envExtra = chk.Repo.Commands.Env
+	}
+	if _, gwNote := goWorkEnv(ws, read, perms.InheritedEnv("GOWORK", envExtra)); gwNote != "" {
+		notes = append(notes, gwNote)
+	}
+	return strings.Join(notes, "; "), nil
+}
+
+// verifyNearMiss reports an informative note when [[verify]] has no exact match for ws but names an ancestor or
+// descendant directory of ws.
+func verifyNearMiss(cfg *config.Config, ws string) string {
+	if cfg == nil || len(cfg.Verify) == 0 {
+		return ""
+	}
+	root := realPath(ws)
+	for _, v := range cfg.Verify {
+		if realPath(v.Workspace) == root {
+			return ""
+		}
+	}
+	for _, v := range cfg.Verify {
+		vw := realPath(v.Workspace)
+		if within(vw, root) || within(root, vw) {
+			return fmt.Sprintf("note: [[verify]] names %s, not %s ([[verify]] matches exact workspace roots)", vw, root)
+		}
+	}
+	return ""
 }
 
 // runDoctor runs the checks in order and prints one line each, then a count; it returns the exit code.
@@ -164,12 +311,19 @@ func oneLine(s string) string {
 }
 
 // fromFirstError is a command's output from its first line that reports something: the "# package" headers go build
-// prints before a package's errors are dropped, so the line oneLine keeps is the first error, not a heading.
+// prints before a package's errors and Go's non-fatal Seatbelt telemetry upload-token warning are dropped, so the line
+// oneLine keeps is the first real compiler or command error.
 func fromFirstError(out string) string {
-	lines := strings.Split(strings.TrimSpace(out), "\n")
-	for i, l := range lines {
+	var filtered []string
+	for l := range strings.SplitSeq(strings.TrimSpace(out), "\n") {
+		if strings.Contains(l, "error acquiring upload token:") {
+			continue
+		}
+		filtered = append(filtered, l)
+	}
+	for i, l := range filtered {
 		if t := strings.TrimSpace(l); t != "" && !strings.HasPrefix(t, "# ") {
-			return strings.Join(lines[i:], "\n")
+			return strings.Join(filtered[i:], "\n")
 		}
 	}
 	return out
@@ -254,7 +408,7 @@ func daemonStatusLine(st proto.DaemonStatusResult) (string, error) {
 // token size against the instruction budget for the main server's configured window (or loop.DesignWindow when unset).
 // Invisible or bidirectional characters fail the check.
 func doctorInstructions(ws string, cfg *config.Config) (string, error) {
-	if cfg.Run.NoInstructions {
+	if cfg != nil && cfg.Run.NoInstructions {
 		return "", fmt.Errorf("disabled by [run] no_instructions: %w", errNA)
 	}
 	name, content, notice := core.ReadInstructionFile(ws)
@@ -265,8 +419,10 @@ func doctorInstructions(ws string, cfg *config.Config) (string, error) {
 		return "", errors.New(notice)
 	}
 	win := loop.DesignWindow
-	if srv, ok := cfg.Servers[cfg.Main]; ok && srv.Ctx > 0 {
-		win = srv.Ctx
+	if cfg != nil {
+		if srv, ok := cfg.Servers[cfg.Main]; ok && srv.Ctx > 0 {
+			win = srv.Ctx
+		}
 	}
 	tokens := window.SectionTokens(content)
 	budget := window.NewBudget(win).Limit
@@ -274,7 +430,7 @@ func doctorInstructions(ws string, cfg *config.Config) (string, error) {
 		return fmt.Sprintf("%s: ~%d tokens (fits %d%% budget of ~%d for %d window)", name, tokens, window.SectionShare, budget, win), nil
 	}
 	mode := "section"
-	if cfg.Run.InstructionsHead {
+	if cfg != nil && cfg.Run.InstructionsHead {
 		mode = "head"
 	}
 	return fmt.Sprintf("%s: ~%d tokens (over %d%% budget of ~%d for %d window; loaded in %s mode)", name, tokens, window.SectionShare, budget, win, mode), nil
@@ -292,6 +448,9 @@ func doctorKen(ctx context.Context, k *config.Ken, ws string, limit time.Duratio
 	s, err := kensearch.Open(ctx, ws, kensearch.Options{Mode: k.Mode, ModelDir: k.ModelDir,
 		DenseRetriever: k.DenseRetriever, Snapshot: true})
 	if err != nil {
+		if k.Mode != "bm25" {
+			return "", fmt.Errorf("cannot load embedding weights from %s (or set mode = \"bm25\" in [ken] to run without embedding weights): %w", k.ModelDir, err)
+		}
 		return "", err
 	}
 	defer s.Close()
