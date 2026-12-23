@@ -21,16 +21,19 @@ type Picker struct {
 	Workspace string
 	// Sessions are the rows, as PickerSessions gives them.
 	Sessions []proto.SessionInfo
+	// Current is the session already on screen when /sessions opened the picker; "" on the start picker.
+	Current proto.SessionID
 	// Open opens the session id, or a new one for "", and subscribes to it. It runs off the UI goroutine.
 	Open func(id proto.SessionID) (Backend, error)
 
 	sel     int          // 0 is the new session; i is Sessions[i-1]
+	page    int          // rows visible in the last rendered frame, for PgUp/PgDn
 	opening bool         // Open is running
 	early   []tea.KeyMsg // text keys pressed while it runs, for the composer it opens
 	failed  string       // why the last Open failed
 }
 
-// OpenedMsg is the answer to Picker.Open.
+// OpenedMsg is the answer to Picker.Open or /new.
 type OpenedMsg struct {
 	Backend Backend
 	Err     error
@@ -46,6 +49,14 @@ func PickerSessions(all []proto.SessionInfo) []proto.SessionInfo {
 	return out
 }
 
+// selectedID returns the selected session's id when a session row (not "New session") is highlighted.
+func (p *Picker) selectedID() (proto.SessionID, bool) {
+	if p.sel <= 0 || p.sel-1 >= len(p.Sessions) {
+		return "", false
+	}
+	return p.Sessions[p.sel-1].ID, true
+}
+
 // key takes a key while the picker has the screen. Text typed while a session opens is kept for its composer, so typing
 // straight on loses nothing; any other key then is dropped, since Esc would end a turn the user has not seen yet.
 func (p *Picker) key(k tea.KeyMsg) tea.Cmd {
@@ -57,11 +68,20 @@ func (p *Picker) key(k tea.KeyMsg) tea.Cmd {
 		return nil
 	}
 	rows := len(p.Sessions) + 1
+	step := max(p.page, 5)
 	switch k.Type {
 	case tea.KeyDown:
 		p.sel = (p.sel + 1) % rows
 	case tea.KeyUp:
 		p.sel = (p.sel + rows - 1) % rows
+	case tea.KeyHome:
+		p.sel = 0
+	case tea.KeyEnd:
+		p.sel = rows - 1
+	case tea.KeyPgUp:
+		p.sel = max(p.sel-step, 0)
+	case tea.KeyPgDown:
+		p.sel = min(p.sel+step, rows-1)
 	case tea.KeyEnter:
 		if p.sel == 0 {
 			return p.open("")
@@ -84,11 +104,33 @@ func (p *Picker) open(id proto.SessionID) tea.Cmd {
 	}
 }
 
-// opened ends the picker with the session's backend and gives the composer the keys pressed meanwhile; a failed open goes
-// back to the rows with the reason, and drops those keys, since the next row opened can be another session.
+// resetForSession clears per-session view and composer state while preserving the configured context window denominator.
+func (a *App) resetForSession() {
+	win := a.Screen.Status.Window
+	a.Screen = View{Status: Status{Window: win}}
+	a.history, a.histPos = nil, 0
+	a.pane, a.rule, a.confirmAuto = "", nil, false
+	a.clearInput()
+	a.complete = completion{}
+}
+
+// opened ends the picker (or finishes /new) with the session's backend and gives the composer the keys pressed meanwhile;
+// a failed open from the picker returns to the rows with the reason, while a failed /new notes the error in the transcript.
 func (a *App) opened(m OpenedMsg) tea.Cmd {
 	p := a.Picker
 	if p == nil {
+		if m.Err != nil {
+			a.Screen.note("! new session: " + m.Err.Error())
+			return nil
+		}
+		if a.Backend != nil {
+			a.resetForSession()
+		}
+		a.Backend = m.Backend
+		a.question.at = a.arrived()
+		if r, ok := m.Backend.(interface{ Ready() }); ok {
+			r.Ready()
+		}
 		return nil
 	}
 	if m.Err != nil {
@@ -96,13 +138,13 @@ func (a *App) opened(m OpenedMsg) tea.Cmd {
 		return nil
 	}
 	if a.Backend != nil {
-		// Switching sessions mid-run via /sessions starts a fresh screen for the new session's replay.
-		a.Screen = View{}
-		a.history, a.histPos = nil, 0
-		a.pane, a.rule, a.confirmAuto = "", nil, false
+		a.resetForSession()
 	}
 	a.Backend, a.Picker = m.Backend, nil
 	a.question.at = a.arrived() // a question in the replay is on screen only from now: its wait starts here
+	if r, ok := m.Backend.(interface{ Ready() }); ok {
+		r.Ready()
+	}
 	var cmds []tea.Cmd
 	for _, k := range p.early {
 		_, cmd := a.key(k)
@@ -126,6 +168,7 @@ func (p *Picker) frame(width, height int, now time.Time) string {
 	}
 	out := []string{fit("  tack · "+p.Workspace, width), ""}
 	room := max(height-len(out)-len(tail), 1)
+	p.page = room
 	first := max(min(p.sel-room/2, len(p.Sessions)+1-room), 0)
 	for i := first; i < min(first+room, len(p.Sessions)+1); i++ {
 		mark := "  "
@@ -138,14 +181,22 @@ func (p *Picker) frame(width, height int, now time.Time) string {
 	return strings.Join(out[:min(len(out), height)], "\n")
 }
 
-// row is row i's text: for a session its title, when it was last used, its mode and its state.
+// row is row i's text: for a session its title (marked "(current)" when active), when it was last used, its mode and its state.
 func (p *Picker) row(i, width int, now time.Time) string {
 	if i == 0 {
 		return "New session"
 	}
 	s := p.Sessions[i-1]
 	title := cmp.Or(s.Title, "(no title)")
+	current := p.Current != "" && s.ID == p.Current
+	const tag = " (current)"
 	if width < pickerColumns {
+		if current {
+			if width > cells(tag) {
+				return fit(title, width-cells(tag)) + tag
+			}
+			return fit(title+tag, width)
+		}
 		return title
 	}
 	status := s.Status
@@ -154,7 +205,11 @@ func (p *Picker) row(i, width int, now time.Time) string {
 	}
 	cols := fmt.Sprintf("  %-11s  %-5s  %-15s", ago(now, *s.LastTurnAt), s.Mode, status)
 	w := width - cells(cols)
-	return runewidth.FillRight(fit(title, w), w) + cols
+	shown := fit(title, w)
+	if current && w > cells(tag) {
+		shown = fit(title, w-cells(tag)) + tag
+	}
+	return runewidth.FillRight(shown, w) + cols
 }
 
 // ago is how long before now t was, in the coarsest unit that says it, and the date beyond a week.

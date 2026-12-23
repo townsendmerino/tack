@@ -141,7 +141,7 @@ func TestAFrameFillsItsSize(t *testing.T) {
 						t.Fatalf("%s seq %d at %dx%d: line %d is %d cells or ends in a space: %q", s.name, ev.Seq, sz[0], sz[1], i, n, l)
 					}
 				}
-				if st := v.Status.Line(); lines[sz[1]-1] != fit(st, sz[0]) {
+				if st := v.Status.Fit(sz[0]); lines[sz[1]-1] != st {
 					t.Fatalf("%s seq %d: last line %q, want the status %q", s.name, ev.Seq, lines[sz[1]-1], st)
 				}
 			}
@@ -246,7 +246,7 @@ func TestControlCharactersNeverReachTheFrame(t *testing.T) {
 // a stream from a newer daemon does not fill the transcript.
 func TestAnUnreadableEventIsNotedOncePerType(t *testing.T) {
 	var v View
-	for i := 0; i < 5; i++ {
+	for i := range 5 {
 		v.Apply(proto.Event{Seq: int64(i + 1), Type: "future.kind", Payload: json.RawMessage(`{}`)})
 	}
 	v.Apply(proto.Event{Seq: 6, Type: proto.EvTurnEnd, Payload: json.RawMessage(`{"stop_reason":"error","extra":1}`)})
