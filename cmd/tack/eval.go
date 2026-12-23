@@ -18,28 +18,36 @@ import (
 const exitHeld = 75
 
 func evalCmd(args []string, stdout, stderr io.Writer) int {
-	if len(args) > 0 && args[0] == "mine" {
-		return mineCmd(args[1:], stdout, stderr)
-	}
-	if len(args) > 0 && args[0] == "pilot" {
-		return pilotCmd(args[1:], stdout, stderr)
-	}
-	if len(args) > 0 && args[0] == "pilot-serve" {
-		return pilotServeCmd(args[1:], stdout, stderr)
+	const evalModelsUsage = "tack eval models -manifest FILE -out DIR [-arm NAME] [-fit-only] [-tack-rev REV]"
+	if len(args) > 0 {
+		switch args[0] {
+		case "-h", "--h", "-help", "--help":
+			fmt.Fprintln(stdout, "usage:", evalModelsUsage)
+			return exitOK
+		case "help":
+			if len(args) == 1 || args[1] == "models" {
+				return evalCmd([]string{"models", "-h"}, stdout, stderr)
+			}
+		case "mine":
+			return mineCmd(args[1:], stdout, stderr)
+		case "pilot":
+			return pilotCmd(args[1:], stdout, stderr)
+		case "pilot-serve":
+			return pilotServeCmd(args[1:], stdout, stderr)
+		}
 	}
 	if len(args) == 0 || args[0] != "models" {
 		fmt.Fprintln(stderr, "usage: tack eval models -manifest FILE -out DIR [-arm NAME] [-fit-only]")
 		return exitUsage
 	}
 	fs := flag.NewFlagSet("eval models", flag.ContinueOnError)
-	fs.SetOutput(stderr)
 	manifest := fs.String("manifest", "", "the box's E0 manifest (eval/e0/<box>.toml)")
 	out := fs.String("out", "", "results directory (durable: not /tmp)")
 	arm := fs.String("arm", "", "run only this arm")
 	fitOnly := fs.Bool("fit-only", false, "load each arm and record goinfer's plan; nothing is timed (the day fit check)")
 	rev := fs.String("tack-rev", "", "the tack commit this binary must have been built from (checked against its build info)")
-	if err := fs.Parse(args[1:]); err != nil {
-		return exitUsage
+	if code, ok := parseFlags(fs, args[1:], argSpec{cmd: "tack eval models", usage: evalModelsUsage, minArgs: 0, maxArgs: 0}, stdout, stderr); !ok {
+		return code
 	}
 	if *manifest == "" || *out == "" {
 		fmt.Fprintln(stderr, "tack eval models: -manifest and -out are required")

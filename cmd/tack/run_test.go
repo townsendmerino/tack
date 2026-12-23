@@ -677,3 +677,83 @@ func TestRunSectionsUnderTheProfile(t *testing.T) {
 		t.Errorf("sections under bundle-v1 gave the head: %s", bundle)
 	}
 }
+
+// TestRunPipedStdinAndPromptFlag: piped stdin works alone or combined with an argument / -p prompt (separated by
+// "\n\n"), and flags placed after the positional prompt are parsed rather than rejected.
+func TestRunPipedStdinAndPromptFlag(t *testing.T) {
+	ws := t.TempDir()
+	runWith := func(stdin string, args ...string) (int, string, string) {
+		t.Helper()
+		ts := httptest.NewServer(goinfertest.NewScripted("m", 16384, goinfertest.Says("ok")))
+		defer ts.Close()
+		cfg := writeConfig(t, ts.URL)
+		var stdout, stderr bytes.Buffer
+		fullArgs := append(append([]string{}, args...), "--json", "--config", cfg, "--workspace", ws)
+		var r io.Reader
+		if stdin != "" {
+			r = strings.NewReader(stdin)
+		}
+		code := runCmdWithStdin(fullArgs, r, &stdout, &stderr)
+		return code, userMessageLine(stdout.String()), stderr.String()
+	}
+
+	// Piped stdin alone.
+	if code, msg, errs := runWith("from pipe\n"); code != exitOK || !strings.Contains(msg, `"text":"from pipe"`) {
+		t.Errorf("piped stdin alone: code=%d msg=%s err=%s", code, msg, errs)
+	}
+
+	// Positional prompt + piped stdin (and flags AFTER positional prompt!).
+	if code, msg, errs := runWith("stack trace line", "Explain this failure:"); code != exitOK || !strings.Contains(msg, `Explain this failure:\n\nstack trace line`) {
+		t.Errorf("arg + piped stdin: code=%d msg=%s err=%s", code, msg, errs)
+	}
+
+	// -p prompt + piped stdin.
+	if code, msg, errs := runWith("diff body", "-p", "Review diff:"); code != exitOK || !strings.Contains(msg, `Review diff:\n\ndiff body`) {
+		t.Errorf("-p + piped stdin: code=%d msg=%s err=%s", code, msg, errs)
+	}
+
+	// Real OS pipe through dispatchMain (hasPipedStdin).
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pw.WriteString("via real os.Pipe\n"); err != nil {
+		t.Fatal(err)
+	}
+	pw.Close()
+	defer pr.Close()
+	ts := httptest.NewServer(goinfertest.NewScripted("m", 16384, goinfertest.Says("ok")))
+	defer ts.Close()
+	cfg := writeConfig(t, ts.URL)
+	var pOut, pErr bytes.Buffer
+	if code := dispatchMain([]string{"run", "Prefix:", "--json", "--config", cfg, "--workspace", ws}, pr, &pOut, &pErr); code != exitOK ||
+		!strings.Contains(userMessageLine(pOut.String()), `Prefix:\n\nvia real os.Pipe`) {
+		t.Errorf("dispatchMain with os.Pipe: code=%d out=%s err=%s", code, pOut.String(), pErr.String())
+	}
+}
+
+// TestRunPrintsSessionIDOnStderr: non-JSON `tack run` prints `tack: session s_...` on stderr so the user has the
+// session ID for `tack rewind` and `tack trace`, while `--json` does not.
+func TestRunPrintsSessionIDOnStderr(t *testing.T) {
+	ws := t.TempDir()
+	ts := httptest.NewServer(goinfertest.NewScripted("m", 16384, goinfertest.Says("done"), goinfertest.Says("done")))
+	defer ts.Close()
+	cfg := writeConfig(t, ts.URL)
+
+	var stdout, stderr bytes.Buffer
+	if code := dispatch([]string{"run", "--config", cfg, "--workspace", ws, "hi"}, &stdout, &stderr); code != exitOK {
+		t.Fatalf("run: %d %s", code, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "tack: session s_") {
+		t.Errorf("non-json stderr missing session ID:\n%s", stderr.String())
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if code := dispatch([]string{"run", "--json", "--config", cfg, "--workspace", ws, "hi"}, &stdout, &stderr); code != exitOK {
+		t.Fatalf("run --json: %d %s", code, stderr.String())
+	}
+	if strings.Contains(stderr.String(), "tack: session s_") {
+		t.Errorf("--json stderr unexpectedly printed session banner:\n%s", stderr.String())
+	}
+}

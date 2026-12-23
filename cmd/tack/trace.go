@@ -16,25 +16,29 @@ import (
 // It derives the session's span tree from its event log (and any child subagent logs whose Parent is that session) and
 // prints a text waterfall, JSON (-json), or a self-contained HTML page (-html FILE).
 func traceCmd(args []string, stdout, stderr io.Writer) int {
+	const traceUsage = "tack trace [-json] [-html FILE] [-config FILE] <session>"
 	fl := flag.NewFlagSet("trace", flag.ContinueOnError)
-	fl.SetOutput(stderr)
 	cfgPath := fl.String("config", "", "config file (default ~/.config/tack/config.toml)")
 	asJSON := fl.Bool("json", false, "print the derived span tree as JSON")
 	htmlPath := fl.String("html", "", "write a self-contained HTML waterfall page to FILE (\"-\" for stdout)")
-	if err := fl.Parse(args); err != nil || fl.NArg() != 1 {
-		fmt.Fprintln(stderr, "usage: tack trace [-json] [-html FILE] [-config FILE] <session>")
-		return exitUsage
+	if code, ok := parseFlags(fl, args, argSpec{cmd: "tack trace", usage: traceUsage, minArgs: 1, maxArgs: 1}, stdout, stderr); !ok {
+		return code
 	}
 	if *asJSON && *htmlPath != "" {
 		fmt.Fprintln(stderr, "tack trace: -json and -html cannot both be set")
 		return exitUsage
 	}
-	id := proto.SessionID(fl.Arg(0))
-	if !store.ValidSessionID(id) {
-		fmt.Fprintf(stderr, "tack trace: %q is not a session id\n", id)
+	ref := fl.Arg(0)
+	if !validSessionRef(ref) {
+		fmt.Fprintf(stderr, "tack trace: %q is not a session id\n", ref)
 		return exitUsage
 	}
 	stateDir, err := usageStateDir(*cfgPath)
+	if err != nil {
+		fmt.Fprintln(stderr, "tack trace:", err)
+		return exitError
+	}
+	id, err := resolveSessionID(stateDir, gitRoot(), ref)
 	if err != nil {
 		fmt.Fprintln(stderr, "tack trace:", err)
 		return exitError

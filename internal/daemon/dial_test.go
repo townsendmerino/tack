@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -243,4 +244,29 @@ func TestDialWaitsForADrainingDaemonsSocketToGo(t *testing.T) {
 	if err := <-next; err != nil {
 		t.Fatal(err)
 	}
+}
+
+// TestDialChecksSocketPathLength: Dial checks the socket path's byte length before dialing so an overlong state_dir
+// fails with CheckSocketPath's actionable 103-byte guidance instead of a bare connect error.
+func TestDialChecksSocketPathLength(t *testing.T) {
+	overlong := filepath.Join("/tmp", "tack-overlong-"+string(make([]byte, MaxSocketPath)))
+	for i := len("/tmp/tack-overlong-"); i < len(overlong); i++ {
+		overlong = overlong[:i] + "a" + overlong[i+1:]
+	}
+	_, err := Dial(overlong, testClient, nil, 0)
+	if err == nil {
+		t.Fatal("Dial succeeded on an overlong socket path")
+	}
+	if got := err.Error(); !containsAll(got, "103", "Set a shorter state_dir in config.toml") {
+		t.Fatalf("Dial error = %q; want CheckSocketPath's 103-byte state_dir hint", got)
+	}
+}
+
+func containsAll(s string, subs ...string) bool {
+	for _, sub := range subs {
+		if !bytes.Contains([]byte(s), []byte(sub)) {
+			return false
+		}
+	}
+	return true
 }

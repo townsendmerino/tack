@@ -46,6 +46,9 @@ func (c *Conn) Close() error { return c.nc.Close() }
 // and waiting up to wait for a socket, which the next daemon binds once the draining one has let go.
 func Dial(stateDir string, client proto.ClientInfo, spawn func() error, wait time.Duration) (*Conn, error) {
 	path := SocketPath(stateDir)
+	if err := CheckSocketPath(path); err != nil {
+		return nil, err
+	}
 	nc, sock, err := connect(path, spawn, wait)
 	for attempt := 1; ; attempt++ {
 		if err != nil {

@@ -30,12 +30,12 @@ const exitBusy = 75
 // [serve] listen. With -detach it checks goinfer's timing lock (exit 75 when a timed run holds it), starts itself in a
 // session of its own, and returns: the daemon on the Mac runs that over ssh when socket activation is not set up.
 func serveCmd(args []string, stdout, stderr io.Writer) int {
+	const serveUsage = "tack serve [-detach] [-config FILE]"
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
-	fs.SetOutput(stderr)
 	cfgPath := fs.String("config", "", "config file (default ~/.config/tack/config.toml)")
 	detach := fs.Bool("detach", false, "start in the background, after checking goinfer's timing lock, and return")
-	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
-		return exitUsage
+	if code, ok := parseFlags(fs, args, argSpec{cmd: "tack serve", usage: serveUsage, minArgs: 0, maxArgs: 0}, stdout, stderr); !ok {
+		return code
 	}
 	cfg, path, stateDir, err := taskConfig(*cfgPath)
 	if err != nil {

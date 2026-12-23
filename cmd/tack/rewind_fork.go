@@ -28,9 +28,13 @@ func forkBoundary(events []proto.Event, seq int64) int64 {
 }
 
 // forkAfterRewind makes the child session a rewind goes on in (DESIGN §6.8): the conversation up to the boundary, with the
-// files already restored to their state at seq. It says what it made. A fork that fails leaves the files restored, and says so.
+// files already restored to their state at seq. When no completed turn precedes seq (boundary == 1), it skips creating a
+// spurious 0-turn fork. A fork that fails leaves the files restored, and says so.
 func forkAfterRewind(st *store.Store, session proto.SessionID, events []proto.Event, seq int64, stdout, stderr io.Writer) int {
 	at := forkBoundary(events, seq)
+	if at <= 1 {
+		return exitOK
+	}
 	child := store.NewSessionID(time.Now())
 	if err := loop.Fork(st, session, child, at); errors.Is(err, store.ErrForkNotDurable) {
 		// The fork is complete and findable; only its directory entry is not known to be on disk.

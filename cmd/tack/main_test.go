@@ -20,7 +20,7 @@ func TestMain(m *testing.M) {
 		if p := os.Getenv("TACK_TEST_PATH"); p != "" {
 			os.Setenv("PATH", p)
 		}
-		os.Exit(dispatch(os.Args[1:], os.Stdout, os.Stderr))
+		os.Exit(dispatchMain(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 	}
 	testgit.Isolate()
 	os.Exit(m.Run())

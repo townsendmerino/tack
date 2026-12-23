@@ -20,14 +20,18 @@ import (
 // rewind would change, and with -yes it does it, unless the rewind couldn't be undone, which takes -no-undo too. It restores the working tree only, and records a rewind event; the
 // conversation fork waits for session/fork. Paths are printed quoted, since a file name can hold anything.
 func rewindCmd(args []string, stdout, stderr io.Writer) int {
+	const rewindUsage = "tack rewind [-yes [-no-undo] [-overwrite]] [-config FILE] <session> [seq]"
 	fs := flag.NewFlagSet("rewind", flag.ContinueOnError)
-	fs.SetOutput(stderr)
 	cfgPath := fs.String("config", "", "config file (default ~/.config/tack/config.toml)")
 	yes := fs.Bool("yes", false, "restore the files; without it, say what would change")
 	noUndo := fs.Bool("no-undo", false, "with -yes, restore the files even if the rewind can't be undone")
-	overwrite := fs.Bool("overwrite", false, "with -yes, restore files even where they changed outside tack since the last edit")
-	if err := fs.Parse(args); err != nil || fs.NArg() < 1 || fs.NArg() > 2 {
-		fmt.Fprintln(stderr, "usage: tack rewind [-yes [-no-undo] [-overwrite]] <session> [seq]")
+	overwrite := fs.Bool("overwrite", false, "with -yes, restore files even where they changed outside tack since the session")
+	if code, ok := parseFlags(fs, args, argSpec{cmd: "tack rewind", usage: rewindUsage, minArgs: 1, maxArgs: 2}, stdout, stderr); !ok {
+		return code
+	}
+	ref := fs.Arg(0)
+	if !validSessionRef(ref) {
+		fmt.Fprintf(stderr, "tack rewind: %q is not a session id\nusage: %s\n", ref, rewindUsage)
 		return exitUsage
 	}
 	fail := func(err any) int {
@@ -51,11 +55,14 @@ func rewindCmd(args []string, stdout, stderr io.Writer) int {
 			return fail(err)
 		}
 	}
+	session, err := resolveSessionID(stateDir, gitRoot(), ref)
+	if err != nil {
+		return fail(err)
+	}
 	st, err := store.Open(stateDir)
 	if err != nil {
 		return fail(err)
 	}
-	session := proto.SessionID(fs.Arg(0))
 	events, err := st.Events(session, 0)
 	if err != nil {
 		return fail(err)
@@ -105,14 +112,27 @@ func rewindCmd(args []string, stdout, stderr io.Writer) int {
 		}
 		fmt.Fprintf(stdout, "%s %q\n", verb, c.Path)
 	}
+	outside := shadowChangedOutside(ctx, stateDir, point.workspace, shadow, events, changes)
+	for _, p := range outside {
+		fmt.Fprintf(stdout, "changed outside tack: %q is not what the session left, and the rewind would replace it\n", p)
+	}
+	noUndoWhy := shadow.NoUndo(ctx)
+	how := "-yes"
+	if noUndoWhy != "" {
+		how += " -no-undo"
+	}
+	if len(outside) > 0 {
+		how += " -overwrite"
+	}
 	if !*yes {
-		how := "-yes"
-		if why := shadow.NoUndo(ctx); why != "" {
-			fmt.Fprintf(stdout, "this rewind can't be undone: %s\n", why)
-			how = "-yes -no-undo"
+		if noUndoWhy != "" {
+			fmt.Fprintf(stdout, "this rewind can't be undone: %s\n", noUndoWhy)
 		}
 		fmt.Fprintf(stdout, "this includes anything changed outside tack; run tack rewind %s %s %d to do it\n", how, session, seq)
 		return exitOK
+	}
+	if len(outside) > 0 && !*overwrite {
+		return fail(fmt.Sprintf("%q changed outside tack since the session, and nothing was restored; tack rewind %s %s %d replaces it anyway", outside, how, session, seq))
 	}
 	if h, err := halt.Check(stateDir); err != nil {
 		return fail(err)
@@ -166,19 +186,27 @@ func (p rewindPoint) String() string {
 }
 
 // rewindPoints reads them off a session's log: each command's checkpoint, and the tree each rewind replaced.
+// Failed edit or write calls whose post-image matches their pre-image (no-op failures) are omitted.
 func rewindPoints(events []proto.Event) []rewindPoint {
 	commands := map[string]string{}
 	tools := map[string]string{}
+	finishes := map[string]proto.ToolFinished{}
 	var points []rewindPoint
 	// The session's workspace is the one its start event names. A checkpoint of any other is a log claiming a tree the session
 	// never had, and no rewind touches it.
 	ws := ""
 	for _, ev := range events {
-		if v, err := ev.Decode(); err == nil {
-			if c, ok := v.(proto.SessionCreated); ok {
-				ws = c.Workspace
-				break
+		v, err := ev.Decode()
+		if err != nil {
+			continue
+		}
+		switch e := v.(type) {
+		case proto.SessionCreated:
+			if ws == "" {
+				ws = e.Workspace
 			}
+		case proto.ToolFinished:
+			finishes[e.ID] = e
 		}
 	}
 	for _, ev := range events {
@@ -202,6 +230,9 @@ func rewindPoints(events []proto.Event) []rewindPoint {
 				continue
 			}
 			if len(e.Files) > 0 {
+				if isFailedNoOpImage(e.Files, finishes[e.ID]) {
+					continue
+				}
 				points = append(points, rewindPoint{seq: ev.Seq, workspace: e.Workspace, files: e.Files,
 					what: fmt.Sprintf("before %s of %q", tools[e.ID], e.Files[0].Path)})
 				continue
@@ -219,6 +250,19 @@ func rewindPoints(events []proto.Event) []rewindPoint {
 		}
 	}
 	return imagePoints(points)
+}
+
+func isFailedNoOpImage(files []proto.FileImage, fin proto.ToolFinished) bool {
+	if fin.ID == "" || fin.Outcome == proto.OutcomeOK || fin.After == "" {
+		return false
+	}
+	for _, f := range files {
+		same := (f.Absent && fin.After == proto.FileAbsent) || (!f.Absent && f.Blob == fin.After)
+		if !same {
+			return false
+		}
+	}
+	return true
 }
 
 // rewindImages is a rewind to an edit or write checkpoint: the files its pre-images name go back as they were before that call

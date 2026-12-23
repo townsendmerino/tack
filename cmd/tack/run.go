@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -24,6 +25,7 @@ import (
 	"github.com/townsendmerino/tack/internal/core"
 	"github.com/townsendmerino/tack/internal/daemon"
 	"github.com/townsendmerino/tack/internal/halt"
+	"github.com/townsendmerino/tack/internal/loop"
 	"github.com/townsendmerino/tack/internal/perms"
 	"github.com/townsendmerino/tack/internal/proto"
 	"github.com/townsendmerino/tack/internal/sandbox"
@@ -51,8 +53,12 @@ const (
 )
 
 func runCmd(args []string, stdout, stderr io.Writer) int {
+	return runCmdWithStdin(args, nil, stdout, stderr)
+}
+
+func runCmdWithStdin(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	const runUsage = `tack run [--edit] [-p PROMPT] [flags] ["<prompt>"]`
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
-	fs.SetOutput(stderr)
 	cfgPath := fs.String("config", "", "config file (default ~/.config/tack/config.toml)")
 	wsFlag := fs.String("workspace", "", "repository to work in (default: the git root of the current directory)")
 	serverName := fs.String("server", "", "server from the config to use (default: its main)")
@@ -61,19 +67,64 @@ func runCmd(args []string, stdout, stderr io.Writer) int {
 	preflight := fs.String("preflight", "", "with --edit: run this command in the sandbox, as bash would, before the model starts; exit 8 if it fails")
 	instructions := fs.String("instructions", "", "\"whole\": add the workspace's AGENTS.md, CLAUDE.md or CONTEXT.md, whole, to the question; "+
 		"\"sections\": add it by section, within 15% of the window, its other sections arriving with the tool calls they bear on")
-	fs.Bool("no-daemon", true, "run the core in this process (the default)")
+	promptFlag := fs.String("p", "", "prompt text (alternative or prefix to piped stdin)")
+	noDaemon := fs.Bool("no-daemon", true, "run the core in this process (the default; --no-daemon=false runs through the daemon)")
 	viaDaemon := fs.Bool("daemon", false, "ask through the daemon, starting it if none is running: plan mode, on its main server")
 	record := fs.String("record", "", "development: record the model server's traffic to this cassette")
 	replay := fs.String("replay", "", "development: answer every model request from this cassette instead of a server")
-	if err := fs.Parse(args); err != nil {
+	if code, ok := parseFlags(fs, args, argSpec{cmd: "tack run", usage: runUsage, minArgs: 0, maxArgs: 1}, stdout, stderr); !ok {
+		return code
+	}
+	var setDaemon, setNoDaemon bool
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "daemon":
+			setDaemon = true
+		case "no-daemon":
+			setNoDaemon = true
+		}
+	})
+	if setDaemon && setNoDaemon && *viaDaemon == *noDaemon {
+		fmt.Fprintln(stderr, "tack run: --daemon and --no-daemon contradict each other")
 		return exitUsage
+	}
+	if setNoDaemon && !*noDaemon {
+		*viaDaemon = true
 	}
 	if *instructions != "" && *instructions != "whole" && *instructions != "sections" {
 		fmt.Fprintln(stderr, `tack run: --instructions takes "whole" or "sections"`)
 		return exitUsage
 	}
-	if fs.NArg() != 1 || strings.TrimSpace(fs.Arg(0)) == "" {
-		fmt.Fprintln(stderr, `tack run: give one question, quoted: tack run "where is X defined?"`)
+	if *promptFlag != "" && fs.NArg() > 0 {
+		fmt.Fprintf(stderr, "tack run: unexpected argument %q (-p already set)\nusage: %s\n", fs.Arg(0), runUsage)
+		return exitUsage
+	}
+	prompt := *promptFlag
+	if prompt == "" && fs.NArg() == 1 {
+		prompt = fs.Arg(0)
+	}
+	var piped string
+	if stdin != nil {
+		b, err := io.ReadAll(stdin)
+		if err != nil {
+			fmt.Fprintln(stderr, "tack run: reading stdin:", err)
+			return exitError
+		}
+		if strings.TrimSpace(string(b)) != "" {
+			piped = strings.TrimRight(string(b), "\r\n")
+		}
+	}
+	var question string
+	switch {
+	case strings.TrimSpace(prompt) != "" && piped != "":
+		question = prompt + "\n\n" + piped
+	case piped != "":
+		question = piped
+	default:
+		question = prompt
+	}
+	if strings.TrimSpace(question) == "" {
+		fmt.Fprintln(stderr, `tack run: give one prompt, quoted or on stdin: tack run "where is X defined?"`)
 		return exitUsage
 	}
 	if *preflight != "" && !*edit {
@@ -84,7 +135,6 @@ func runCmd(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "tack run: --record and --replay exclude each other")
 		return exitUsage
 	}
-	question := fs.Arg(0)
 	if *viaDaemon {
 		if *edit || *instructions != "" || *serverName != "" || *record != "" || *replay != "" {
 			fmt.Fprintln(stderr, "tack run: --daemon asks the daemon's main server in plan mode; --edit, --instructions, --server, --record and --replay run in this process only")
@@ -95,7 +145,7 @@ func runCmd(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "tack run:", err)
 			return exitError
 		}
-		return runViaDaemon(*cfgPath, ws, question, *jsonOut, stdout, stderr)
+		return runViaDaemon(*cfgPath, ws, *wsFlag == "", question, *jsonOut, stdout, stderr)
 	}
 
 	if *cfgPath == "" {
@@ -125,6 +175,10 @@ func runCmd(args []string, stdout, stderr io.Writer) int {
 	ws := *wsFlag
 	if ws == "" {
 		ws = gitRoot()
+		if err := validateImplicitWorkspace(ws, filepath.Dir(*cfgPath), stateDir); err != nil {
+			fmt.Fprintln(stderr, "tack run:", err)
+			return exitError
+		}
 	}
 	if h, err := halt.Check(stateDir); err != nil {
 		fmt.Fprintln(stderr, "tack run: reading the HALT file:", err)
@@ -170,7 +224,7 @@ func runCmd(args []string, stdout, stderr io.Writer) int {
 	mode := proto.ModePlan
 	if *edit {
 		mode, opts.EditTask = proto.ModeAuto, true
-		opts.Edit = editKit(stateDir, filepath.Dir(*cfgPath), cfg.Sandbox.Read)
+		opts.Edit = editKitWithPostSnapshots(editKit(stateDir, filepath.Dir(*cfgPath), cfg.Sandbox.Read), stateDir, *cfg.Run.Snapshots, cfg.Run.SnapshotMaxBytes)
 		if *preflight != "" {
 			if code := runPreflight(ctx, opts.Edit, ws, *preflight, stderr); code != exitOK {
 				return code
@@ -271,11 +325,24 @@ func drive(ctx context.Context, c *core.Core, token, ws, question string, mode p
 }
 
 // runViaDaemon asks question through the daemon (tack run --daemon), starting it if none is running.
-func runViaDaemon(cfgPath, ws, question string, jsonOut bool, stdout, stderr io.Writer) int {
+func runViaDaemon(cfgPath, ws string, implicitWS bool, question string, jsonOut bool, stdout, stderr io.Writer) int {
 	cfg, path, stateDir, err := daemonConfig(cfgPath)
 	if err != nil {
 		fmt.Fprintln(stderr, "tack run:", err)
 		return exitError
+	}
+	if implicitWS {
+		if err := validateImplicitWorkspace(ws, filepath.Dir(path), stateDir); err != nil {
+			fmt.Fprintln(stderr, "tack run:", err)
+			return exitError
+		}
+	}
+	if h, err := halt.Check(stateDir); err != nil {
+		fmt.Fprintln(stderr, "tack run: reading the HALT file:", err)
+		return exitHalted
+	} else if h != nil {
+		fmt.Fprintf(stderr, "tack run: tack is halted (%s); run tack resume\n", halt.Path(stateDir))
+		return exitHalted
 	}
 	c, err := daemon.Dial(stateDir, cliClient, spawner(path, stateDir), spawnWaitFor(stateDir, cfg.Daemon.ShutdownGrace.Duration))
 	if err != nil {
@@ -320,6 +387,7 @@ func ask(ctx context.Context, cl *core.Client, ws, question string, mode proto.M
 	var mu sync.Mutex
 	var last int64 // the last persisted seq heard, under mu
 	heard := false // an event arrived since the last redial, under mu: the redials count again from 0
+	sawHeld := false
 	done := make(chan string, 1)
 	var answer strings.Builder
 	noRewind := map[string]bool{}
@@ -381,7 +449,17 @@ func ask(ctx context.Context, cl *core.Client, ws, question string, mode proto.M
 				fmt.Fprintf(stderr, "tack: %s\n", e.Message)
 			}
 		case proto.ErrorEvent:
-			fmt.Fprintf(stderr, "tack: %s error: %s\n", e.Class, e.Message)
+			if e.Class == loop.NoticeClass {
+				fmt.Fprintf(stderr, "tack: notice: %s\n", e.Message)
+			} else {
+				fmt.Fprintf(stderr, "tack: %s error: %s\n", e.Class, e.Message)
+			}
+		case proto.SessionHeld:
+			sawHeld = true
+			fmt.Fprintf(stderr, "tack: session held for owner review (%d tripwire command(s)); attach in the TUI and run /release:\n", len(e.Commands))
+			for _, cmd := range e.Commands {
+				fmt.Fprintf(stderr, "  %s\n", strconv.QuoteToASCII(cmd))
+			}
 		case proto.DaemonHalted:
 			fmt.Fprintf(stderr, "tack: halted (%s) %s\n", e.Trigger, e.Reason)
 		case proto.BudgetWarning:
@@ -410,8 +488,13 @@ func ask(ctx context.Context, cl *core.Client, ws, question string, mode proto.M
 	if err := cl.Call(proto.MethodSessionPrompt, proto.SessionPromptParams{Session: sess.Session,
 		Content: []proto.ContentBlock{proto.Text(question)}}, nil); err != nil {
 		fmt.Fprintln(stderr, "tack run:", err)
-		if pe, ok := errors.AsType[*proto.Error](err); ok && pe.Code == proto.CodeHalted {
-			return exitHalted
+		if pe, ok := errors.AsType[*proto.Error](err); ok {
+			switch pe.Code {
+			case proto.CodeHalted:
+				return exitHalted
+			case proto.CodeHeld:
+				fmt.Fprintf(stderr, "tack: session %s is held for owner review; run `tack sessions attach %s` and /release\n", sess.Session, sess.Session)
+			}
 		}
 		return exitError
 	}
@@ -461,6 +544,9 @@ func ask(ctx context.Context, cl *core.Client, ws, question string, mode proto.M
 		fmt.Fprintf(stderr, "tack run: connected to the daemon again; session %s goes on from seq %d\n", sess.Session, from)
 		cl = next
 	}
+	if !jsonOut && sess.Session != "" {
+		fmt.Fprintf(stderr, "tack: session %s\n", sess.Session)
+	}
 	switch reason {
 	case proto.StopEndTurn, proto.StopDone:
 		return exitOK
@@ -476,6 +562,14 @@ func ask(ctx context.Context, cl *core.Client, ws, question string, mode proto.M
 		return exitPreflight
 	case proto.StopHalted:
 		return exitHalted
+	case proto.StopHeld:
+		mu.Lock()
+		alreadyPrinted := sawHeld
+		mu.Unlock()
+		if !alreadyPrinted {
+			fmt.Fprintf(stderr, "tack: session %s stopped: held for owner review (attach in the TUI and run /release)\n", sess.Session)
+		}
+		return exitError
 	}
 	return exitError
 }
@@ -490,13 +584,42 @@ func gitRoot() string {
 	return filepath.Clean(wd)
 }
 
-// clientWorkspace is the workspace a --daemon run asks for: --workspace made absolute in this process's directory, or
-// the git root of it. The daemon runs in another directory, where a relative path would name something else.
+// clientWorkspace is the workspace a --daemon or TUI run asks for: --workspace made absolute in this process's
+// directory, or the git root of it (refusing an implicit fallback to $HOME or a directory overlapping tack's own
+// config or state directory). The daemon runs in another directory, where a relative path would name something else.
 func clientWorkspace(flag string) (string, error) {
 	if flag == "" {
-		return gitRoot(), nil
+		ws := gitRoot()
+		var cfgDir string
+		if p, err := config.Path(); err == nil {
+			cfgDir = filepath.Dir(p)
+		}
+		stateDir, _ := config.StateDir()
+		if err := validateImplicitWorkspace(ws, cfgDir, stateDir); err != nil {
+			return "", err
+		}
+		return ws, nil
 	}
 	return filepath.Abs(flag)
+}
+
+// validateImplicitWorkspace refuses $HOME and directories overlapping tack's config or state directory when no
+// explicit -workspace flag was passed.
+func validateImplicitWorkspace(ws, cfgDir, stateDir string) error {
+	realWS := evalOrClean(ws)
+	if home, err := os.UserHomeDir(); err == nil && home != "" && realWS == evalOrClean(home) {
+		return fmt.Errorf("refusing to use home directory %s as the workspace; cd into a project directory or pass -workspace DIR", ws)
+	}
+	for _, dir := range []string{cfgDir, stateDir} {
+		if dir == "" {
+			continue
+		}
+		realDir := evalOrClean(dir)
+		if within(realWS, realDir) || within(realDir, realWS) {
+			return fmt.Errorf("refusing implicit workspace %s because it overlaps tack's directory %s; cd into a project directory or pass -workspace DIR", ws, dir)
+		}
+	}
+	return nil
 }
 
 // newDaemonNote is what tack run says when a redial reached a daemon other than the one it lost (by PID), "" when it is

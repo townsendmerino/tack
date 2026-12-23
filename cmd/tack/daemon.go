@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -37,35 +38,54 @@ func drainWait(grace time.Duration) time.Duration { return daemon.DrainWait(grac
 
 var cliClient = proto.ClientInfo{Name: "tack-cli", Version: version}
 
-// daemonCmd is `tack daemon run|start|stop|status|logs|install|uninstall` or `tack daemon --fake <fixture>` (DESIGN §6.1, §10, §11.10).
+const daemonUsageLine = "tack daemon run|start|stop|restart|status|logs|install|uninstall [-config FILE] | --fake <fixture> [-state-dir DIR]"
+
+// daemonCmd is `tack daemon run|start|stop|restart|status|logs|install|uninstall` or `tack daemon --fake <fixture>` (DESIGN §6.1, §10, §11.10).
 func daemonCmd(args []string, stdout, stderr io.Writer) int {
-	if len(args) == 0 {
-		fmt.Fprintln(stderr, "usage: tack daemon run|start|stop|status|logs|install|uninstall [-config FILE] | --fake <fixture> [-state-dir DIR]")
-		return exitUsage
+	for _, a := range args {
+		if a == "--" {
+			break
+		}
+		if a == "-fake" || a == "--fake" || strings.HasPrefix(a, "-fake=") || strings.HasPrefix(a, "--fake=") {
+			if slices.Contains(args, "-h") || slices.Contains(args, "--help") {
+				fmt.Fprintln(stdout, "usage: tack daemon --fake <fixture> [-state-dir DIR]")
+				return exitOK
+			}
+			return fakeDaemonCmd(args, stdout, stderr)
+		}
 	}
-	if args[0] == "-fake" || args[0] == "--fake" || strings.HasPrefix(args[0], "-fake=") || strings.HasPrefix(args[0], "--fake=") {
-		return fakeDaemonCmd(args, stdout, stderr)
+	sub, subArgs, code, done := splitGroupArgs("tack daemon", daemonUsageLine, args, stdout, stderr)
+	if done {
+		return code
 	}
-	sub := args[0]
 	switch sub { // before the config is read, so a bad command is usage whatever the config
-	case "run", "start", "stop", "status", "logs", "install", "uninstall":
+	case "run", "start", "stop", "restart", "status", "logs", "install", "uninstall":
 	default:
-		fmt.Fprintf(stderr, "tack daemon: unknown command %q; want run, start, stop, status, logs, install or uninstall\n", sub)
+		fmt.Fprintf(stderr, "tack daemon: unknown command %q; want run, start, stop, restart, status, logs, install or uninstall\n", sub)
 		return exitUsage
+	}
+	subUsage := "tack daemon " + sub + " [-config FILE]"
+	if sub == "logs" {
+		subUsage = "tack daemon logs [-n N] [-f] [-config FILE]"
 	}
 	fs := flag.NewFlagSet("daemon "+sub, flag.ContinueOnError)
-	fs.SetOutput(stderr)
 	cfgPath := fs.String("config", "", "config file (default ~/.config/tack/config.toml)")
 	var lines *int
+	var follow bool
 	if sub == "logs" {
 		lines = fs.Int("n", 50, "number of trailing lines to print (0 for all)")
+		fs.BoolVar(&follow, "f", false, "follow appended log lines until interrupted")
+		fs.BoolVar(&follow, "follow", false, "follow appended log lines until interrupted")
 	}
-	if err := fs.Parse(args[1:]); err != nil || fs.NArg() != 0 {
-		return exitUsage
+	if code, ok := parseFlags(fs, subArgs, argSpec{cmd: "tack daemon " + sub, usage: subUsage, minArgs: 0, maxArgs: 0}, stdout, stderr); !ok {
+		return code
 	}
 	if sub == "logs" && *lines < 0 {
 		fmt.Fprintln(stderr, "tack daemon logs: -n must be >= 0")
 		return exitUsage
+	}
+	if sub == "uninstall" {
+		return daemonUninstall(stdout, stderr)
 	}
 	cfg, path, stateDir, err := daemonConfig(*cfgPath)
 	if err != nil {
@@ -79,6 +99,17 @@ func daemonCmd(args []string, stdout, stderr io.Writer) int {
 		c, err := daemon.Dial(stateDir, cliClient, spawner(path, stateDir), spawnWaitFor(stateDir, cfg.Daemon.ShutdownGrace.Duration))
 		if err != nil {
 			fmt.Fprintln(stderr, "tack daemon start:", err)
+			return exitError
+		}
+		defer c.Close()
+		return printStatus(c, stdout, stderr)
+	case "restart":
+		if code := daemonStop(stateDir, cfg.Daemon.ShutdownGrace.Duration, stdout, stderr); code != exitOK {
+			return code
+		}
+		c, err := daemon.Dial(stateDir, cliClient, spawner(path, stateDir), spawnWaitFor(stateDir, cfg.Daemon.ShutdownGrace.Duration))
+		if err != nil {
+			fmt.Fprintln(stderr, "tack daemon restart:", err)
 			return exitError
 		}
 		defer c.Close()
@@ -106,11 +137,11 @@ func daemonCmd(args []string, stdout, stderr io.Writer) int {
 	case "stop":
 		return daemonStop(stateDir, cfg.Daemon.ShutdownGrace.Duration, stdout, stderr)
 	case "logs":
-		return daemonLogs(stateDir, *lines, stdout, stderr)
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return daemonLogs(ctx, stateDir, *lines, follow, stdout, stderr)
 	case "install":
 		return daemonInstall(path, stateDir, stdout, stderr)
-	case "uninstall":
-		return daemonUninstall(stdout, stderr)
 	}
 	return exitUsage // not reached: sub was checked first
 }
@@ -197,10 +228,11 @@ func daemonRun(cfg *config.Config, cfgPath, stateDir string, stderr io.Writer) i
 	return exitOK
 }
 
-// daemonLogs prints the daemon's log file (logs/daemon.log in stateDir), or its last n lines when n > 0.
-func daemonLogs(stateDir string, n int, stdout, stderr io.Writer) int {
+// daemonLogs prints the daemon's log file (logs/daemon.log in stateDir), or its last n lines when n > 0, and when
+// follow is set continues streaming appended bytes until ctx ends.
+func daemonLogs(ctx context.Context, stateDir string, n int, follow bool, stdout, stderr io.Writer) int {
 	p := filepath.Join(stateDir, "logs", "daemon.log")
-	b, err := os.ReadFile(p)
+	origStat, err := os.Stat(p)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			fmt.Fprintf(stderr, "tack daemon logs: no log file at %s\n", p)
@@ -209,30 +241,76 @@ func daemonLogs(stateDir string, n int, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "tack daemon logs:", err)
 		return exitError
 	}
+	b, err := os.ReadFile(p)
+	if err != nil {
+		fmt.Fprintln(stderr, "tack daemon logs:", err)
+		return exitError
+	}
 	if n == 0 || len(b) == 0 {
 		_, _ = stdout.Write(b)
-		return exitOK
-	}
-	// Trim trailing newline before counting lines, then restore it.
-	trimmed := b
-	hasNL := trimmed[len(trimmed)-1] == '\n'
-	if hasNL {
-		trimmed = trimmed[:len(trimmed)-1]
-	}
-	start := len(trimmed)
-	for count := 0; start > 0; start-- {
-		if trimmed[start-1] == '\n' {
-			count++
-			if count == n {
-				break
+	} else {
+		// Trim trailing newline before counting lines, then restore it.
+		trimmed := b
+		hasNL := trimmed[len(trimmed)-1] == '\n'
+		if hasNL {
+			trimmed = trimmed[:len(trimmed)-1]
+		}
+		start := len(trimmed)
+		for count := 0; start > 0; start-- {
+			if trimmed[start-1] == '\n' {
+				count++
+				if count == n {
+					break
+				}
 			}
 		}
+		_, _ = stdout.Write(trimmed[start:])
+		if hasNL {
+			_, _ = stdout.Write([]byte{'\n'})
+		}
 	}
-	_, _ = stdout.Write(trimmed[start:])
-	if hasNL {
-		_, _ = stdout.Write([]byte{'\n'})
+	if !follow {
+		return exitOK
 	}
-	return exitOK
+	offset := int64(len(b))
+	t := time.NewTicker(100 * time.Millisecond)
+	defer t.Stop()
+	buf := make([]byte, 16<<10)
+	for {
+		select {
+		case <-ctx.Done():
+			return exitOK
+		case <-t.C:
+		}
+		fi, err := os.Stat(p)
+		if err != nil {
+			continue
+		}
+		if !os.SameFile(origStat, fi) || fi.Size() < offset {
+			origStat = fi
+			offset = 0
+		}
+		if fi.Size() == offset {
+			continue
+		}
+		f, err := os.Open(p)
+		if err != nil {
+			continue
+		}
+		if _, err := f.Seek(offset, io.SeekStart); err == nil {
+			for {
+				nr, rerr := f.Read(buf)
+				if nr > 0 {
+					_, _ = stdout.Write(buf[:nr])
+					offset += int64(nr)
+				}
+				if rerr != nil {
+					break
+				}
+			}
+		}
+		f.Close()
+	}
 }
 
 // spawner starts `tack daemon run` detached, logging to logs/daemon.log in the state directory.
@@ -452,6 +530,6 @@ func daemonCoreOptions(cfg *config.Config, cfgPath, stateDir string, st *store.S
 	opts.ConfigStale = configStale(cfgPath, cfg.Digest)
 	opts.Profile = cfg.Run.AppliedProfile()
 	opts.IndexIdle = cfg.Daemon.IndexIdle.Duration
-	opts.Edit = editKit(stateDir, filepath.Dir(cfgPath), cfg.Sandbox.Read)
+	opts.Edit = editKitWithPostSnapshots(editKit(stateDir, filepath.Dir(cfgPath), cfg.Sandbox.Read), stateDir, *cfg.Run.Snapshots, cfg.Run.SnapshotMaxBytes)
 	return opts
 }

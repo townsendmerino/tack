@@ -18,7 +18,10 @@ import (
 	"github.com/townsendmerino/tack/internal/shell"
 )
 
-const fixTest = "go test -run TestA ./pkg"
+const (
+	fixTest        = "go test -run TestA ./pkg"
+	fixTestVerbose = "go test -v -run TestA ./pkg"
+)
 
 // fixKit is shellKit with a permission engine, as a sandbox's kit has: verdictShell answers, and the engine checks the
 // named test.
@@ -84,8 +87,8 @@ func TestFixRun(t *testing.T) {
 		if !strings.HasPrefix(p, "Keep the API.\n\n") || !strings.Contains(p, "This test fails: "+fixTest) || !strings.Contains(p, "```\nFAIL\n```") {
 			t.Errorf("prompt %q", p)
 		}
-		if len(cmds) != 2 || cmds[0] != fixTest || cmds[1] != fixTest {
-			t.Errorf("ran %q, want the test before and after", cmds)
+		if len(cmds) != 2 || cmds[0] != fixTestVerbose || cmds[1] != fixTestVerbose {
+			t.Errorf("ran %q, want %q before and after", cmds, fixTestVerbose)
 		}
 	})
 	t.Run("a test still failing after the session is exitStillFails, or the session's own code", func(t *testing.T) {
@@ -154,8 +157,8 @@ func TestFixRun(t *testing.T) {
 			t.Errorf("the kept tree has another attempt's test file: %q", b)
 		}
 		for _, c := range cmds {
-			if c != fixTest {
-				t.Errorf("best_of verified with %q, not the named test", c)
+			if c != fixTestVerbose {
+				t.Errorf("best_of verified with %q, not %q", c, fixTestVerbose)
 			}
 		}
 	})
@@ -323,5 +326,139 @@ func TestFixVerifierSkipsConftest(t *testing.T) {
 	got := v.counted([]change{{path: "conftest.py"}, {path: "tests/conftest.py"}, {path: "pytest.ini"}, {path: "sub/pyproject.toml"}, {path: "pkg/a_test.go"}, {path: "pkg/a.go"}})
 	if len(got) != 1 || got[0].path != "pkg/a.go" {
 		t.Errorf("counted %v", got)
+	}
+}
+
+// quietGoTestShell simulates real `go test`: without -v or -json, a skip-only test run exits 0 with only "ok\tm/pkg\t0.1s\n"
+// and hides "--- SKIP:"; with -v it prints "--- SKIP:".
+type quietGoTestShell struct {
+	cmds      *[]string
+	skipAfter bool
+	attempt   int
+}
+
+func (s *quietGoTestShell) Run(_ context.Context, cmd string, _ time.Duration) (shell.Result, error) {
+	if s.cmds != nil {
+		*s.cmds = append(*s.cmds, cmd)
+	}
+	if s.skipAfter && s.attempt == 0 {
+		s.attempt++
+		return shell.Result{Exit: 1, Output: "--- FAIL: TestSkip (0.00s)\nFAIL\tm/pkg\t0.1s\n"}, nil
+	}
+	if strings.Contains(cmd, " -v") {
+		return shell.Result{Exit: 0, Output: "=== RUN   TestSkip\n--- SKIP: TestSkip (0.00s)\nPASS\nok  \tm/pkg\t0.1s\n"}, nil
+	}
+	return shell.Result{Exit: 0, Output: "ok  \tm/pkg\t0.1s\n"}, nil
+}
+
+// TestFixInjectsVerboseForGoTestSkips: when the user passes `go test` without -v or -json, runTest injects -v for
+// pre-session and post-session runs so a skip-only run is caught instead of falsely passing, while keeping the user's
+// command string in the prompt.
+func TestFixInjectsVerboseForGoTestSkips(t *testing.T) {
+	ws := fixRepo(t)
+	var preCmds []string
+	sh1 := &quietGoTestShell{cmds: &preCmds}
+	f1 := fixRun{
+		ws:   ws,
+		test: "go test -run TestSkip ./pkg",
+		edit: func(root string, tg sandbox.Target) (core.EditKit, error) {
+			k, _ := fixKit(ws, nil)(root, tg)
+			k.Shell = sh1
+			return k, nil
+		},
+		attempt: func(string, io.Writer) int { t.Fatal("session started on skip-only pre-check"); return 0 },
+	}
+	var stderr bytes.Buffer
+	if code := f1.run(context.Background(), io.Discard, &stderr); code != exitUsage || !strings.Contains(stderr.String(), "only skips") {
+		t.Fatalf("pre-session skip without -v: exit %d, stderr=%q; want exitUsage and 'only skips'", code, stderr.String())
+	}
+
+	// Post-session: test fails before session, then hits a non-test-file skip condition after session without -v.
+	var postCmds []string
+	sh2 := &quietGoTestShell{cmds: &postCmds, skipAfter: true}
+	var sawPrompt string
+	f2 := fixRun{
+		ws:   ws,
+		test: "go test -run TestSkip ./pkg",
+		edit: func(root string, tg sandbox.Target) (core.EditKit, error) {
+			k, _ := fixKit(ws, nil)(root, tg)
+			k.Shell = sh2
+			return k, nil
+		},
+		attempt: func(prompt string, _ io.Writer) int {
+			sawPrompt = prompt
+			return exitOK
+		},
+	}
+	stderr.Reset()
+	if code := f2.run(context.Background(), io.Discard, &stderr); code != exitStillFails || !strings.Contains(stderr.String(), "only skipped") {
+		t.Fatalf("post-session skip without -v: exit %d, stderr=%q; want exitStillFails and 'only skipped'", code, stderr.String())
+	}
+	if !strings.Contains(sawPrompt, "This test fails: go test -run TestSkip ./pkg (") {
+		t.Errorf("prompt altered user's test string: %q", sawPrompt)
+	}
+}
+
+// TestFixSubdirectoryErgonomics: when invoked from a subdirectory inside the git root, a pre-session run that finds no
+// tests or no Go files explains that it ran from the repository root and advises the repo-root command.
+func TestFixSubdirectoryErgonomics(t *testing.T) {
+	ws := fixRepo(t)
+	if err := os.WriteFile(filepath.Join(ws, "go.mod"), []byte("module m\n\ngo 1.27\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sub := filepath.Join(ws, "pkg")
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(sub); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(origWD) })
+
+	for _, tc := range []struct {
+		name   string
+		test   string
+		res    shell.Result
+		expect string
+	}{
+		{
+			name:   "ran no tests on dot",
+			test:   "go test -run TestA .",
+			res:    shell.Result{Exit: 0, Output: "?   \tm\t[no test files]\n"},
+			expect: `go test -run TestA ./pkg`,
+		},
+		{
+			name:   "no Go files at repo root",
+			test:   "go test -run TestA .",
+			res:    shell.Result{Exit: 1, Output: "no Go files in " + ws + "\n"},
+			expect: `go test -run TestA ./pkg`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := fixRun{
+				ws:   ws,
+				test: tc.test,
+				edit: func(root string, tg sandbox.Target) (core.EditKit, error) {
+					k, _ := fixKit(ws, nil)(root, tg)
+					k.Shell = resultShell{tc.res}
+					return k, nil
+				},
+				attempt: func(string, io.Writer) int {
+					t.Fatal("session started despite subdirectory package mismatch")
+					return 0
+				},
+			}
+			var stderr bytes.Buffer
+			code := f.run(context.Background(), io.Discard, &stderr)
+			if code != exitUsage {
+				t.Fatalf("code=%d, stderr=%q; want exitUsage", code, stderr.String())
+			}
+			for _, want := range []string{"ran from repository root", tc.expect} {
+				if !strings.Contains(stderr.String(), want) {
+					t.Errorf("stderr missing %q:\n%s", want, stderr.String())
+				}
+			}
+		})
 	}
 }

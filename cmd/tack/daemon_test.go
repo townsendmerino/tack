@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -671,4 +672,164 @@ func TestSessionInstructionsDecidesEverything(t *testing.T) {
 			t.Errorf("none: the head or knowledge pages are still on: %+v", opts)
 		}
 	}
+}
+
+// TestDaemonUninstallWithoutConfig: `tack daemon uninstall` succeeds (on darwin) or reports its platform message (on
+// non-darwin) without reading config.toml, so deleting config.toml first does not block uninstalling the LaunchAgent.
+func TestDaemonUninstallWithoutConfig(t *testing.T) {
+	fakeHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+	missingCfg := filepath.Join(fakeHome, "deleted-config.toml")
+
+	// Install a dummy launchctl on PATH so darwin's launchctl bootout never touches the real user domain.
+	binDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(binDir, "launchctl"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	var stdout, stderr bytes.Buffer
+	code := dispatch([]string{"daemon", "uninstall", "-config", missingCfg}, &stdout, &stderr)
+	if strings.Contains(stderr.String(), "deleted-config.toml") {
+		t.Fatalf("daemon uninstall tried to load missing config: code=%d stderr=%q", code, stderr.String())
+	}
+}
+
+// TestDaemonRestart: `tack daemon restart` stops a running daemon and starts a fresh one with the new PID.
+func TestDaemonRestart(t *testing.T) {
+	ts := httptest.NewServer(goinfertest.NewScripted("m", 16384))
+	defer ts.Close()
+	dir, err := os.MkdirTemp("/tmp", "tack-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	stateDir := filepath.Join(dir, "s")
+	cfg := filepath.Join(dir, "config.toml")
+	body := "state_dir = \"" + stateDir + "\"\n[daemon]\nshutdown_grace = \"1s\"\n[servers.local]\nkind = \"goinfer-remote\"\nurl = \"" + ts.URL + "\"\n"
+	if err := os.WriteFile(cfg, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TACK_TEST_AS_TACK", "1")
+	t.Cleanup(func() { dispatch([]string{"daemon", "stop", "-config", cfg}, &bytes.Buffer{}, &bytes.Buffer{}) })
+
+	var out, errb bytes.Buffer
+	if code := dispatch([]string{"daemon", "start", "-config", cfg}, &out, &errb); code != exitOK {
+		t.Fatalf("start: %d %s", code, errb.String())
+	}
+	firstPID := daemon.ReadHolder(stateDir).PID
+	if firstPID == 0 {
+		t.Fatal("no holder PID after start")
+	}
+
+	out.Reset()
+	errb.Reset()
+	if code := dispatch([]string{"daemon", "restart", "-config", cfg}, &out, &errb); code != exitOK {
+		t.Fatalf("restart: %d %s", code, errb.String())
+	}
+	secondPID := daemon.ReadHolder(stateDir).PID
+	if secondPID == 0 || secondPID == firstPID {
+		t.Fatalf("holder PID after restart = %d, want a new daemon (!= %d)", secondPID, firstPID)
+	}
+}
+
+// TestDaemonLogsFollow: `tack daemon logs -f` accepts -f / --follow and streams lines appended after startup until its
+// context ends.
+func TestDaemonLogsFollow(t *testing.T) {
+	var hOut, hErr bytes.Buffer
+	if code := dispatch([]string{"daemon", "logs", "-h"}, &hOut, &hErr); code != exitOK || !strings.Contains(hOut.String(), "follow") {
+		t.Fatalf("daemon logs -h missing -f/--follow: code=%d out=%q err=%q", code, hOut.String(), hErr.String())
+	}
+
+	stateDir := t.TempDir()
+	logPath := filepath.Join(stateDir, "logs", "daemon.log")
+	if err := os.MkdirAll(filepath.Dir(logPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(logPath, []byte("line 1\nline 2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var out lockedBuffer
+	var errb lockedBuffer
+	done := make(chan int, 1)
+	go func() {
+		done <- daemonLogs(ctx, stateDir, 1, true, &out, &errb)
+	}()
+
+	// Wait for initial tail ("line 2\n"), then append "line 3\n" and verify it streams.
+	for deadline := time.Now().Add(3 * time.Second); !strings.Contains(out.String(), "line 2\n"); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for initial tail; err=%q", errb.String())
+		}
+	}
+	f, err := os.OpenFile(logPath, os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.WriteString("line 3\n")
+	f.Close()
+
+	for deadline := time.Now().Add(3 * time.Second); !strings.Contains(out.String(), "line 3\n"); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for followed line 3; got=%q err=%q", out.String(), errb.String())
+		}
+	}
+	cancel()
+	if code := <-done; code != exitOK {
+		t.Fatalf("daemonLogs follow exit=%d err=%q", code, errb.String())
+	}
+	if got := out.String(); got != "line 2\nline 3\n" {
+		t.Errorf("followed output = %q, want %q", got, "line 2\nline 3\n")
+	}
+}
+
+// TestRunViaDaemonChecksHaltBeforeCreatingOrphanSession: when tack is halted, `tack run --daemon` exits 5 immediately
+// without spawning a daemon or creating an orphan session in the store.
+func TestRunViaDaemonChecksHaltBeforeCreatingOrphanSession(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "tack-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	stateDir := filepath.Join(dir, "s")
+	cfg := filepath.Join(dir, "config.toml")
+	body := "state_dir = \"" + stateDir + "\"\n[servers.local]\nkind = \"goinfer-remote\"\nurl = \"http://127.0.0.1:1\"\n"
+	if err := os.WriteFile(cfg, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Halt before any daemon runs.
+	var hOut, hErr bytes.Buffer
+	if code := dispatch([]string{"halt", "-config", cfg}, &hOut, &hErr); code != exitOK {
+		t.Fatalf("halt: %d %s", code, hErr.String())
+	}
+
+	ws := t.TempDir()
+	var out, errb bytes.Buffer
+	code := dispatch([]string{"run", "--daemon", "--config", cfg, "--workspace", ws, "hello"}, &out, &errb)
+	if code != exitHalted {
+		t.Fatalf("run --daemon while halted: code=%d, err=%q; want %d", code, errb.String(), exitHalted)
+	}
+	if entries, _ := os.ReadDir(filepath.Join(stateDir, "sessions")); len(entries) != 0 {
+		t.Fatalf("halted run --daemon created %d orphan session(s): %v", len(entries), entries)
+	}
+}
+
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }
