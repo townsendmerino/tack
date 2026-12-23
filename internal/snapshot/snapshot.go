@@ -317,6 +317,95 @@ func (s *Shadow) Take(ctx context.Context) (id, why string) {
 	return s.take(ctx)
 }
 
+// RecordAfter snapshots the working tree after a command finishes and links that snapshot to the pre-command checkpoint
+// most recently recorded by Take. It returns the post-command snapshot id, or "" and why none could be taken.
+func (s *Shadow) RecordAfter(ctx context.Context) (id, why string) {
+	if s.gaveUp != "" {
+		return "", s.gaveUp
+	}
+	if !s.isTop() {
+		return "", "the workspace is not the top of a git repository"
+	}
+	release, why := s.lock()
+	if why != "" {
+		return "", why
+	}
+	defer release()
+	lastBytes, err := os.ReadFile(filepath.Join(s.Dir, "last"))
+	if err != nil {
+		return "", "no prior snapshot"
+	}
+	_, beforeID, ok := strings.Cut(strings.TrimSpace(string(lastBytes)), " ")
+	if !ok || beforeID == "" || s.known(ctx, beforeID) != nil {
+		return "", "no prior snapshot"
+	}
+	at := s.Now().UTC().UnixNano()
+	afterID, why := s.take(ctx)
+	if afterID == "" {
+		return "", why
+	}
+	afterDir := filepath.Join(s.Dir, "after")
+	if err := os.MkdirAll(afterDir, 0o700); err != nil {
+		return "", err.Error()
+	}
+	f, err := os.OpenFile(filepath.Join(afterDir, beforeID), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return "", err.Error()
+	}
+	_, werr := fmt.Fprintf(f, "%d %s\n", at, afterID)
+	cerr := f.Close()
+	if werr != nil {
+		return "", werr.Error()
+	}
+	if cerr != nil {
+		return "", cerr.Error()
+	}
+	return afterID, ""
+}
+
+// AfterBetween returns the post-command snapshot recorded by RecordAfter for beforeID within [start, end] (an empty end
+// accepts any entry recorded at or after start), or "" when none was recorded.
+func (s *Shadow) AfterBetween(beforeID string, start, end time.Time) string {
+	if beforeID == "" || strings.ContainsAny(beforeID, `/\`) {
+		return ""
+	}
+	b, err := os.ReadFile(filepath.Join(s.Dir, "after", beforeID))
+	if err != nil {
+		return ""
+	}
+	startNS := int64(0)
+	if !start.IsZero() {
+		startNS = start.UTC().UnixNano()
+	}
+	endNS := int64(0)
+	hasEnd := !end.IsZero()
+	if hasEnd {
+		endNS = end.UTC().UnixNano()
+	}
+	best := ""
+	bestTS := int64(-1)
+	for line := range strings.SplitSeq(string(b), "\n") {
+		tsStr, afterID, ok := strings.Cut(strings.TrimSpace(line), " ")
+		if !ok || afterID == "" {
+			continue
+		}
+		ts, err := strconv.ParseInt(tsStr, 10, 64)
+		if err != nil {
+			continue
+		}
+		if !start.IsZero() && ts < startNS {
+			continue
+		}
+		if hasEnd && ts > endNS {
+			continue
+		}
+		if ts >= bestTS {
+			bestTS, best = ts, afterID
+		}
+	}
+	return best
+}
+
 // take is Take with the shadow already locked.
 func (s *Shadow) take(ctx context.Context) (id, why string) {
 	if s.gaveUp != "" {
@@ -383,6 +472,20 @@ func (s *Shadow) take(ctx context.Context) (id, why string) {
 // markUsed records now as when a command last relied on a checkpoint, which is what Prune ages it from: the file's time in
 // used/. It returns why it couldn't, since a checkpoint that Prune might take too soon isn't one to rely on.
 func (s *Shadow) markUsed(id string) string {
+	if why := s.touchUsed(id); why != "" {
+		return why
+	}
+	if b, err := os.ReadFile(filepath.Join(s.Dir, "after", id)); err == nil {
+		for line := range strings.SplitSeq(string(b), "\n") {
+			if _, afterID, ok := strings.Cut(strings.TrimSpace(line), " "); ok && afterID != "" && afterID != id {
+				_ = s.touchUsed(afterID)
+			}
+		}
+	}
+	return ""
+}
+
+func (s *Shadow) touchUsed(id string) string {
 	dir := filepath.Join(s.Dir, "used")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err.Error()
@@ -1031,7 +1134,9 @@ func (s *Shadow) dropRef(ctx context.Context, ref string) error {
 	if _, err := s.git(ctx, nil, nil, "update-ref", "-d", ref); err != nil {
 		return err
 	}
-	_ = os.Remove(filepath.Join(s.Dir, "used", strings.TrimPrefix(ref, "refs/tack/")))
+	id := strings.TrimPrefix(ref, "refs/tack/")
+	_ = os.Remove(filepath.Join(s.Dir, "used", id))
+	_ = os.Remove(filepath.Join(s.Dir, "after", id))
 	return nil
 }
 

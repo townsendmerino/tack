@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,8 +14,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/townsendmerino/tack/internal/core"
 	"github.com/townsendmerino/tack/internal/halt"
+	"github.com/townsendmerino/tack/internal/perms"
 	"github.com/townsendmerino/tack/internal/proto"
+	"github.com/townsendmerino/tack/internal/sandbox"
+	"github.com/townsendmerino/tack/internal/shell"
 	snap "github.com/townsendmerino/tack/internal/snapshot"
 	"github.com/townsendmerino/tack/internal/store"
 )
@@ -654,5 +659,171 @@ func TestLastRecordedSkipsFinishesWithoutAHash(t *testing.T) {
 	}
 	if got := lastRecorded(bare); len(got) != 0 {
 		t.Errorf("hashes from finishes that have none: %v", got)
+	}
+}
+
+// TestRewindShadowGitProtectsPostSessionChanges: rewinding to a bash shadow-git checkpoint checks the post-command
+// state recorded for the session, refusing to overwrite manual post-session edits or delete user-created untracked
+// files unless -overwrite is set.
+func TestRewindShadowGitProtectsPostSessionChanges(t *testing.T) {
+	cfg := writeConfig(t, "http://cassette.invalid")
+	state := filepath.Join(filepath.Dir(cfg), "state")
+	ws, _ := filepath.EvalSymlinks(t.TempDir())
+	c := exec.Command("git", "init", "-q")
+	c.Dir = ws
+	if out, err := c.CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v %s", err, out)
+	}
+	os.WriteFile(filepath.Join(ws, "a.txt"), []byte("before\n"), 0o644)
+
+	shadow := snap.New(state, ws, 1<<30)
+	beforeID, why := shadow.Take(context.Background())
+	if why != "" {
+		t.Fatal(why)
+	}
+
+	st, err := store.Open(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	log, err := st.Create("s_post")
+	if err != nil {
+		t.Fatal(err)
+	}
+	log.Append(proto.EvSessionCreated, 0, proto.SessionCreated{Workspace: ws, Mode: proto.ModeAuto})
+	in, _ := json.Marshal(map[string]string{"command": "echo tack > a.txt"})
+	log.Append(proto.EvToolCall, 0, proto.ToolCall{ID: "b1", Name: "bash", Input: in})
+	cpEv, err := log.Append(proto.EvCheckpoint, 0, proto.Checkpoint{ID: "b1", Workspace: ws, Snapshot: beforeID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Command modifies a.txt and RecordAfter captures the post-command state.
+	os.WriteFile(filepath.Join(ws, "a.txt"), []byte("tack\n"), 0o644)
+	if _, why := shadow.RecordAfter(context.Background()); why != "" {
+		t.Fatalf("RecordAfter: %s", why)
+	}
+	log.Append(proto.EvToolFinished, 0, proto.ToolFinished{ID: "b1", Outcome: proto.OutcomeOK})
+	log.Close()
+
+	// After the session, the user edits a.txt manually and creates notes.txt.
+	os.WriteFile(filepath.Join(ws, "a.txt"), []byte("tack + user edit\n"), 0o644)
+	os.WriteFile(filepath.Join(ws, "notes.txt"), []byte("keep my notes\n"), 0o644)
+
+	seqStr := strconv.FormatInt(cpEv.Seq, 10)
+	code, out, _ := rewind(t, "-config", cfg, "s_post", seqStr)
+	if code != exitOK || !strings.Contains(out, `changed outside tack: "a.txt"`) || !strings.Contains(out, `changed outside tack: "notes.txt"`) || !strings.Contains(out, "-overwrite") {
+		t.Fatalf("preview did not warn about post-session edits: code=%d out=%q", code, out)
+	}
+
+	// -yes without -overwrite refuses and touches nothing.
+	code, _, errs := rewind(t, "-config", cfg, "-yes", "s_post", seqStr)
+	if code == exitOK || !strings.Contains(errs, "-overwrite") {
+		t.Fatalf("-yes without -overwrite: code=%d errs=%q; want refusal naming -overwrite", code, errs)
+	}
+	if b, _ := os.ReadFile(filepath.Join(ws, "a.txt")); string(b) != "tack + user edit\n" {
+		t.Errorf("a.txt overwritten without -overwrite: %q", b)
+	}
+	if _, err := os.Stat(filepath.Join(ws, "notes.txt")); err != nil {
+		t.Errorf("notes.txt deleted without -overwrite: %v", err)
+	}
+
+	// -yes -overwrite restores the checkpoint.
+	code, _, errs = rewind(t, "-config", cfg, "-yes", "-overwrite", "s_post", seqStr)
+	if code != exitOK {
+		t.Fatalf("-yes -overwrite failed: code=%d errs=%q", code, errs)
+	}
+	if b, _ := os.ReadFile(filepath.Join(ws, "a.txt")); string(b) != "before\n" {
+		t.Errorf("a.txt after -overwrite: %q, want before", b)
+	}
+	if _, err := os.Stat(filepath.Join(ws, "notes.txt")); err == nil {
+		t.Error("notes.txt stayed after -overwrite")
+	}
+}
+
+// TestEditKitWithPostSnapshotsRecordsBashPostState verifies that editKitWithPostSnapshots records the post-command
+// snapshot automatically whenever a snapshotted bash command runs through kit.Shell.Run.
+func TestEditKitWithPostSnapshotsRecordsBashPostState(t *testing.T) {
+	ws, _ := filepath.EvalSymlinks(t.TempDir())
+	c := exec.Command("git", "init", "-q")
+	c.Dir = ws
+	if out, err := c.CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v %s", err, out)
+	}
+	os.WriteFile(filepath.Join(ws, "f.txt"), []byte("v0\n"), 0o644)
+	stateDir := t.TempDir()
+	shadow := snap.New(stateDir, ws, 1<<30)
+	t0 := time.Now()
+	beforeID, why := shadow.Take(context.Background())
+	if why != "" {
+		t.Fatal(why)
+	}
+
+	eng := &perms.Engine{Root: ws, Sandboxed: true, Snapshotted: true}
+	base := func(string, sandbox.Target) (core.EditKit, error) {
+		return core.EditKit{
+			Engine: eng,
+			Shell: mutatingTestShell{fn: func() {
+				os.WriteFile(filepath.Join(ws, "f.txt"), []byte("v1\n"), 0o644)
+			}},
+		}, nil
+	}
+	wrapped := editKitWithPostSnapshots(base, stateDir, true, 1<<30)
+	kit, err := wrapped(ws, sandbox.Target{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := kit.Shell.Run(context.Background(), "echo v1 > f.txt", time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	afterID := shadow.AfterBetween(beforeID, t0, time.Now().Add(time.Second))
+	if afterID == "" || afterID == beforeID {
+		t.Fatalf("afterID = %q (beforeID = %q); want distinct post-command snapshot", afterID, beforeID)
+	}
+}
+
+type mutatingTestShell struct{ fn func() }
+
+func (m mutatingTestShell) Run(context.Context, string, time.Duration) (shell.Result, error) {
+	m.fn()
+	return shell.Result{Exit: 0}, nil
+}
+
+// TestRewindFiltersFailedNoOpEdits: an edit or write call that failed without modifying the file does not clutter the
+// checkpoint list in `tack rewind <session>`.
+func TestRewindFiltersFailedNoOpEdits(t *testing.T) {
+	cfg := writeConfig(t, "http://cassette.invalid")
+	state := filepath.Join(filepath.Dir(cfg), "state")
+	ws, _ := filepath.EvalSymlinks(t.TempDir())
+	st, err := store.Open(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h0, _ := st.Blobs.Put([]byte("v0\n"))
+	h1, _ := st.Blobs.Put([]byte("v1\n"))
+	log, err := st.Create("s_noop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	log.Append(proto.EvSessionCreated, 0, proto.SessionCreated{Workspace: ws})
+	in, _ := json.Marshal(map[string]string{"path": "a.go"})
+	// Failed no-op edit: pre-image == After and Outcome == OutcomeError.
+	log.Append(proto.EvToolCall, 0, proto.ToolCall{ID: "e_bad", Name: "edit", Input: in})
+	badCP, _ := log.Append(proto.EvCheckpoint, 0, proto.Checkpoint{ID: "e_bad", Workspace: ws, Files: []proto.FileImage{{Path: "a.go", Blob: h0}}})
+	log.Append(proto.EvToolFinished, 0, proto.ToolFinished{ID: "e_bad", Outcome: proto.OutcomeError, Result: "old_string not found", After: h0})
+	// Real edit: pre-image h0, After h1, OutcomeOK.
+	log.Append(proto.EvToolCall, 0, proto.ToolCall{ID: "e_ok", Name: "edit", Input: in})
+	okCP, _ := log.Append(proto.EvCheckpoint, 0, proto.Checkpoint{ID: "e_ok", Workspace: ws, Files: []proto.FileImage{{Path: "a.go", Blob: h0}}})
+	log.Append(proto.EvToolFinished, 0, proto.ToolFinished{ID: "e_ok", Outcome: proto.OutcomeOK, After: h1})
+	log.Close()
+
+	code, out, errs := rewind(t, "-config", cfg, "s_noop")
+	if code != exitOK {
+		t.Fatalf("rewind list: %d %s", code, errs)
+	}
+	if strings.Contains(out, fmt.Sprintf("%6d  ", badCP.Seq)) {
+		t.Errorf("failed no-op edit seq %d listed in checkpoints:\n%s", badCP.Seq, out)
+	}
+	if !strings.Contains(out, fmt.Sprintf("%6d  before edit of \"a.go\"", okCP.Seq)) {
+		t.Errorf("successful edit seq %d missing from checkpoints:\n%s", okCP.Seq, out)
 	}
 }

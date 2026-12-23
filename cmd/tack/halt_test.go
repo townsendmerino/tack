@@ -83,3 +83,53 @@ func TestHaltSaysWhenASweepIsRefused(t *testing.T) {
 		t.Fatalf("tack halt said %q", out.String())
 	}
 }
+
+// TestHaltBrokenConfigSweepsCustomAndDefaultStateDirs: when config.toml fails validation due to a typo, tack halt
+// still extracts a top-level state_dir = "..." (including ~/ expansion) and halts and sweeps both that custom
+// state_dir and the default StateDir so a running daemon in the custom state_dir is never missed.
+func TestHaltBrokenConfigSweepsCustomAndDefaultStateDirs(t *testing.T) {
+	fakeHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+
+	customState := filepath.Join(fakeHome, "custom-tack-state")
+	cfgDir := filepath.Join(fakeHome, ".config", "tack")
+	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Broken config: valid top-level state_dir with ~/, followed by an unknown typo key that makes config.Load fail.
+	broken := "state_dir = \"~/custom-tack-state\"\nunknown_broken_key = 123\n"
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.toml"), []byte(broken), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := halt.Register(customState, "s_custom", sandbox.Target{Mark: "m-custom", Since: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+
+	var sweptMarks []string
+	sweep = func(tg sandbox.Target, _ bool) (sandbox.Report, error) {
+		sweptMarks = append(sweptMarks, tg.Mark)
+		return sandbox.Report{Killed: 1}, nil
+	}
+	t.Cleanup(func() { sweep = sweepTarget })
+
+	var out, errb bytes.Buffer
+	if code := dispatch([]string{"halt"}, &out, &errb); code != exitOK {
+		t.Fatalf("tack halt on broken config: code=%d err=%s", code, errb.String())
+	}
+	if h, err := halt.Check(customState); err != nil || h == nil {
+		t.Fatalf("custom state_dir was NOT halted: h=%v err=%v", h, err)
+	}
+	if len(sweptMarks) != 1 || sweptMarks[0] != "m-custom" {
+		t.Fatalf("swept marks = %v; want [m-custom]", sweptMarks)
+	}
+
+	// tack resume with the same broken config clears both HALT files.
+	out.Reset()
+	errb.Reset()
+	if code := dispatch([]string{"resume"}, &out, &errb); code != exitOK {
+		t.Fatalf("tack resume on broken config: code=%d err=%s", code, errb.String())
+	}
+	if h, _ := halt.Check(customState); h != nil {
+		t.Fatalf("custom state_dir still halted after resume")
+	}
+}

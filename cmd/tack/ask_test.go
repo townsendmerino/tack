@@ -463,3 +463,73 @@ func TestChatterIsNotProgress(t *testing.T) {
 		t.Fatalf("ask still redialling after %d: chatter counted as progress", redials)
 	}
 }
+
+// TestAskSurfacesHeldAndNoticeClass: instructions-class ErrorEvents render as `tack: notice:` rather than
+// `tack: instructions error:`, and SessionHeld / StopHeld clearly explain on stderr that the session was held and list
+// the tripwire commands.
+func TestAskSurfacesHeldAndNoticeClass(t *testing.T) {
+	var evs []proto.Event
+	for i, p := range []struct {
+		typ     proto.EventType
+		payload any
+	}{
+		{proto.EvUserMessage, proto.UserMessage{Content: []proto.ContentBlock{proto.Text("q")}}},
+		{proto.EvError, proto.ErrorEvent{Class: "instructions", Message: "repo .tack/config.toml is untrusted"}},
+		{proto.EvSessionHeld, proto.SessionHeld{Commands: []string{"git config alias.x '!id'"}}},
+		{proto.EvTurnEnd, proto.TurnEnd{StopReason: proto.StopHeld}},
+	} {
+		ev, err := proto.NewEvent(int64(i+1), time.Unix(0, 0), p.typ, 0, p.payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		evs = append(evs, ev)
+	}
+	var stdout, stderr bytes.Buffer
+	code := ask(context.Background(), fakeDaemon(t, evs, int64(len(evs)), false, nil), "/w", "q", proto.ModeAuto, false, false, &stdout, &stderr, nil)
+	if code == exitOK {
+		t.Fatalf("held turn returned exitOK")
+	}
+	errOut := stderr.String()
+	if strings.Contains(errOut, "instructions error:") || !strings.Contains(errOut, "tack: notice: repo .tack/config.toml is untrusted") {
+		t.Errorf("NoticeClass rendered wrong:\n%s", errOut)
+	}
+	if !strings.Contains(errOut, "held") || !strings.Contains(errOut, "git config alias.x") {
+		t.Errorf("SessionHeld not surfaced on stderr:\n%s", errOut)
+	}
+}
+
+// TestImplicitWorkspaceRefusesHomeAndOverlappingTackDirs: without an explicit -workspace flag, running from $HOME or a
+// directory overlapping state_dir / config_dir is refused with an actionable message; passing -workspace explicitly is
+// permitted for read-only clientWorkspace.
+func TestImplicitWorkspaceRefusesHomeAndOverlappingTackDirs(t *testing.T) {
+	fakeHome, _ := filepath.EvalSymlinks(t.TempDir())
+	t.Setenv("HOME", fakeHome)
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(origWD) })
+
+	if err := os.Chdir(fakeHome); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := clientWorkspace(""); err == nil {
+		t.Errorf("clientWorkspace(\"\") from $HOME succeeded with %q; want refusal", got)
+	}
+	if got, err := clientWorkspace(fakeHome); err != nil || got != fakeHome {
+		t.Errorf("explicit clientWorkspace($HOME) = %q, %v; want %q, nil", got, err, fakeHome)
+	}
+
+	// Implicit workspace equal to configDir or stateDir is also refused in `tack run`.
+	cfgDir, _ := filepath.EvalSymlinks(t.TempDir())
+	cfgPath := filepath.Join(cfgDir, "config.toml")
+	stateDir := filepath.Join(cfgDir, "state")
+	os.WriteFile(cfgPath, []byte("state_dir = \""+stateDir+"\"\n[servers.local]\nkind = \"goinfer-remote\"\nurl = \"http://127.0.0.1:1\"\n"), 0o600)
+	if err := os.Chdir(cfgDir); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	if code := dispatch([]string{"run", "-config", cfgPath, "hello"}, &stdout, &stderr); code == exitOK || !strings.Contains(stderr.String(), "-workspace") {
+		t.Errorf("implicit workspace overlapping configDir: code=%d stderr=%q; want refusal advising -workspace", code, stderr.String())
+	}
+}

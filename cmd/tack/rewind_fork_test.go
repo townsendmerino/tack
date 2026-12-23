@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/townsendmerino/tack/internal/loop"
 	"github.com/townsendmerino/tack/internal/proto"
+	snap "github.com/townsendmerino/tack/internal/snapshot"
 	"github.com/townsendmerino/tack/internal/store"
 )
 
@@ -96,10 +98,12 @@ func types(evs []proto.Event) []proto.EventType {
 	return out
 }
 
-// A rewind to the first checkpoint of a session with no finished turn forks at 1, the bare start.
-func TestRewindOfASessionWithNoFinishedTurnForksTheStart(t *testing.T) {
+// TestRewindSkipsZeroTurnFork: when no completed turn precedes the checkpoint (forkBoundary == 1, as in single-turn
+// tack run --edit or tack fix sessions), rewind restores the files without creating a spurious 0-turn fork session.
+func TestRewindSkipsZeroTurnFork(t *testing.T) {
 	cfg, _, _, _ := imageSession(t)
-	st, _ := store.Open(filepath.Join(filepath.Dir(cfg), "state"))
+	state := filepath.Join(filepath.Dir(cfg), "state")
+	st, _ := store.Open(state)
 	evs, _ := st.Events("s_images", 0)
 	var first int64
 	for _, p := range rewindPoints(evs) {
@@ -110,28 +114,54 @@ func TestRewindOfASessionWithNoFinishedTurnForksTheStart(t *testing.T) {
 	if code != exitOK {
 		t.Fatalf("%d %s", code, errs)
 	}
-	if m := forkedAs.FindStringSubmatch(out); m == nil || m[1] != "1" {
-		t.Errorf("output %q", out)
+	if strings.Contains(out, "forked the conversation") {
+		t.Errorf("unexpected 0-turn fork created: %q", out)
+	}
+	if ids, _ := st.Sessions(); len(ids) != 1 {
+		t.Errorf("sessions in store = %v; want only s_images (no 0-turn fork)", ids)
 	}
 }
 
-// A rewind to a command's snapshot forks too, and a fork that cannot be made leaves the files restored and says so.
+// A rewind to a command's snapshot after a completed turn forks at that turn boundary, and a fork that cannot be made
+// leaves the files restored and says so.
 func TestRewindToASnapshotForksAndAForkFailureIsReported(t *testing.T) {
-	cfg, ws, seq := rewindSession(t)
-	code, out, errs := rewind(t, "-config", cfg, "-yes", "s_rewind", strconv.FormatInt(seq, 10))
+	cfg, ws, _ := rewindSession(t)
+	state := filepath.Join(filepath.Dir(cfg), "state")
+	st, _ := store.Open(state)
+	// Build a two-turn snapshot session so forkBoundary > 1.
+	os.WriteFile(filepath.Join(ws, "keep.txt"), []byte("work\n"), 0o644)
+	snapID, why := snap.New(state, ws, 1<<30).Take(context.Background())
+	if why != "" {
+		t.Fatal(why)
+	}
+	log, err := st.Create("s_snapfork")
+	if err != nil {
+		t.Fatal(err)
+	}
+	log.Append(proto.EvSessionCreated, 0, proto.SessionCreated{Workspace: ws, Mode: proto.ModeAsk})
+	log.Append(proto.EvUserMessage, 0, proto.UserMessage{Content: []proto.ContentBlock{proto.Text("turn 1")}})
+	endEv, _ := log.Append(proto.EvTurnEnd, 0, proto.TurnEnd{StopReason: proto.StopEndTurn})
+	log.Append(proto.EvUserMessage, 0, proto.UserMessage{Content: []proto.ContentBlock{proto.Text("turn 2")}})
+	in, _ := json.Marshal(map[string]string{"command": "rm keep.txt"})
+	log.Append(proto.EvToolCall, 0, proto.ToolCall{ID: "b1", Name: "bash", Input: in})
+	cpEv, _ := log.Append(proto.EvCheckpoint, 0, proto.Checkpoint{ID: "b1", Workspace: ws, Snapshot: snapID})
+	log.Close()
+	os.Remove(filepath.Join(ws, "keep.txt"))
+
+	code, out, errs := rewind(t, "-config", cfg, "-yes", "s_snapfork", strconv.FormatInt(cpEv.Seq, 10))
 	if code != exitOK {
 		t.Fatalf("%d %s", code, errs)
 	}
-	if m := forkedAs.FindStringSubmatch(out); m == nil || m[1] != "1" {
-		t.Errorf("output %q", out)
+	if m := forkedAs.FindStringSubmatch(out); m == nil || m[1] != strconv.FormatInt(endEv.Seq, 10) {
+		t.Errorf("output %q; want fork at seq %d", out, endEv.Seq)
 	}
 	if b, _ := os.ReadFile(filepath.Join(ws, "keep.txt")); string(b) != "work\n" {
 		t.Errorf("keep.txt: %q", b)
 	}
 	// Forking a session whose events are gone from under the rewind: the files are rewound, the error says the fork failed.
 	var out2, err2 strings.Builder
-	st, _ := store.Open(filepath.Join(filepath.Dir(cfg), "state"))
-	if code := forkAfterRewind(st, "s_gone", nil, 5, &out2, &err2); code == exitOK || !strings.Contains(err2.String(), "files are rewound") {
+	priorEvents, _ := st.Events("s_snapfork", 0)
+	if code := forkAfterRewind(st, "s_gone", priorEvents, cpEv.Seq, &out2, &err2); code == exitOK || !strings.Contains(err2.String(), "files are rewound") {
 		t.Errorf("a failed fork: %d %q", code, err2.String())
 	}
 }

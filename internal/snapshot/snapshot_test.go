@@ -1727,3 +1727,51 @@ func TestOpenRollbackOrder(t *testing.T) {
 		t.Errorf("order %v", got)
 	}
 }
+
+// TestRecordAfterAndAfterBetween: RecordAfter snapshots the working tree left by a command and ties it to the
+// pre-command checkpoint ID within that call's time window, keeping distinct post-states when two commands start from
+// the same pre-command tree.
+func TestRecordAfterAndAfterBetween(t *testing.T) {
+	root := repo(t)
+	s := shadow(t, root)
+	ctx := context.Background()
+
+	t0 := time.Now()
+	s.Now = func() time.Time { return t0 }
+	before := take(t, s)
+
+	// First command changes nothing.
+	t1 := t0.Add(10 * time.Millisecond)
+	s.Now = func() time.Time { return t1 }
+	after1, why := s.RecordAfter(ctx)
+	if why != "" || after1 != before {
+		t.Fatalf("RecordAfter unchanged: id=%q why=%q, want %q", after1, why, before)
+	}
+
+	// Second command starts from the same pre-command checkpoint and writes a.txt.
+	t2 := t0.Add(20 * time.Millisecond)
+	s.Now = func() time.Time { return t2 }
+	before2 := take(t, s)
+	if before2 != before {
+		t.Fatalf("before2=%q, want %q", before2, before)
+	}
+	if err := os.WriteFile(filepath.Join(root, "a.txt"), []byte("from-tack\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t3 := t0.Add(30 * time.Millisecond)
+	s.Now = func() time.Time { return t3 }
+	after2, why := s.RecordAfter(ctx)
+	if why != "" || after2 == "" || after2 == before {
+		t.Fatalf("RecordAfter modified: id=%q why=%q", after2, why)
+	}
+
+	if got := s.AfterBetween(before, t0, t1.Add(time.Millisecond)); got != after1 {
+		t.Errorf("first window: got %q, want %q", got, after1)
+	}
+	if got := s.AfterBetween(before, t2, t3.Add(time.Millisecond)); got != after2 {
+		t.Errorf("second window: got %q, want %q", got, after2)
+	}
+	if got := s.AfterBetween(before, t3.Add(10*time.Millisecond), time.Time{}); got != "" {
+		t.Errorf("crashed later call with no RecordAfter: got %q, want empty", got)
+	}
+}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -14,6 +15,8 @@ import (
 	"syscall"
 	"time"
 	"unicode/utf8"
+
+	"mvdan.cc/sh/v3/syntax"
 
 	"github.com/townsendmerino/tack/internal/core"
 	"github.com/townsendmerino/tack/internal/halt"
@@ -38,18 +41,21 @@ const fixTestTimeout = 5 * time.Minute
 // fixCmd is tack fix <test>: an edit task whose goal is a failing test, given as the command line that runs it
 // (DESIGN §17.1, candidate 1; docs/design/proposal-design-review-2026-11-09.md §6, feature 2).
 func fixCmd(args []string, stdout, stderr io.Writer) int {
+	const (
+		fixUsage   = `tack fix [-task TEXT] [-workspace DIR] [-server NAME] [-json] [-config FILE] "<test command>"`
+		fixMissing = `tack fix: give the test as one quoted command: tack fix "go test -run TestX ./pkg"`
+	)
 	fs := flag.NewFlagSet("fix", flag.ContinueOnError)
-	fs.SetOutput(stderr)
 	cfgPath := fs.String("config", "", "config file (default ~/.config/tack/config.toml)")
 	wsFlag := fs.String("workspace", "", "repository to work in (default: the git root of the current directory)")
 	serverName := fs.String("server", "", "server from the config to use (default: its main)")
 	jsonOut := fs.Bool("json", false, "stream every event as one JSON line on stdout")
 	task := fs.String("task", "", "what the change is for, beside the failing test (optional)")
-	if err := fs.Parse(args); err != nil {
-		return exitUsage
+	if code, ok := parseFlags(fs, args, argSpec{cmd: "tack fix", usage: fixUsage, minArgs: 1, maxArgs: 1, missing: fixMissing}, stdout, stderr); !ok {
+		return code
 	}
-	if fs.NArg() != 1 || strings.TrimSpace(fs.Arg(0)) == "" {
-		fmt.Fprintln(stderr, `tack fix: give the test as one quoted command: tack fix "go test -run TestX ./pkg"`)
+	if strings.TrimSpace(fs.Arg(0)) == "" {
+		fmt.Fprintln(stderr, fixMissing)
 		return exitUsage
 	}
 	test := strings.TrimSpace(fs.Arg(0))
@@ -62,9 +68,14 @@ func fixCmd(args []string, stdout, stderr io.Writer) int {
 	if *serverName != "" {
 		name = *serverName
 	}
+	cwd, _ := os.Getwd()
 	ws := *wsFlag
 	if ws == "" {
 		ws = gitRoot()
+		if err := validateImplicitWorkspace(ws, filepath.Dir(path), stateDir); err != nil {
+			fmt.Fprintln(stderr, "tack fix:", err)
+			return exitError
+		}
 	}
 	if h, err := halt.Check(stateDir); err != nil {
 		fmt.Fprintln(stderr, "tack fix: reading the HALT file:", err)
@@ -82,7 +93,7 @@ func fixCmd(args []string, stdout, stderr io.Writer) int {
 	defer stop()
 	opts := coreOptions(cfg, name, stateDir, st, nil, stderr)
 	opts.EditTask, opts.FixTest = true, test
-	opts.Edit = editKit(stateDir, filepath.Dir(path), cfg.Sandbox.Read)
+	opts.Edit = editKitWithPostSnapshots(editKit(stateDir, filepath.Dir(path), cfg.Sandbox.Read), stateDir, *cfg.Run.Snapshots, cfg.Run.SnapshotMaxBytes)
 	// ken's top hits for the failure: the injection searches with the first message, which carries the failing output.
 	opts.InjectContext = true
 	if cfg.Run.BestOf > 1 {
@@ -100,7 +111,7 @@ func fixCmd(args []string, stdout, stderr io.Writer) int {
 	c := core.New(ctx, opts)
 	defer c.Close()
 	go halt.Watch(ctx, stateDir, halt.Interval, c.Halt, c.Resume)
-	f := fixRun{ws: ws, test: test, task: *task, edit: opts.Edit, bestOf: cfg.Run.BestOf,
+	f := fixRun{ws: ws, cwd: cwd, test: test, task: *task, edit: opts.Edit, bestOf: cfg.Run.BestOf,
 		attempt: func(prompt string, out io.Writer) int {
 			return drive(ctx, c, token, ws, prompt, proto.ModeAuto, *jsonOut, out, stderr)
 		}}
@@ -109,10 +120,10 @@ func fixCmd(args []string, stdout, stderr io.Writer) int {
 
 // fixRun is tack fix past its setup.
 type fixRun struct {
-	ws, test, task string
-	edit           func(string, sandbox.Target) (core.EditKit, error)
-	bestOf         int                                    // [run] best_of: attempts, kept by the named test
-	attempt        func(prompt string, out io.Writer) int // one session on prompt, its exit code
+	ws, cwd, test, task string
+	edit                func(string, sandbox.Target) (core.EditKit, error)
+	bestOf              int                                    // [run] best_of: attempts, kept by the named test
+	attempt             func(prompt string, out io.Writer) int // one session on prompt, its exit code
 }
 
 // run runs the named test in the sandbox: if it passes, or runs no test, it says so and stops. Otherwise it reads the
@@ -123,12 +134,35 @@ type fixRun struct {
 // session's own code when that was not exitOK, else exitStillFails.
 func (f fixRun) run(ctx context.Context, stdout, stderr io.Writer) int {
 	res, test, why := runTest(ctx, f.edit, f.ws, f.test)
+	cwd := f.cwd
+	if cwd == "" {
+		cwd, _ = os.Getwd()
+	}
+	subRel := subdirRel(f.ws, cwd)
 	switch {
 	case why != "":
 		fmt.Fprintf(stderr, "tack fix: %s\n", why)
 		return exitError
 	case ranNoTests(res.Output):
+		if subRel != "" {
+			hint := fmt.Sprintf(" (ran from repository root %s, not current directory %s)", f.ws, cwd)
+			if suggest := rewriteSubdirGoTest(f.ws, subRel, f.test, test); suggest != "" {
+				fmt.Fprintf(stderr, "tack fix: %s ran no tests%s; try: tack fix %q\n", f.test, hint, suggest)
+			} else {
+				fmt.Fprintf(stderr, "tack fix: %s ran no tests%s: check the test's name or pattern\n", f.test, hint)
+			}
+			return exitUsage
+		}
 		fmt.Fprintf(stderr, "tack fix: %s ran no tests: check the test's name or pattern\n", f.test)
+		return exitUsage
+	case subRel != "" && res.Exit != 0 && missingTargetAtRoot(res.Output):
+		hint := fmt.Sprintf(" (ran from repository root %s, not current directory %s)", f.ws, cwd)
+		firstLine, _, _ := strings.Cut(strings.TrimSpace(res.Output), "\n")
+		if suggest := rewriteSubdirGoTest(f.ws, subRel, f.test, test); suggest != "" {
+			fmt.Fprintf(stderr, "tack fix: %s could not find its package or files%s: %s; try: tack fix %q\n", f.test, hint, firstLine, suggest)
+		} else {
+			fmt.Fprintf(stderr, "tack fix: %s could not find its package or files%s: %s\n", f.test, hint, firstLine)
+		}
 		return exitUsage
 	case res.Exit == 0 && onlySkips(res.Output):
 		fmt.Fprintf(stderr, "tack fix: %s only skips: un-skip it first, since a verdict never accepts a change to the named test\n", f.test)
@@ -262,7 +296,8 @@ func runTest(ctx context.Context, edit func(string, sandbox.Target) (core.EditKi
 		return shell.Result{}, perms.Simple{}, fmt.Sprintf("%q is not one command running one program with literal arguments: give the test command itself", test)
 	}
 	parsed := kit.Engine.Analyze(test)[0]
-	res, err := kit.Shell.Run(shell.WithApproval(ctx, perms.ByMode), test, fixTestTimeout)
+	execCmd := injectGoTestVerbose(test, parsed)
+	res, err := kit.Shell.Run(shell.WithApproval(ctx, perms.ByMode), execCmd, fixTestTimeout)
 	switch {
 	case err != nil:
 		return res, parsed, "the test did not run: " + err.Error()
@@ -270,6 +305,195 @@ func runTest(ctx context.Context, edit func(string, sandbox.Target) (core.EditKi
 		return res, parsed, "the test was stopped: " + res.Stopped
 	}
 	return res, parsed, ""
+}
+
+// injectGoTestVerbose inserts -v right after the `test` subcommand when parsed is a `go test` invocation that carries
+// neither -v/-test.v nor -json, so skip-only runs emit `--- SKIP:` lines instead of a silent `ok` pass.
+func injectGoTestVerbose(test string, parsed perms.Simple) string {
+	if filepath.Base(parsed.Name) != "go" && filepath.Base(parsed.Program) != "go" {
+		return test
+	}
+	subIdx := -1
+	switch {
+	case len(parsed.Args) > 0 && parsed.Args[0] == "test":
+		subIdx = 0
+	case len(parsed.Args) >= 3 && (parsed.Args[0] == "-C" || parsed.Args[0] == "--C") && parsed.Args[2] == "test":
+		subIdx = 2
+	case len(parsed.Args) >= 2 && (strings.HasPrefix(parsed.Args[0], "-C=") || strings.HasPrefix(parsed.Args[0], "--C=")) && parsed.Args[1] == "test":
+		subIdx = 1
+	default:
+		return test
+	}
+	for _, a := range parsed.Args[subIdx+1:] {
+		if a == "-args" || a == "--args" {
+			break
+		}
+		flagName, _, _ := strings.Cut(a, "=")
+		switch flagName {
+		case "-v", "--v", "-test.v", "--test.v", "-json", "--json":
+			return test
+		}
+	}
+	f, err := syntax.NewParser().Parse(strings.NewReader(test), "")
+	if err != nil || len(f.Stmts) != 1 {
+		return test
+	}
+	call, ok := f.Stmts[0].Cmd.(*syntax.CallExpr)
+	if !ok || 1+subIdx >= len(call.Args) {
+		return test
+	}
+	off := int(call.Args[1+subIdx].End().Offset())
+	if off <= 0 || off > len(test) {
+		return test
+	}
+	return test[:off] + " -v" + test[off:]
+}
+
+// subdirRel returns cwd's slash-separated path relative to ws when cwd is strictly below ws, or "" otherwise.
+func subdirRel(ws, cwd string) string {
+	if ws == "" || cwd == "" {
+		return ""
+	}
+	rel, err := filepath.Rel(evalOrClean(ws), evalOrClean(cwd))
+	if err != nil || rel == "." || rel == "" || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return ""
+	}
+	return filepath.ToSlash(rel)
+}
+
+// missingTargetAtRoot reports whether a test runner's failing output indicates its target package, module, or test
+// path does not exist at the repository root (typical when invoked from a subdirectory with relative `.`).
+func missingTargetAtRoot(output string) bool {
+	for _, marker := range []string{
+		"no Go files in ",
+		"go.mod file not found",
+		"does not contain main module",
+		"cannot find package",
+		"no required module provides package",
+		"matched no packages",
+		"is not in std",
+		"file or directory not found:",
+	} {
+		if strings.Contains(output, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+var (
+	goTestBoolFlags = []string{
+		"-v", "-json", "-short", "-race", "-msan", "-asan", "-cover", "-failfast",
+		"-fullpath", "-trimpath", "-work", "-x", "-n", "-a", "-i", "-c",
+	}
+	goTestValuedFlags = []string{
+		"-run", "-skip", "-bench", "-benchtime", "-blockprofile", "-blockprofilerate",
+		"-count", "-covermode", "-coverpkg", "-coverprofile", "-cpu", "-cpuprofile",
+		"-exec", "-fuzz", "-fuzztime", "-fuzzminimizetime", "-list", "-memprofile",
+		"-memprofilerate", "-mutexprofile", "-mutexprofilefraction", "-o", "-outputdir",
+		"-p", "-parallel", "-shuffle", "-tags", "-timeout", "-trace", "-vet",
+		"-mod", "-modfile", "-overlay", "-pkgdir", "-ldflags", "-gcflags", "-asmflags",
+		"-gccgoflags", "-buildmode", "-compiler", "-toolexec",
+	}
+)
+
+// rewriteSubdirGoTest rewrites relative `.`, `./...`, or `./<subpath>` package arguments in a clean `go test` command
+// from subdirectory subRel so the command runs against that subdirectory from the repository root ws. It returns ""
+// when the command is not an unambiguous relative `go test` invocation.
+func rewriteSubdirGoTest(ws, subRel, raw string, parsed perms.Simple) string {
+	if subRel == "" || filepath.Base(parsed.Name) != "go" || len(parsed.Args) == 0 || parsed.Args[0] != "test" {
+		return ""
+	}
+	if _, err := os.Stat(filepath.Join(ws, "go.mod")); err != nil {
+		if _, subErr := os.Stat(filepath.Join(ws, filepath.FromSlash(subRel), "go.mod")); subErr == nil {
+			f, err := syntax.NewParser().Parse(strings.NewReader(raw), "")
+			if err == nil && len(f.Stmts) == 1 {
+				if call, ok := f.Stmts[0].Cmd.(*syntax.CallExpr); ok && len(call.Args) >= 2 {
+					off := int(call.Args[0].End().Offset())
+					if off > 0 && off <= len(raw) {
+						return raw[:off] + " -C " + subRel + raw[off:]
+					}
+				}
+			}
+		}
+		return ""
+	}
+	var pkgIdxs []int
+	argsIdx := len(parsed.Args)
+	for i := 1; i < len(parsed.Args); i++ {
+		a := parsed.Args[i]
+		if a == "-args" || a == "--args" {
+			argsIdx = i
+			break
+		}
+		if a == "-C" || a == "--C" || strings.HasPrefix(a, "-C=") || strings.HasPrefix(a, "--C=") {
+			return ""
+		}
+		if strings.HasPrefix(a, "-") {
+			norm := a
+			if strings.HasPrefix(norm, "--") {
+				norm = norm[1:]
+			}
+			if strings.Contains(norm, "=") || slices.Contains(goTestBoolFlags, norm) {
+				continue
+			}
+			if slices.Contains(goTestValuedFlags, norm) && i+1 < len(parsed.Args) {
+				i++
+				continue
+			}
+			return ""
+		}
+		pkgIdxs = append(pkgIdxs, i)
+	}
+	f, err := syntax.NewParser().Parse(strings.NewReader(raw), "")
+	if err != nil || len(f.Stmts) != 1 {
+		return ""
+	}
+	call, ok := f.Stmts[0].Cmd.(*syntax.CallExpr)
+	if !ok || len(call.Args) != 1+len(parsed.Args) {
+		return ""
+	}
+	if len(pkgIdxs) == 0 {
+		pkg := "./" + subRel
+		if argsIdx < len(parsed.Args) {
+			off := int(call.Args[1+argsIdx].Pos().Offset())
+			if off > 0 && off <= len(raw) {
+				return raw[:off] + pkg + " " + raw[off:]
+			}
+			return ""
+		}
+		return raw + " " + pkg
+	}
+	type span struct {
+		start, end int
+		repl       string
+	}
+	var edits []span
+	for _, idx := range pkgIdxs {
+		arg := parsed.Args[idx]
+		var repl string
+		switch {
+		case arg == ".":
+			repl = "./" + subRel
+		case arg == "./...":
+			repl = "./" + subRel + "/..."
+		case strings.HasPrefix(arg, "./"):
+			repl = "./" + subRel + "/" + strings.TrimPrefix(arg, "./")
+		default:
+			return ""
+		}
+		w := call.Args[1+idx]
+		s, e := int(w.Pos().Offset()), int(w.End().Offset())
+		if s < 0 || e < s || e > len(raw) {
+			return ""
+		}
+		edits = append(edits, span{start: s, end: e, repl: repl})
+	}
+	out := raw
+	for _, ed := range slices.Backward(edits) {
+		out = out[:ed.start] + ed.repl + out[ed.end:]
+	}
+	return out
 }
 
 // pytestCounts matches pytest's summary counts: "1 passed", "2 skipped".
@@ -290,15 +514,38 @@ func passed(res shell.Result) bool {
 	return !onlySkips(res.Output)
 }
 
-// onlySkips reports whether a test run's output says it only skipped: pytest's summary with skips and no passes, or go
-// test -v's SKIP lines with no PASS.
+// onlySkips reports whether a test run's output says it only skipped: pytest's summary with skips and no passes, go
+// test -v's SKIP lines with no PASS, or go test -json's per-test skip events with no per-test pass event.
 func onlySkips(output string) bool {
 	counts := map[string]bool{}
 	for _, m := range pytestCounts.FindAllStringSubmatch(output, -1) {
 		counts[m[1]] = true
 	}
-	return counts["skipped"] && !counts["passed"] ||
-		strings.Contains(output, "--- SKIP: ") && !strings.Contains(output, "--- PASS: ")
+	if counts["skipped"] && !counts["passed"] ||
+		strings.Contains(output, "--- SKIP: ") && !strings.Contains(output, "--- PASS: ") {
+		return true
+	}
+	var jsonSkip, jsonPass bool
+	for line := range strings.SplitSeq(output, "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "{") {
+			continue
+		}
+		var ev struct {
+			Action string `json:"Action"`
+			Test   string `json:"Test"`
+		}
+		if json.Unmarshal([]byte(line), &ev) != nil || ev.Test == "" {
+			continue
+		}
+		switch ev.Action {
+		case "skip":
+			jsonSkip = true
+		case "pass":
+			jsonPass = true
+		}
+	}
+	return jsonSkip && !jsonPass
 }
 
 func failure(res shell.Result) string {

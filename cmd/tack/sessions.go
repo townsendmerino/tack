@@ -19,24 +19,25 @@ import (
 	"github.com/townsendmerino/tack/internal/store"
 )
 
+const sessionsUsageLine = "tack sessions list|show|attach|fork|export [-config FILE] [flags] [args]"
+
 // sessionsCmd is `tack sessions list|show|attach|fork|export` (DESIGN §10).
 func sessionsCmd(args []string, stdout, stderr io.Writer) int {
-	if len(args) == 0 {
-		fmt.Fprintln(stderr, "usage: tack sessions list|show|attach|fork|export [flags] [args]")
-		return exitUsage
+	sub, subArgs, code, done := splitGroupArgs("tack sessions", sessionsUsageLine, args, stdout, stderr)
+	if done {
+		return code
 	}
-	sub := args[0]
 	switch sub {
 	case "list":
-		return sessionsListCmd(args[1:], stdout, stderr)
+		return sessionsListCmd(subArgs, stdout, stderr)
 	case "show":
-		return sessionsShowCmd(args[1:], stdout, stderr)
+		return sessionsShowCmd(subArgs, stdout, stderr)
 	case "attach":
-		return sessionsAttachCmd(args[1:], stdout, stderr)
+		return sessionsAttachCmd(subArgs, stdout, stderr)
 	case "fork":
-		return sessionsForkCmd(args[1:], stdout, stderr)
+		return sessionsForkCmd(subArgs, stdout, stderr)
 	case "export":
-		return sessionsExportCmd(args[1:], stdout, stderr)
+		return sessionsExportCmd(subArgs, stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "tack sessions: unknown command %q; want list, show, attach, fork or export\n", sub)
 		return exitUsage
@@ -44,15 +45,27 @@ func sessionsCmd(args []string, stdout, stderr io.Writer) int {
 }
 
 func sessionsListCmd(args []string, stdout, stderr io.Writer) int {
+	const listUsage = "tack sessions list [-here | -workspace DIR | -all] [-config FILE]"
 	fs := flag.NewFlagSet("sessions list", flag.ContinueOnError)
-	fs.SetOutput(stderr)
 	cfgPath := fs.String("config", "", "config file (default ~/.config/tack/config.toml)")
 	wsFlag := fs.String("workspace", "", "filter to sessions in this workspace")
-	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
+	hereFlag := fs.Bool("here", false, "filter to sessions in the current directory's workspace")
+	allFlag := fs.Bool("all", false, "list sessions across all workspaces (the default)")
+	if code, ok := parseFlags(fs, args, argSpec{cmd: "tack sessions list", usage: listUsage, minArgs: 0, maxArgs: 0}, stdout, stderr); !ok {
+		return code
+	}
+	if *hereFlag && *wsFlag != "" {
+		fmt.Fprintln(stderr, "tack sessions list: -here and -workspace exclude each other")
+		return exitUsage
+	}
+	if *allFlag && (*hereFlag || *wsFlag != "") {
+		fmt.Fprintln(stderr, "tack sessions list: -all cannot be combined with -here or -workspace")
 		return exitUsage
 	}
 	ws := *wsFlag
-	if ws != "" {
+	if *hereFlag {
+		ws = gitRoot()
+	} else if ws != "" {
 		abs, err := filepath.Abs(ws)
 		if err != nil {
 			fmt.Fprintln(stderr, "tack sessions list:", err)
@@ -208,20 +221,136 @@ func sessionPromptTitle(m proto.UserMessage) string {
 	return ""
 }
 
-func sessionsShowCmd(args []string, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("sessions show", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	cfgPath := fs.String("config", "", "config file (default ~/.config/tack/config.toml)")
-	if err := fs.Parse(args); err != nil || fs.NArg() != 1 {
-		fmt.Fprintln(stderr, "usage: tack sessions show [-config FILE] <session>")
-		return exitUsage
+// validSessionRef reports whether ref has the syntax of a session reference: "last", "latest", a full "s_<id>", or an
+// alphanumeric ULID/id prefix.
+func validSessionRef(ref string) bool {
+	if ref == "last" || ref == "latest" {
+		return true
 	}
-	id := proto.SessionID(fs.Arg(0))
-	if !store.ValidSessionID(id) {
-		fmt.Fprintf(stderr, "tack sessions show: %q is not a session id\n", id)
+	if store.ValidSessionID(proto.SessionID(ref)) {
+		return true
+	}
+	if ref == "" || len(ref) > 62 {
+		return false
+	}
+	for _, r := range ref {
+		if !(r >= '0' && r <= '9' || r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z') {
+			return false
+		}
+	}
+	return true
+}
+
+func sessionRecency(s proto.SessionInfo) time.Time {
+	if s.LastTurnAt != nil && s.LastTurnAt.After(s.Created) {
+		return *s.LastTurnAt
+	}
+	return s.Created
+}
+
+// resolveSessionID resolves ref ("last", "latest", an exact session ID, or a unique ULID prefix with or without "s_")
+// against stateDir's session store. For "last" and "latest" it prefers the most recent non-subagent session in ws,
+// falling back to the most recent non-subagent session globally when ws has none.
+func resolveSessionID(stateDir, ws, ref string) (proto.SessionID, error) {
+	st, err := store.Open(stateDir)
+	if err != nil {
+		return "", err
+	}
+	ids, err := st.Sessions()
+	if err != nil {
+		return "", err
+	}
+	if ref == "last" || ref == "latest" {
+		var infos []proto.SessionInfo
+		for _, id := range ids {
+			info, ok := readSessionInfo(st, id)
+			if !ok || info.Parent != "" {
+				continue
+			}
+			infos = append(infos, info)
+		}
+		if len(infos) == 0 {
+			return "", fmt.Errorf("session %q not found (no sessions recorded)", ref)
+		}
+		slices.SortFunc(infos, func(a, b proto.SessionInfo) int {
+			return cmp.Or(
+				sessionRecency(b).Compare(sessionRecency(a)),
+				b.Created.Compare(a.Created),
+				cmp.Compare(b.ID, a.ID),
+			)
+		})
+		if ws != "" {
+			wantWS := evalOrClean(ws)
+			for _, info := range infos {
+				if evalOrClean(info.Workspace) == wantWS {
+					return info.ID, nil
+				}
+			}
+		}
+		return infos[0].ID, nil
+	}
+
+	if store.ValidSessionID(proto.SessionID(ref)) && slices.Contains(ids, proto.SessionID(ref)) {
+		return proto.SessionID(ref), nil
+	}
+
+	hasPrefixS := strings.HasPrefix(ref, "s_") || strings.HasPrefix(ref, "S_")
+	bareRef := ref
+	if hasPrefixS {
+		bareRef = ref[2:]
+	}
+	var matches []proto.SessionID
+	for _, id := range ids {
+		bareID := strings.TrimPrefix(string(id), "s_")
+		if strings.HasPrefix(bareID, bareRef) {
+			matches = append(matches, id)
+		}
+	}
+	if len(matches) == 0 {
+		upperRef := strings.ToUpper(bareRef)
+		for _, id := range ids {
+			bareID := strings.TrimPrefix(string(id), "s_")
+			if strings.HasPrefix(strings.ToUpper(bareID), upperRef) {
+				matches = append(matches, id)
+			}
+		}
+	}
+	switch len(matches) {
+	case 0:
+		return "", fmt.Errorf("session %q not found", ref)
+	case 1:
+		return matches[0], nil
+	default:
+		var names []string
+		for _, id := range slices.Backward(matches) {
+			names = append(names, string(id))
+			if len(names) == 8 && len(matches) > 8 {
+				names = append(names, fmt.Sprintf("… +%d more", len(matches)-8))
+				break
+			}
+		}
+		return "", fmt.Errorf("session prefix %q is ambiguous (%s)", ref, strings.Join(names, ", "))
+	}
+}
+
+func sessionsShowCmd(args []string, stdout, stderr io.Writer) int {
+	const showUsage = "tack sessions show [-config FILE] <session>"
+	fs := flag.NewFlagSet("sessions show", flag.ContinueOnError)
+	cfgPath := fs.String("config", "", "config file (default ~/.config/tack/config.toml)")
+	if code, ok := parseFlags(fs, args, argSpec{cmd: "tack sessions show", usage: showUsage, minArgs: 1, maxArgs: 1}, stdout, stderr); !ok {
+		return code
+	}
+	ref := fs.Arg(0)
+	if !validSessionRef(ref) {
+		fmt.Fprintf(stderr, "tack sessions show: %q is not a session id\n", ref)
 		return exitUsage
 	}
 	stateDir, err := usageStateDir(*cfgPath)
+	if err != nil {
+		fmt.Fprintln(stderr, "tack sessions show:", err)
+		return exitError
+	}
+	id, err := resolveSessionID(stateDir, gitRoot(), ref)
 	if err != nil {
 		fmt.Fprintln(stderr, "tack sessions show:", err)
 		return exitError
@@ -248,6 +377,8 @@ func printSessionShow(id proto.SessionID, evs []proto.Event, stdout io.Writer) i
 		promptToks, outToks int
 		prompts             []string
 		promptSeqs          []int64
+		turnOpen, held      bool
+		heldCommands        []string
 	)
 	for _, ev := range evs {
 		v, err := ev.Decode()
@@ -264,16 +395,32 @@ func printSessionShow(id proto.SessionID, evs []proto.Event, stdout io.Writer) i
 		case proto.UserMessage:
 			prompts = append(prompts, sessionPromptTitle(m))
 			promptSeqs = append(promptSeqs, ev.Seq)
+			turnOpen = true
 		case proto.TurnEnd:
 			turns++
+			turnOpen = false
 		case proto.ToolCall:
 			toolCalls++
 		case proto.Usage:
 			promptToks += m.Prompt
 			outToks += m.Output
+		case proto.SessionHeld:
+			held = true
+			heldCommands = slices.Clone(m.Commands)
+		case proto.SessionReleased:
+			held = false
+			heldCommands = nil
 		}
 	}
+	status := proto.StatusIdle
+	switch {
+	case held:
+		status = proto.StatusHeld
+	case turnOpen:
+		status = proto.StatusInterrupted
+	}
 	fmt.Fprintf(stdout, "session:    %s\n", id)
+	fmt.Fprintf(stdout, "status:     %s\n", status)
 	fmt.Fprintf(stdout, "workspace:  %s\n", created.Workspace)
 	fmt.Fprintf(stdout, "model:      %s\n", created.Model)
 	fmt.Fprintf(stdout, "mode:       %s\n", mode)
@@ -290,6 +437,12 @@ func printSessionShow(id proto.SessionID, evs []proto.Event, stdout io.Writer) i
 	if promptToks > 0 || outToks > 0 {
 		fmt.Fprintf(stdout, "tokens:     %d prompt, %d output\n", promptToks, outToks)
 	}
+	if held && len(heldCommands) > 0 {
+		fmt.Fprintln(stdout, "held commands:")
+		for _, c := range heldCommands {
+			fmt.Fprintf(stdout, "  %s\n", strconv.QuoteToASCII(c))
+		}
+	}
 	if len(prompts) > 0 {
 		fmt.Fprintln(stdout, "prompts:")
 		for i, p := range prompts {
@@ -300,17 +453,26 @@ func printSessionShow(id proto.SessionID, evs []proto.Event, stdout io.Writer) i
 }
 
 func sessionsAttachCmd(args []string, stdout, stderr io.Writer) int {
+	const attachUsage = "tack sessions attach [-config FILE] <session>"
 	fs := flag.NewFlagSet("sessions attach", flag.ContinueOnError)
-	fs.SetOutput(stderr)
 	cfgPath := fs.String("config", "", "config file (default ~/.config/tack/config.toml)")
-	if err := fs.Parse(args); err != nil || fs.NArg() != 1 {
-		fmt.Fprintln(stderr, "usage: tack sessions attach [-config FILE] <session>")
+	if code, ok := parseFlags(fs, args, argSpec{cmd: "tack sessions attach", usage: attachUsage, minArgs: 1, maxArgs: 1}, stdout, stderr); !ok {
+		return code
+	}
+	ref := fs.Arg(0)
+	if !validSessionRef(ref) {
+		fmt.Fprintf(stderr, "tack sessions attach: %q is not a session id\n", ref)
 		return exitUsage
 	}
-	id := proto.SessionID(fs.Arg(0))
-	if !store.ValidSessionID(id) {
-		fmt.Fprintf(stderr, "tack sessions attach: %q is not a session id\n", id)
-		return exitUsage
+	stateDir, err := usageStateDir(*cfgPath)
+	if err != nil {
+		fmt.Fprintln(stderr, "tack sessions attach:", err)
+		return exitError
+	}
+	id, err := resolveSessionID(stateDir, gitRoot(), ref)
+	if err != nil {
+		fmt.Fprintln(stderr, "tack sessions attach:", err)
+		return exitError
 	}
 	if !interactive() {
 		fmt.Fprintln(stderr, "tack sessions attach: the screen needs a terminal")
@@ -320,16 +482,15 @@ func sessionsAttachCmd(args []string, stdout, stderr io.Writer) int {
 }
 
 func sessionsForkCmd(args []string, stdout, stderr io.Writer) int {
+	const forkUsage = "tack sessions fork [-config FILE] <session> [seq]"
 	fs := flag.NewFlagSet("sessions fork", flag.ContinueOnError)
-	fs.SetOutput(stderr)
 	cfgPath := fs.String("config", "", "config file (default ~/.config/tack/config.toml)")
-	if err := fs.Parse(args); err != nil || fs.NArg() < 1 || fs.NArg() > 2 {
-		fmt.Fprintln(stderr, "usage: tack sessions fork [-config FILE] <session> [seq]")
-		return exitUsage
+	if code, ok := parseFlags(fs, args, argSpec{cmd: "tack sessions fork", usage: forkUsage, minArgs: 1, maxArgs: 2}, stdout, stderr); !ok {
+		return code
 	}
-	parent := proto.SessionID(fs.Arg(0))
-	if !store.ValidSessionID(parent) {
-		fmt.Fprintf(stderr, "tack sessions fork: %q is not a session id\n", parent)
+	ref := fs.Arg(0)
+	if !validSessionRef(ref) {
+		fmt.Fprintf(stderr, "tack sessions fork: %q is not a session id\n", ref)
 		return exitUsage
 	}
 	var atSeq int64
@@ -342,6 +503,11 @@ func sessionsForkCmd(args []string, stdout, stderr io.Writer) int {
 		atSeq = n
 	}
 	stateDir, err := usageStateDir(*cfgPath)
+	if err != nil {
+		fmt.Fprintln(stderr, "tack sessions fork:", err)
+		return exitError
+	}
+	parent, err := resolveSessionID(stateDir, gitRoot(), ref)
 	if err != nil {
 		fmt.Fprintln(stderr, "tack sessions fork:", err)
 		return exitError
@@ -388,19 +554,23 @@ func sessionsForkCmd(args []string, stdout, stderr io.Writer) int {
 }
 
 func sessionsExportCmd(args []string, stdout, stderr io.Writer) int {
+	const exportUsage = "tack sessions export [-config FILE] <session>"
 	fs := flag.NewFlagSet("sessions export", flag.ContinueOnError)
-	fs.SetOutput(stderr)
 	cfgPath := fs.String("config", "", "config file (default ~/.config/tack/config.toml)")
-	if err := fs.Parse(args); err != nil || fs.NArg() != 1 {
-		fmt.Fprintln(stderr, "usage: tack sessions export [-config FILE] <session>")
-		return exitUsage
+	if code, ok := parseFlags(fs, args, argSpec{cmd: "tack sessions export", usage: exportUsage, minArgs: 1, maxArgs: 1}, stdout, stderr); !ok {
+		return code
 	}
-	id := proto.SessionID(fs.Arg(0))
-	if !store.ValidSessionID(id) {
-		fmt.Fprintf(stderr, "tack sessions export: %q is not a session id\n", id)
+	ref := fs.Arg(0)
+	if !validSessionRef(ref) {
+		fmt.Fprintf(stderr, "tack sessions export: %q is not a session id\n", ref)
 		return exitUsage
 	}
 	stateDir, err := usageStateDir(*cfgPath)
+	if err != nil {
+		fmt.Fprintln(stderr, "tack sessions export:", err)
+		return exitError
+	}
+	id, err := resolveSessionID(stateDir, gitRoot(), ref)
 	if err != nil {
 		fmt.Fprintln(stderr, "tack sessions export:", err)
 		return exitError
@@ -440,17 +610,27 @@ func writeSessionMarkdown(id proto.SessionID, evs []proto.Event, w io.Writer) in
 				}
 			}
 		case proto.AssistantMessage:
-			var texts []string
+			var thinkings, texts []string
 			for _, b := range m.Content {
-				if b.Type == "text" && strings.TrimSpace(b.Text) != "" {
+				switch {
+				case b.Type == "thinking" && strings.TrimSpace(b.Thinking) != "":
+					thinkings = append(thinkings, strings.TrimSpace(b.Thinking))
+				case b.Type == "redacted_thinking":
+					thinkings = append(thinkings, "*(redacted thinking)*")
+				case b.Type == "text" && strings.TrimSpace(b.Text) != "":
 					texts = append(texts, b.Text)
 				}
 			}
-			if len(texts) > 0 {
+			if len(thinkings) > 0 || len(texts) > 0 {
 				fmt.Fprintln(w, "## Assistant")
 				fmt.Fprintln(w)
-				fmt.Fprintln(w, strings.Join(texts, "\n\n"))
-				fmt.Fprintln(w)
+				for _, th := range thinkings {
+					fmt.Fprintf(w, "<details><summary>Thinking</summary>\n\n%s\n\n</details>\n\n", th)
+				}
+				if len(texts) > 0 {
+					fmt.Fprintln(w, strings.Join(texts, "\n\n"))
+					fmt.Fprintln(w)
+				}
 			}
 		case proto.ToolCall:
 			toolNames[m.ID] = m.Name
@@ -461,6 +641,35 @@ func writeSessionMarkdown(id proto.SessionID, evs []proto.Event, w io.Writer) in
 				name = m.ID
 			}
 			fmt.Fprintf(w, "**Result (`%s`, %s):**\n\n```\n%s\n```\n\n", name, m.Outcome, strings.TrimRight(m.Result, "\n"))
+		case proto.ErrorEvent:
+			if m.Class == loop.NoticeClass {
+				fmt.Fprintf(w, "> **Notice:** %s\n\n", m.Message)
+			} else {
+				retry := ""
+				if m.Retrying {
+					retry = ", retrying"
+				}
+				fmt.Fprintf(w, "> **Error (`%s`%s):** %s\n\n", m.Class, retry, m.Message)
+			}
+		case proto.Compaction:
+			fmt.Fprintf(w, "### Compaction (`%s`)\n\n", m.Trigger)
+			fmt.Fprintf(w, "- **Masked:** %d result(s) (%d → %d bytes)\n", len(m.Masked), m.Before, m.After)
+			if m.Window > 0 {
+				fmt.Fprintf(w, "- **Prompt:** %d / %d tokens\n", m.Prompt, m.Window)
+			}
+			fmt.Fprintln(w)
+			if s := strings.TrimSpace(m.Summary); s != "" {
+				fmt.Fprintf(w, "%s\n\n", s)
+			}
+		case proto.SessionHeld:
+			fmt.Fprintln(w, "### Session Held")
+			fmt.Fprintln(w)
+			for _, cmd := range m.Commands {
+				fmt.Fprintf(w, "- %s\n", strconv.QuoteToASCII(cmd))
+			}
+			fmt.Fprintln(w)
+		case proto.SessionReleased:
+			fmt.Fprintf(w, "> **Session Released** (by `%s`)\n\n", m.By)
 		}
 	}
 	return exitOK

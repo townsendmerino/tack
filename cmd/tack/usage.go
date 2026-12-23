@@ -26,13 +26,13 @@ var usageNow = time.Now
 // table itself (localUsage). It changes nothing but the derived index.db, and starts no daemon. A config that is there but wrong fails loudly; with none, the default state directory
 // is read.
 func usageCmd(args []string, stdout, stderr io.Writer) int {
+	const usageUsage = "tack usage [-since 7d|DATE|all] [-utc] [-config PATH]"
 	fl := flag.NewFlagSet("usage", flag.ContinueOnError)
-	fl.SetOutput(stderr)
 	cfgPath := fl.String("config", "", "config file (default ~/.config/tack/config.toml)")
 	sinceFlag := fl.String("since", "7d", `the first day counted: a date (2006-01-02) or a number of days back ("7d"); "all" for everything`)
 	utc := fl.Bool("utc", false, "group by UTC day instead of the local one")
-	if err := fl.Parse(args); err != nil || fl.NArg() != 0 {
-		return exitUsage
+	if code, ok := parseFlags(fl, args, argSpec{cmd: "tack usage", usage: usageUsage, minArgs: 0, maxArgs: 0}, stdout, stderr); !ok {
+		return code
 	}
 	loc := time.Local
 	if *utc {
