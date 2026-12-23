@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -162,11 +163,21 @@ type sseBlock struct {
 	Input     json.RawMessage `json:"input"`
 }
 
+// wireTimings accepts fractional millisecond floats emitted by goinfer-serve's turn timings
+// (internal/app/serveapp/jobs/turn_timings.go) as well as integer milliseconds, rounding each to int ms.
 type wireTimings struct {
-	QueueWaitMS *int `json:"queue_wait_ms"`
-	TTFTMS      *int `json:"ttft_ms"`
-	PrefillMS   *int `json:"prefill_ms"`
-	DecodeMS    *int `json:"decode_ms"`
+	QueueWaitMS *float64 `json:"queue_wait_ms"`
+	TTFTMS      *float64 `json:"ttft_ms"`
+	PrefillMS   *float64 `json:"prefill_ms"`
+	DecodeMS    *float64 `json:"decode_ms"`
+}
+
+func roundMS(v *float64) *int {
+	if v == nil {
+		return nil
+	}
+	n := int(math.Round(*v))
+	return &n
 }
 
 type wireKV struct {
@@ -295,16 +306,16 @@ func parseStream(body io.Reader, onDelta func(server.Delta)) (*server.Response, 
 			}
 			if ev.Timings != nil {
 				if ev.Timings.QueueWaitMS != nil {
-					out.Usage.QueueWaitMS = ev.Timings.QueueWaitMS
+					out.Usage.QueueWaitMS = roundMS(ev.Timings.QueueWaitMS)
 				}
 				if ev.Timings.TTFTMS != nil {
-					out.Usage.TTFTMS = ev.Timings.TTFTMS
+					out.Usage.TTFTMS = roundMS(ev.Timings.TTFTMS)
 				}
 				if ev.Timings.PrefillMS != nil {
-					out.Usage.PrefillMS = ev.Timings.PrefillMS
+					out.Usage.PrefillMS = roundMS(ev.Timings.PrefillMS)
 				}
 				if ev.Timings.DecodeMS != nil {
-					out.Usage.DecodeMS = ev.Timings.DecodeMS
+					out.Usage.DecodeMS = roundMS(ev.Timings.DecodeMS)
 				}
 			}
 			if ev.KV != nil {

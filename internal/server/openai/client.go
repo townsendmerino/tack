@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"sort"
 	"strconv"
@@ -195,10 +196,10 @@ type chunk struct {
 		} `json:"prompt_tokens_details"`
 	} `json:"usage"`
 	Timings *struct {
-		QueueWaitMS *int `json:"queue_wait_ms"`
-		TTFTMS      *int `json:"ttft_ms"`
-		PrefillMS   *int `json:"prefill_ms"`
-		DecodeMS    *int `json:"decode_ms"`
+		QueueWaitMS *float64 `json:"queue_wait_ms"`
+		TTFTMS      *float64 `json:"ttft_ms"`
+		PrefillMS   *float64 `json:"prefill_ms"`
+		DecodeMS    *float64 `json:"decode_ms"`
 	} `json:"timings"`
 	Error *struct{ Type, Message string } `json:"error"` // an error mid-stream, in OpenAI's shape
 }
@@ -238,17 +239,21 @@ func parseStream(body io.Reader, onDelta func(server.Delta)) (*server.Response, 
 			}
 		}
 		if tm := ch.Timings; tm != nil {
+			roundMS := func(v *float64) *int {
+				n := int(math.Round(*v))
+				return &n
+			}
 			if tm.QueueWaitMS != nil {
-				out.Usage.QueueWaitMS = tm.QueueWaitMS
+				out.Usage.QueueWaitMS = roundMS(tm.QueueWaitMS)
 			}
 			if tm.TTFTMS != nil {
-				out.Usage.TTFTMS = tm.TTFTMS
+				out.Usage.TTFTMS = roundMS(tm.TTFTMS)
 			}
 			if tm.PrefillMS != nil {
-				out.Usage.PrefillMS = tm.PrefillMS
+				out.Usage.PrefillMS = roundMS(tm.PrefillMS)
 			}
 			if tm.DecodeMS != nil {
-				out.Usage.DecodeMS = tm.DecodeMS
+				out.Usage.DecodeMS = roundMS(tm.DecodeMS)
 			}
 		}
 		for _, choice := range ch.Choices {
