@@ -224,6 +224,9 @@ func doctorTrust(ws, stateDir, configDir string, read []string) (string, error) 
 		return "", lerr
 	}
 	if _, _, wtNote := linkedWorktreeGit(ws, st, []string{stateDir, configDir}); wtNote != "" {
+		if before, ok := strings.CutSuffix(wtNote, " -yes none"); ok {
+			wtNote = strings.Replace(before, "run: tack trust ", "run: tack trust -yes none ", 1)
+		}
 		return "", errors.New(wtNote)
 	}
 	var notes []string

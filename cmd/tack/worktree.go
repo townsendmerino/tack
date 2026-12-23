@@ -114,7 +114,7 @@ func linkedWorktreeGit(root string, st *trust.Store, tackPaths []string) (common
 		trustTarget = parent
 	}
 	if _, d, err := trust.ReadRepo(trustTarget); err == nil && d == "" {
-		return "", "", "linked git worktree's parent .git is untrusted (git commands in bash cannot read or write it in the sandbox); run: tack trust -yes none " + trustTarget
+		return "", "", "linked git worktree's parent .git is untrusted (git commands in bash cannot read or write it in the sandbox); run: tack trust " + trustTarget + " -yes none"
 	}
 	return "", "", "linked git worktree's parent repository is untrusted (git commands in bash cannot read or write its .git directory in the sandbox); run: tack trust " + trustTarget
 }
