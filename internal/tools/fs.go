@@ -16,10 +16,11 @@ import (
 )
 
 const (
-	readMaxLines    = 200     // a whole-file read over this returns the first screen and a hint (DESIGN §7.3)
-	readLeanLines   = 80      // readMaxLines under Options.LeanResults
-	maxLineRunes    = 300     // longer lines are cut, in read and grep output
-	maxFileBytes    = 2 << 20 // grep skips files larger than this
+	readMaxLines    = 200      // a whole-file read over this returns the first screen and a hint (DESIGN §7.3)
+	readLeanLines   = 80       // readMaxLines under Options.LeanResults
+	maxLineRunes    = 300      // longer lines are cut, in read and grep output
+	maxReadBytes    = 10 << 20 // read refuses files larger than this rather than holding them in Workspace
+	maxFileBytes    = 2 << 20  // grep skips files larger than this
 	globMaxResults  = 200
 	grepMaxMatches  = 100
 	grepLeanMatches = 30 // grepMaxMatches under Options.LeanResults
@@ -52,8 +53,15 @@ func (t readTool) Run(ctx context.Context, ws *Workspace, input json.RawMessage)
 	if err != nil {
 		return ws.pathError(in.Path, err), nil
 	}
-	if st, err := os.Stat(p); err == nil && st.IsDir() {
+	st, err := os.Stat(p)
+	if err != nil {
+		return ws.pathError(in.Path, err), nil
+	}
+	if st.IsDir() {
 		return errorf("%q is a directory; glob lists its files, such as %s/*", in.Path, strings.TrimSuffix(in.Path, "/")), nil
+	}
+	if st.Size() > maxReadBytes {
+		return errorf("%q is %d bytes, over read's %d-byte limit; search it with grep or inspect slices with bash", in.Path, st.Size(), maxReadBytes), nil
 	}
 	data, err := os.ReadFile(p)
 	if err != nil {
@@ -134,16 +142,23 @@ func (globTool) Run(ctx context.Context, ws *Workspace, input json.RawMessage) (
 	}
 	var hits []string
 	total := 0
-	err = walk(ctx, ws, ws.root, func(rel string) {
-		if re.MatchString(rel) {
-			total++
-			if len(hits) < globMaxResults {
-				hits = append(hits, rel)
-			}
+	start, exactFile, ok := globStart(ws, in.Pattern)
+	if ok && exactFile != "" {
+		if re.MatchString(exactFile) {
+			total, hits = 1, []string{exactFile}
 		}
-	})
-	if err != nil {
-		return Result{}, err
+	} else if ok {
+		err = walk(ctx, ws, start, func(rel string) {
+			if re.MatchString(rel) {
+				total++
+				if len(hits) < globMaxResults {
+					hits = append(hits, rel)
+				}
+			}
+		})
+		if err != nil {
+			return Result{}, err
+		}
 	}
 	if total == 0 {
 		return Result{Text: "no files match " + in.Pattern + "; patterns are relative to the repo root, and **/name finds a " +
@@ -189,9 +204,7 @@ func (t grepTool) Run(ctx context.Context, ws *Workspace, input json.RawMessage)
 	if err != nil {
 		return ws.pathError(in.Path, err), nil
 	}
-	// hits are the matching lines, collected as a run with limit would collect them: a new file is not opened once limit
-	// lines are in, and a file stops at the line past it, which shows only as the "stopped" note. A run widened past
-	// the base cap derives its base-cap view from the same hits, by the same rule.
+	// hits are the matching lines, collected up to one match past limit so truncation across files is always reported.
 	type hit struct{ rel, line string }
 	var hits []hit
 	limit := widened(ctx, t.limit()) // never 0 at the base cap: limit is positive, so only WithWiden's widest level gets here
@@ -199,7 +212,7 @@ func (t grepTool) Run(ctx context.Context, ws *Workspace, input json.RawMessage)
 		limit = 10 * t.limit()
 	}
 	search := func(rel string) {
-		if (limit > 0 && len(hits) >= limit) || (only != nil && !only.MatchString(rel) && !only.MatchString(filepath.Base(rel))) {
+		if (limit > 0 && len(hits) > limit) || (only != nil && !only.MatchString(rel) && !only.MatchString(filepath.Base(rel))) {
 			return
 		}
 		p := filepath.Join(ws.root, rel)
@@ -222,22 +235,25 @@ func (t grepTool) Run(ctx context.Context, ws *Workspace, input json.RawMessage)
 		}
 	}
 	if st, err := os.Stat(start); err == nil && !st.IsDir() {
+		if st.Size() > maxFileBytes {
+			return errorf("%q is %d bytes, over grep's %d-byte limit; inspect it with bash", in.Path, st.Size(), maxFileBytes), nil
+		}
 		search(ws.Rel(start))
-	} else if err := walk(ctx, ws, start, search); err != nil {
+	} else if err := walkUntil(ctx, ws, start, func(rel string) bool {
+		search(rel)
+		return limit <= 0 || len(hits) <= limit
+	}); err != nil {
 		return Result{}, err
 	}
 	if len(hits) == 0 {
 		return Result{Text: "no matches for " + in.Pattern, Empty: true}, nil
 	}
-	// render is what a run with max (0: none) shows: its first max lines, and the "stopped" note when that run would
-	// have found the line past them, in the same file as the last one shown.
+	// render shows up to max matching lines (0: all), plus the truncation footer whenever a match past max exists.
 	render := func(max int) string {
 		var b strings.Builder
 		for i, h := range hits {
 			if max > 0 && i == max {
-				if h.rel == hits[i-1].rel {
-					fmt.Fprintf(&b, "… stopped at %d matches; narrow the pattern or the path\n", max)
-				}
+				fmt.Fprintf(&b, "… stopped at %d matches; narrow the pattern or the path\n", max)
 				break
 			}
 			b.WriteString(h.line)
@@ -251,28 +267,71 @@ func (t grepTool) Run(ctx context.Context, ws *Workspace, input json.RawMessage)
 	return r, nil
 }
 
-// walk calls fn with the workspace-relative path of every regular file under dir, in lexical order, skipping
-// skipDir directories, secrets and symlinks (a symlink could lead outside the workspace).
+// walk calls fn with the workspace-relative path of every unignored regular file under dir, in lexical order, skipping
+// skipDir directories, .gitignore matches, secrets and symlinks.
 func walk(ctx context.Context, ws *Workspace, dir string, fn func(rel string)) error {
-	return filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return nil // unreadable entries are skipped, not fatal
-		}
+	return walkUntil(ctx, ws, dir, func(rel string) bool {
+		fn(rel)
+		return true
+	})
+}
+
+func walkUntil(ctx context.Context, ws *Workspace, dir string, fn func(rel string) bool) error {
+	err := walkUnignoredFrom(ws, dir, func(p, rel string, d fs.DirEntry) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if d.IsDir() {
-			if p != dir && skipDir(d.Name()) {
-				return filepath.SkipDir
-			}
+		if d.IsDir() || !d.Type().IsRegular() || isSecret(p) {
 			return nil
 		}
-		if !d.Type().IsRegular() || isSecret(p) {
-			return nil
+		if !fn(rel) {
+			return filepath.SkipAll
 		}
-		fn(ws.Rel(p))
 		return nil
 	})
+	if err == filepath.SkipAll {
+		return nil
+	}
+	return err
+}
+
+// globStart narrows a slash-containing glob's walk root to its leading literal non-symlink directory segments so an
+// explicit pattern targeting an ignored subtree (such as "generated/*.go") inspects that subtree while never following
+// symlinks or entering .git. ok is false when a literal segment does not exist or cannot be walked.
+func globStart(ws *Workspace, pattern string) (start, exactFile string, ok bool) {
+	if !strings.Contains(pattern, "/") {
+		return ws.root, "", true
+	}
+	clean := strings.TrimPrefix(pattern, "./")
+	parts := strings.Split(clean, "/")
+	cur := ws.root
+	for i, seg := range parts {
+		if strings.ContainsAny(seg, "*?") {
+			return cur, "", true
+		}
+		if seg == "" || seg == "." {
+			continue
+		}
+		if seg == ".." || strings.EqualFold(seg, ".git") {
+			return ws.root, "", true
+		}
+		next := filepath.Join(cur, seg)
+		fi, err := os.Lstat(next)
+		if err != nil || fi.Mode()&fs.ModeSymlink != 0 {
+			return "", "", false
+		}
+		if i+1 == len(parts) && fi.Mode().IsRegular() {
+			if isSecret(next) {
+				return "", "", false
+			}
+			return cur, ws.Rel(next), true
+		}
+		if !fi.IsDir() {
+			return "", "", false
+		}
+		cur = next
+	}
+	return cur, "", true
 }
 
 // globRegexp compiles a glob over slash-separated relative paths: * and ? stay within a segment, ** spans segments,

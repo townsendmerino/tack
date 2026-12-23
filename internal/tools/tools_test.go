@@ -339,7 +339,8 @@ func TestGrepStopsAsBeforeAndTheBaseViewMatches(t *testing.T) {
 		a, b         int
 		bShown, note bool
 	}{
-		"100 in a, more in b": {100, 5, false, false},
+		"100 in a, more in b": {100, 5, false, true},
+		"100 in a, none in b": {100, 0, false, false},
 		"103 in a":            {103, 0, false, true},
 		"50 in a, 60 in b":    {50, 60, true, true},
 	} {
@@ -347,6 +348,8 @@ func TestGrepStopsAsBeforeAndTheBaseViewMatches(t *testing.T) {
 		os.WriteFile(filepath.Join(root, "a.txt"), []byte(lines("a", c.a)), 0o644)
 		if c.b > 0 {
 			os.WriteFile(filepath.Join(root, "b.txt"), []byte(lines("b", c.b)), 0o644)
+		} else if name == "100 in a, none in b" {
+			os.WriteFile(filepath.Join(root, "b.txt"), []byte("nothing here\n"), 0o644)
 		}
 		ws, _ := NewWorkspace(root)
 		tool, _ := New(Options{}).Get("grep")
@@ -388,5 +391,95 @@ func TestWidenedReadRecordsShownLinesOnShowWide(t *testing.T) {
 	r.ShowWide()
 	if got := shown(); fmt.Sprint(got) != "[[1 80] [1 240]]" {
 		t.Fatalf("after ShowWide: shown %v, want [[1 80] [1 240]]", got)
+	}
+}
+
+func TestWalkHonorsGitignoreAndExpandedSkipDirs(t *testing.T) {
+	root := t.TempDir()
+	write := func(rel, body string) {
+		p := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(".gitignore", "generated/\n*.gen.go\n")
+	write("src/.gitignore", "!keep.gen.go\n")
+	write("src/app.go", "package src\nconst needle = 1\n")
+	write("src/drop.gen.go", "package src\nconst needle = 2\n")
+	write("src/keep.gen.go", "package src\nconst needle = 3\n")
+	write("generated/out.go", "package gen\nconst needle = 4\n")
+	for _, skipped := range []string{".venv", "venv", "target", "__pycache__", ".next", "dist", "build", ".mypy_cache", ".pytest_cache"} {
+		write(skipped+"/junk.go", "package junk\nconst needle = 99\n")
+	}
+	ws, err := NewWorkspace(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := run(t, ws, "glob", `{"pattern":"**/*.go"}`)
+	if g.Text != "src/app.go\nsrc/keep.gen.go\n" {
+		t.Errorf("glob **/*.go = %q, want only src/app.go and negated src/keep.gen.go", g.Text)
+	}
+	gr := run(t, ws, "grep", `{"pattern":"needle"}`)
+	if gr.Text != "src/app.go:2:const needle = 1\nsrc/keep.gen.go:2:const needle = 3\n" {
+		t.Errorf("grep needle = %q", gr.Text)
+	}
+	// Explicit path targeting an ignored file or directory still works.
+	if r := run(t, ws, "grep", `{"pattern":"needle","path":"generated"}`); r.Text != "generated/out.go:2:const needle = 4\n" {
+		t.Errorf("explicit grep on ignored dir: %q", r.Text)
+	}
+	if r := run(t, ws, "grep", `{"pattern":"needle","path":"generated/out.go"}`); r.Text != "generated/out.go:2:const needle = 4\n" {
+		t.Errorf("explicit grep on ignored file: %q", r.Text)
+	}
+	if r := run(t, ws, "grep", `{"pattern":"needle","path":".venv"}`); r.Text != ".venv/junk.go:2:const needle = 99\n" {
+		t.Errorf("explicit grep on .venv dir: %q", r.Text)
+	}
+}
+
+func TestReadAndSingleFileGrepSizeGuards(t *testing.T) {
+	root := t.TempDir()
+	huge := filepath.Join(root, "huge.log")
+	chunk := strings.Repeat("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n", 1024)
+	f, err := os.Create(huge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 170 { // > 10 MiB of valid UTF-8 text (no NUL bytes)
+		if _, err := f.WriteString(chunk); err != nil {
+			f.Close()
+			t.Fatal(err)
+		}
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	medium := filepath.Join(root, "medium.log")
+	if err := os.WriteFile(medium, []byte("needle\n"+strings.Repeat("x", (2<<20)+100)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "small.txt"), []byte("needle\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ws, err := NewWorkspace(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := run(t, ws, "read", `{"path":"huge.log"}`)
+	if !r.IsError || !strings.Contains(r.Text, "limit") || strings.Contains(r.Text, root) {
+		t.Errorf("read huge.log: isErr=%v, text=%q", r.IsError, r.Text)
+	}
+	realHuge, _ := filepath.EvalSymlinks(huge)
+	if _, seen := ws.lastSeen(realHuge); seen {
+		t.Error("read of oversized file retained content in Workspace.seen")
+	}
+	gFile := run(t, ws, "grep", `{"pattern":"needle","path":"medium.log"}`)
+	if !gFile.IsError || strings.Contains(gFile.Text, "no matches") || strings.Contains(gFile.Text, root) {
+		t.Errorf("single-file grep on >maxFileBytes file: isErr=%v, text=%q", gFile.IsError, gFile.Text)
+	}
+	gDir := run(t, ws, "grep", `{"pattern":"needle"}`)
+	if gDir.IsError || gDir.Text != "small.txt:1:needle\n" {
+		t.Errorf("directory grep beside oversized files: %+v", gDir)
 	}
 }

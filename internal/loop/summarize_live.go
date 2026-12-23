@@ -176,20 +176,24 @@ func (s *Session) inContextFits(reqBytes int) bool {
 	return int(est)+summaryMaxTokens+fitMarginTokens <= w
 }
 
-// fastModel is the summarizing model: the thinking-off alias srv lists for the session's model, "" when it lists
-// none. A lookup that fails is tried again at the next summary.
+// fastModel is the summarizing model: the thinking-off alias srv lists for the session's model, or the session's own
+// model when srv lists none. A lookup that fails uses the session's model for this attempt and tries Models again at
+// the next summary.
 func (s *Session) fastModel(ctx context.Context, srv server.Server) string {
 	if s.fastKnown {
 		return s.fast
 	}
 	ms, err := srv.Models(ctx)
 	if err != nil {
-		return ""
+		return s.conv.Model
 	}
 	for _, m := range ms {
 		if m.ID == s.conv.Model {
 			s.fast = m.FastModel
 		}
+	}
+	if s.fast == "" {
+		s.fast = s.conv.Model
 	}
 	s.fastKnown = true
 	return s.fast

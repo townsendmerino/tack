@@ -299,3 +299,20 @@ func TestAScriptsLongNoteKeepsItsHandleWhole(t *testing.T) {
 		}
 	}
 }
+
+// TestAScriptWithoutReadOutputOmitsTheHandleHint: when read_output is not in the session's tool set, run_script's note
+// does not tell the model to call read_output.
+func TestAScriptWithoutReadOutputOmitsTheHandleHint(t *testing.T) {
+	h := newHarness(t, Budget{},
+		scriptCall("s1", "a = read(path=\"mcp/token_budget.go\")\nprint(\"ok\")\n"),
+		goinfertest.Says("done"))
+	h.sess.cfg.Tools = tools.New(tools.Options{CodeMode: true})
+	h.sess = New(h.sess.cfg)
+	if _, err := h.sess.Turn(context.Background(), "check"); err != nil {
+		t.Fatal(err)
+	}
+	fin := h.finished("s1")
+	if strings.Contains(fin.Result, "read_output") {
+		t.Errorf("without read_output in Tools, run_script result mentioned read_output: %q", fin.Result)
+	}
+}

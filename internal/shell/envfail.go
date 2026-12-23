@@ -54,3 +54,40 @@ func EnvironmentFailure(r Result) string {
 	}
 	return ""
 }
+
+// SandboxNote returns a concise trailing note when a failed command's output indicates a macOS Seatbelt network or
+// filesystem denial, or "" when none is evident.
+func SandboxNote(r Result) string {
+	if r.Exit == 0 || r.Stopped != "" {
+		return ""
+	}
+	low := strings.ToLower(r.Output)
+	for _, pat := range []string{
+		"bind: operation not permitted",
+		"connect: operation not permitted",
+		"sendto: operation not permitted",
+		"socket: operation not permitted",
+		"listen eperm",
+		"connect eperm",
+		"network is unreachable",
+		"could not resolve host",
+		"nodename nor servname provided",
+		"temporary failure in name resolution",
+		"getaddrinfo enotfound",
+		"getaddrinfo eai_again",
+	} {
+		if strings.Contains(low, pat) {
+			return "[tack sandbox note: tack's sandbox denies all network access, including 127.0.0.1 loopback sockets; network or local-listener failures come from the sandbox, not broken code]\n"
+		}
+	}
+	if (strings.Contains(low, "[errno 1] operation not permitted") || strings.Contains(low, "operation not permitted (os error 1)")) &&
+		(strings.Contains(low, "127.0.0.1") || strings.Contains(low, "localhost") || strings.Contains(low, "socket") ||
+			strings.Contains(low, "bind") || strings.Contains(low, "connect") || strings.Contains(low, "listen") ||
+			strings.Contains(low, "tcplistener") || strings.Contains(low, "tcpstream")) {
+		return "[tack sandbox note: tack's sandbox denies all network access, including 127.0.0.1 loopback sockets; network or local-listener failures come from the sandbox, not broken code]\n"
+	}
+	if strings.Contains(low, "operation not permitted") {
+		return "[tack sandbox note: \"operation not permitted\" (EPERM) indicates tack's macOS sandbox blocked access outside the workspace/$TMPDIR (or to protected .git/secret paths, or network/loopback)]\n"
+	}
+	return ""
+}

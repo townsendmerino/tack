@@ -48,3 +48,33 @@ func TestEnvironmentFailure(t *testing.T) {
 		t.Errorf("a refusal not about go.work: %q; want no GOWORK hint", got)
 	}
 }
+
+func TestSandboxNote(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		r        Result
+		wantNote bool
+		wantLoop bool
+	}{
+		{"go loopback bind", Result{Exit: 1, Output: "--- FAIL: TestHTTP\n    listen tcp 127.0.0.1:0: bind: operation not permitted\nFAIL"}, true, true},
+		{"dial connect", Result{Exit: 1, Output: "dial tcp 93.184.216.34:443: connect: operation not permitted"}, true, true},
+		{"node listen EPERM", Result{Exit: 1, Output: "Error: listen EPERM: operation not permitted 127.0.0.1:3000"}, true, true},
+		{"network unreachable", Result{Exit: 1, Output: "OSError: [Errno 51] Network is unreachable"}, true, true},
+		{"fs write outside workspace", Result{Exit: 1, Output: "mkdir: /Users/owner/.npm: Operation not permitted"}, true, false},
+		{"exit 0 with warning", Result{Exit: 0, Output: "open /x: operation not permitted"}, false, false},
+		{"stopped by runtime check", Result{Exit: 126, Stopped: "/bin/curl was not approved", Output: "connect: operation not permitted"}, false, false},
+		{"ordinary test failure", Result{Exit: 1, Output: "--- FAIL: TestAdd\n    got 2, want 3\nFAIL"}, false, false},
+	} {
+		got := SandboxNote(tc.r)
+		if (got != "") != tc.wantNote {
+			t.Errorf("%s: note=%q, wantNote=%v", tc.name, got, tc.wantNote)
+			continue
+		}
+		if tc.wantNote && (!strings.HasPrefix(got, "[tack sandbox note:") || !strings.HasSuffix(got, "]\n")) {
+			t.Errorf("%s: malformed note %q", tc.name, got)
+		}
+		if tc.wantLoop && !strings.Contains(got, "127.0.0.1") {
+			t.Errorf("%s: network note lacks 127.0.0.1 loopback explanation: %q", tc.name, got)
+		}
+	}
+}

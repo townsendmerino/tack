@@ -1,6 +1,7 @@
 package perms
 
 import (
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -127,5 +128,37 @@ func TestCommandEnvDropsAProxyWithCredentials(t *testing.T) {
 	t.Setenv("GOPROXY", "https://user:tok@proxy.example")
 	if got := InheritedEnv("GOPROXY", nil); got != "" {
 		t.Errorf("a proxy with credentials inherited as %q", got)
+	}
+}
+
+func TestSandboxCacheEnv(t *testing.T) {
+	tmp := t.TempDir()
+	got := SandboxCacheEnv([]string{"PATH=/bin", "TMPDIR=" + tmp})
+	vals := map[string]string{}
+	for _, kv := range got {
+		if k, v, ok := strings.Cut(kv, "="); ok {
+			vals[k] = v
+		}
+	}
+	for _, k := range []string{"NPM_CONFIG_CACHE", "UV_CACHE_DIR", "PYTHONPYCACHEPREFIX"} {
+		v := vals[k]
+		if v == "" || !strings.HasPrefix(v, filepath.Clean(tmp)+string(filepath.Separator)) {
+			t.Errorf("%s = %q, want under %s", k, v, tmp)
+		}
+	}
+	// Already set under TMPDIR stays; set outside TMPDIR is redirected under TMPDIR.
+	custom := filepath.Join(tmp, "custom-npm")
+	got2 := SandboxCacheEnv([]string{"TMPDIR=" + tmp, "NPM_CONFIG_CACHE=" + custom, "UV_CACHE_DIR=/Users/owner/Library/Caches/uv"})
+	vals2 := map[string]string{}
+	for _, kv := range got2 {
+		if k, v, ok := strings.Cut(kv, "="); ok {
+			vals2[k] = v
+		}
+	}
+	if vals2["NPM_CONFIG_CACHE"] != custom {
+		t.Errorf("NPM_CONFIG_CACHE under TMPDIR overwritten: %q", vals2["NPM_CONFIG_CACHE"])
+	}
+	if !strings.HasPrefix(vals2["UV_CACHE_DIR"], filepath.Clean(tmp)+string(filepath.Separator)) {
+		t.Errorf("UV_CACHE_DIR outside TMPDIR kept: %q", vals2["UV_CACHE_DIR"])
 	}
 }

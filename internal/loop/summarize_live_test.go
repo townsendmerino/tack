@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/townsendmerino/tack/internal/models"
 	"github.com/townsendmerino/tack/internal/proto"
 	"github.com/townsendmerino/tack/internal/server"
 	"github.com/townsendmerino/tack/internal/server/goinfer/goinfertest"
@@ -503,5 +504,89 @@ func TestFirstSummaryCutsAsTheLiveLoopDoes(t *testing.T) {
 	}
 	if _, ok := FirstSummary(before[:4]); ok {
 		t.Error("a log with too few requests should have no summary")
+	}
+}
+
+type noFastServer struct {
+	server.Server
+}
+
+func (s noFastServer) Models(ctx context.Context) ([]server.ModelInfo, error) {
+	ms, err := s.Server.Models(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]server.ModelInfo, len(ms))
+	for i, m := range ms {
+		m.FastModel = ""
+		out[i] = m
+	}
+	return out, nil
+}
+
+type wrapSource struct {
+	models.Source
+	wrap func(server.Server) server.Server
+}
+
+func (w wrapSource) Ensure(ctx context.Context) (server.Server, error) {
+	srv, err := w.Source.Ensure(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return w.wrap(srv), nil
+}
+
+// TestSummarizeFallsBackToMainModelWithThinkingOff: when the server advertises no FastModel alias, live summarization
+// calls the session's main model with Thinking false instead of skipping LLM summarization.
+func TestSummarizeFallsBackToMainModelWithThinkingOff(t *testing.T) {
+	for _, inCtx := range []bool{false, true} {
+		win := 120
+		replies := []goinfertest.Reply{
+			goinfertest.Calls("", "t1", "read", bigRead), goinfertest.Calls("", "t2", "read", bigRead),
+			goinfertest.Calls("", "t3", "read", bigRead), goinfertest.Calls("", "t4", "read", bigRead),
+			goinfertest.Says(body("summarized on main model")),
+			goinfertest.Calls("", "t5", "read", bigRead),
+			goinfertest.Says("done"),
+		}
+		if inCtx {
+			win = 48000
+			replies = []goinfertest.Reply{
+				bigReadCall("t1"), bigReadCall("t2"), bigReadCall("t3"), bigReadCall("t4"),
+				goinfertest.Says(body("summarized on main model")),
+				bigReadCall("t5"),
+				goinfertest.Says("done"),
+			}
+		}
+		h := maskHarness(t, false, win, replies...)
+		h.sess.cfg.Source = wrapSource{Source: h.sess.cfg.Source, wrap: func(srv server.Server) server.Server {
+			return noFastServer{Server: srv}
+		}}
+		h.sess.cfg.Summarize = true
+		h.sess.cfg.SummaryInContext = inCtx
+		h.sess = New(h.sess.cfg)
+		if _, err := h.sess.Turn(context.Background(), "read big.txt five times"); err != nil {
+			t.Fatalf("inCtx=%v: %v", inCtx, err)
+		}
+		var comps []proto.Compaction
+		for _, p := range h.payloads(proto.EvCompaction) {
+			comps = append(comps, p.(proto.Compaction))
+		}
+		if len(comps) != 1 || !strings.Contains(comps[0].Summary, "summarized on main model") {
+			t.Fatalf("inCtx=%v: compaction skipped LLM summarization: %+v", inCtx, comps)
+		}
+		var zero []proto.RequestSent
+		for _, p := range h.payloads(proto.EvRequestSent) {
+			if r := p.(proto.RequestSent); r.Request == 0 {
+				zero = append(zero, r)
+			}
+		}
+		if len(zero) != 1 || zero[0].Model != "m" {
+			t.Errorf("inCtx=%v: summarizer request.sent = %+v, want Model \"m\"", inCtx, zero)
+		}
+		// Check wire request 4 (0-indexed) has no thinking enabled.
+		if len(h.script.Requests) > 4 && strings.Contains(string(h.script.Requests[4]), `"thinking":{"type":"enabled"`) {
+			t.Errorf("inCtx=%v: summarizer request enabled thinking: %s", inCtx, h.script.Requests[4])
+		}
 	}
 }

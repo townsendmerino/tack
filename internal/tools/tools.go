@@ -100,9 +100,10 @@ type Options struct {
 	// History adds history, which searches the session's own log for what masking and summarizing set aside
 	// (history.go); nil adds none.
 	History HistoryReader
-	// Plan adds todo and ask_user; Ask answers ask_user, and nil answers that no one is attached.
-	Plan bool
-	Ask  Asker
+	// Todos adds todo; Plan adds todo and ask_user. Ask answers ask_user, and nil answers that no one is attached.
+	Todos bool
+	Plan  bool
+	Ask   Asker
 	// Done adds done, which ends an edit task (loop.Config.EditTask).
 	Done bool
 	// EditMessages makes a failed edit say where the text or the file is instead (edit_messages.go).
@@ -164,13 +165,16 @@ func New(o Options) *Set {
 		ts = append(ts, bashTool{sh: o.Shell})
 	}
 	if o.History != nil {
-		ts = append(ts, historyTool{read: o.History})
+		ts = append(ts, historyTool{read: o.History, blobs: o.Blobs != nil})
 	}
 	if o.Blobs != nil {
 		ts = append(ts, readOutputTool{blobs: o.Blobs})
 	}
+	if o.Todos || o.Plan {
+		ts = append(ts, todoTool{})
+	}
 	if o.Plan {
-		ts = append(ts, todoTool{}, askUserTool{ask: o.Ask})
+		ts = append(ts, askUserTool{ask: o.Ask})
 	}
 	if o.Done {
 		ts = append(ts, doneTool{})
@@ -377,10 +381,12 @@ func within(root, p string) bool {
 // isSecret is perms.IsSecret, the default read deny-list (DESIGN §6.6).
 func isSecret(p string) bool { return perms.IsSecret(p) }
 
-// skipDir reports directories walks never enter: version-control internals and dependency trees.
+// skipDir reports directories walks never enter unless named directly: version-control internals, dependency trees,
+// virtual environments and generated build caches.
 func skipDir(name string) bool {
 	switch name {
-	case ".git", ".hg", ".svn", "node_modules", ".ken":
+	case ".git", ".hg", ".svn", "node_modules", ".ken",
+		".venv", "venv", "target", "__pycache__", ".next", "dist", "build", ".mypy_cache", ".pytest_cache":
 		return true
 	}
 	return false

@@ -205,3 +205,39 @@ func TestHistoryTakesAHugeLimit(t *testing.T) {
 		t.Errorf("%+v", r)
 	}
 }
+
+// TestHistoryReadOutputHintFollowsBlobs: history mentions read_output for a stored blob only when read_output is enabled.
+func TestHistoryReadOutputHintFollowsBlobs(t *testing.T) {
+	var evs []proto.Event
+	for i, p := range []struct {
+		typ proto.EventType
+		v   any
+	}{
+		{proto.EvRequestSent, proto.RequestSent{Request: 1}},
+		{proto.EvAssistantMessage, proto.AssistantMessage{Request: 1, Content: []proto.ModelBlock{{Type: "tool_use", ID: "t1", Name: "bash", Input: json.RawMessage(`{"command":"go test"}`)}}}},
+		{proto.EvToolFinished, proto.ToolFinished{ID: "t1", Outcome: proto.OutcomeOK, Result: "cut output", Blob: "sha256:deadbeef"}},
+	} {
+		e, err := proto.NewEvent(int64(i+1), time.Unix(0, 0), p.typ, 0, p.v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		evs = append(evs, e)
+	}
+	reader := func() ([]proto.Event, error) { return evs, nil }
+	withoutBlobs, _ := New(Options{History: reader}).Get("history")
+	rOff, err := withoutBlobs.Run(context.Background(), nil, json.RawMessage(`{"request":1}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(rOff.Text, "read_output") {
+		t.Errorf("without Blobs, history named read_output:\n%s", rOff.Text)
+	}
+	withBlobs, _ := New(Options{History: reader, Blobs: memBlobs{}}).Get("history")
+	rOn, err := withBlobs.Run(context.Background(), nil, json.RawMessage(`{"request":1}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(rOn.Text, "read_output sha256:deadbeef") {
+		t.Errorf("with Blobs, history omitted read_output hint:\n%s", rOn.Text)
+	}
+}

@@ -3,6 +3,7 @@ package loop
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -999,5 +1000,40 @@ func TestFitReplyTokensUnsetSendsTheSameRequests(t *testing.T) {
 		if string(unset[i]) != string(same[i]) {
 			t.Errorf("request %d differs", i+1)
 		}
+	}
+}
+
+type noCountServer struct {
+	server.Server
+}
+
+func (noCountServer) CountTokens(context.Context, server.Request) (int, error) {
+	return 0, errors.New("openai: an OpenAI-compatible server has no endpoint to count tokens")
+}
+
+// TestOverWindowWithoutCountTokens: when CountTokens is unsupported (openai-remote's ErrNoCount), a conservative
+// estimated ceiling stops clearly over-window requests with window_full while letting requests that fit proceed.
+func TestOverWindowWithoutCountTokens(t *testing.T) {
+	runWithWindow := func(win int) (string, int) {
+		h := fitHarness(t, win, goinfertest.Calls("", "t1", "read", bigRead), goinfertest.Says("ok"))
+		h.sess.cfg.FitWindow = false
+		h.sess.cfg.Source = wrapSource{Source: h.sess.cfg.Source, wrap: func(srv server.Server) server.Server {
+			return noCountServer{Server: srv}
+		}}
+		h.sess = New(h.sess.cfg)
+		stop, err := h.sess.Turn(context.Background(), "go")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return stop, len(h.script.Requests)
+	}
+	// Request 1 reports 100 tokens; Request 2 adds ~14 KB of big.txt (> 3,000 tokens at 4.5 B/tok), clearly over 2,000.
+	if stop, reqs := runWithWindow(2000); stop != proto.StopWindowFull || reqs != 1 {
+		t.Errorf("window 2000 without CountTokens: stop %q, requests %d; want window_full after 1", stop, reqs)
+	}
+	// At window 6,000, the high trigger at fitMinRate (2.0 B/tok -> ~7,100) still asks CountTokens, which returns
+	// ErrNoCount, and the conservative ceiling (~3,200 <= 6,000) lets the request proceed.
+	if stop, reqs := runWithWindow(6000); stop != proto.StopEndTurn || reqs != 2 {
+		t.Errorf("window 6000 without CountTokens: stop %q, requests %d; want end_turn after 2", stop, reqs)
 	}
 }

@@ -302,11 +302,12 @@ func SummarizeInContext(ctx context.Context, send SummarySend, model string, nex
 	return Summary{Text: summaryText(all, body), Body: body}
 }
 
-// summaryInContextRequest is next sent to model with summaryAsk as a text block after its last message's blocks, and
-// summaryMaxTokens for the reply. Only the last message is copied; next's other messages are shared, not changed.
+// summaryInContextRequest is next sent to model with Thinking false, summaryAsk as a text block after its last
+// message's blocks, and summaryMaxTokens for the reply. Only the last message is copied; next's other messages are
+// shared, not changed.
 func summaryInContextRequest(next server.Request, model string) server.Request {
 	req := next
-	req.Model, req.MaxTokens = model, summaryMaxTokens
+	req.Model, req.MaxTokens, req.Thinking = model, summaryMaxTokens, false
 	req.Messages = slices.Clone(next.Messages)
 	if n := len(req.Messages); n > 0 && req.Messages[n-1].Role == server.User {
 		last := req.Messages[n-1]

@@ -124,3 +124,41 @@ func TestCancelReachesDetachedProcesses(t *testing.T) {
 		t.Errorf("Stopped does not say what was killed: %q", r.Stopped)
 	}
 }
+
+// TestShellSetsWritableTmpdirCaches: inside Seatbelt, toolchain cache env vars default under the session's writable
+// TMPDIR and do not trip rule-approved go/git environment checks.
+func TestShellSetsWritableTmpdirCaches(t *testing.T) {
+	dir := func() string { d, _ := filepath.EvalSymlinks(t.TempDir()); return d }
+	ws, home, tmp, cache := dir(), dir(), dir(), dir()
+	if out, err := exec.Command("git", "-C", ws, "init", "-q").CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v: %s", err, out)
+	}
+	cfg := sandbox.Config{Workspace: ws, Temp: tmp, GoCache: cache, Home: home,
+		Read: sandbox.ReadPaths(os.Environ(), "", home)}
+	e := &perms.Engine{Root: ws, Path: os.Getenv("PATH"), Sandboxed: true}
+	gitExe, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitReal, _ := filepath.EvalSymlinks(gitExe)
+	e.AddRule(perms.Rule{Program: gitReal, Args: []string{"status"}})
+	s := &Session{Exe: os.Args[0], Engine: e, Env: []string{"TACK_SHELL_CHILD=1", "HOME=" + home, "TMPDIR=" + tmp, "GOCACHE=" + cache},
+		Wrap: func(c *exec.Cmd, group, mark string) *exec.Cmd {
+			cfg := cfg
+			cfg.Group, cfg.Mark = group, mark
+			return sandbox.Wrap(cfg, c)
+		},
+		Sweep: func(t sandbox.Target) (sandbox.Report, error) { return sandbox.Sweep(t, false) },
+		Group: sandbox.Target{Mark: sandbox.NewMark("s"), Since: time.Now()}}
+	r, err := s.Run(WithApproval(context.Background(), perms.ByMode),
+		`mkdir -p "$NPM_CONFIG_CACHE" "$UV_CACHE_DIR" "$PYTHONPYCACHEPREFIX" && /usr/bin/touch "$NPM_CONFIG_CACHE/x" "$UV_CACHE_DIR/x" "$PYTHONPYCACHEPREFIX/x" && test -f "$NPM_CONFIG_CACHE/x" && echo ok`,
+		20*time.Second)
+	if err != nil || r.Exit != 0 || r.Stopped != "" || r.Output != "ok\n" {
+		t.Fatalf("writing default toolchain caches under sandbox: %+v, err=%v", r, err)
+	}
+	// A rule-approved git status still passes run-time ruleEnvChanged checks.
+	rg, err := s.Run(WithApproval(context.Background(), perms.ByRule), "git status --short", 20*time.Second)
+	if err != nil || rg.Exit != 0 || rg.Stopped != "" {
+		t.Fatalf("rule-approved git status with sandbox cache env: %+v, err=%v", rg, err)
+	}
+}

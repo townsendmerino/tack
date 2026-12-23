@@ -24,7 +24,10 @@ const historyHits = 5
 
 // historyTool looks back over the session's own log (DESIGN §7.6): what masking stubbed and summarizing folded away is
 // still there whole, and this returns it, by words or by the request number a stub names.
-type historyTool struct{ read HistoryReader }
+type historyTool struct {
+	read  HistoryReader
+	blobs bool
+}
 
 func (historyTool) ReadOnly() bool { return true }
 func (historyTool) Spec() server.Tool {
@@ -59,7 +62,7 @@ func (t historyTool) Run(_ context.Context, _ *Workspace, input json.RawMessage)
 	if err != nil {
 		return errorf("reading this session's log: %v", err), nil
 	}
-	items := historyItems(evs)
+	items := historyItems(evs, t.blobs)
 	if in.Request > 0 {
 		return historyRequest(items, in.Request, in.Offset, in.Limit), nil
 	}
@@ -69,7 +72,7 @@ func (t historyTool) Run(_ context.Context, _ *Workspace, input json.RawMessage)
 // historyItems is what the model saw in the session, from its events, each with its request number: request.sent
 // numbers the requests (the summarizer's request 0 is not one of them); a reply and the results of its calls belong to
 // the request that produced them, and a user message to the next request, which carried it.
-func historyItems(evs []proto.Event) []historyItem {
+func historyItems(evs []proto.Event, blobs bool) []historyItem {
 	var out []historyItem
 	cur := 0
 	calls := map[string]string{} // call id: its tool and input, as the reply named them
@@ -109,7 +112,7 @@ func historyItems(evs []proto.Event) []historyItem {
 				what = "tool call " + p.ID
 			}
 			text := p.Result
-			if p.Blob != "" {
+			if blobs && p.Blob != "" {
 				text += "\n(the whole output is stored: read_output " + p.Blob + ")"
 			}
 			out = append(out, historyItem{request: cur, what: what, text: text})

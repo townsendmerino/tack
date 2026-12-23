@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/townsendmerino/tack/internal/loop"
 	"github.com/townsendmerino/tack/internal/proto"
 	"github.com/townsendmerino/tack/internal/tools"
 )
@@ -72,27 +73,28 @@ func (c *Core) setMode(p proto.SessionSetModeParams) (any, *proto.Error) {
 		s.mu.Unlock()
 	}
 	defer idle()
-	record := func(m proto.Mode, by string) error {
+	record := func(m proto.Mode, by string) (proto.Event, error) {
 		ev, err := s.log.Append(proto.EvModeChanged, 0, proto.ModeChanged{Mode: m, By: by})
 		if err == nil {
 			s.emit(ev)
 		}
-		return err
+		return ev, err
 	}
-	if err := record(to, "user"); err != nil {
+	modeEv, err := record(to, "user")
+	if err != nil {
 		return nil, &proto.Error{Code: proto.CodeInternalError, Message: err.Error()}
 	}
-	if err := c.applyMode(s, cur, to); err != nil {
+	if err := c.applyMode(s, cur, to, modeEv.Seq); err != nil {
 		// The log is the truth: undo what it now says. If even that cannot be written, a reopen will take the new mode, which is
 		// the log's to decide.
-		_ = record(cur, "system")
+		_, _ = record(cur, "system")
 		return nil, &proto.Error{Code: proto.CodeInternalError, Message: fmt.Sprintf("the mode was not changed: %v", err)}
 	}
 	return proto.SessionSetModeResult{Mode: to}, nil
 }
 
 // applyMode makes the session run in to, which it was in from. The caller holds wmu and has seen no turn running.
-func (c *Core) applyMode(s *session, from, to proto.Mode) error {
+func (c *Core) applyMode(s *session, from, to proto.Mode, cause int64) error {
 	if (from == proto.ModePlan) == (to == proto.ModePlan) {
 		s.mu.Lock()
 		s.loop.SetMode(to)
@@ -100,14 +102,15 @@ func (c *Core) applyMode(s *session, from, to proto.Mode) error {
 		s.mu.Unlock()
 		return nil
 	}
-	return c.rebuild(s)
+	return c.rebuild(s, cause)
 }
 
 // rebuild replaces the session's loop session with one built from its log, which already holds the new mode.changed: the same
 // path a reopen takes, on the session as it is, so its subscribers, hold, log and sweep target stay. The new loop is built whole
 // before anything is replaced, so a failure leaves the old one. What the user allowed "for the session" lived in the old edit kit's
-// engine and is forgotten; the shell's working directory is too.
-func (c *Core) rebuild(s *session) error {
+// engine and is forgotten; the shell's working directory is too. When leaving plan opens an edit kit with a notice the session's log
+// has not yet recorded, that notice is appended and emitted once under cause.
+func (c *Core) rebuild(s *session, cause int64) error {
 	evs, err := s.log.Events()
 	if err != nil {
 		return err
@@ -127,12 +130,31 @@ func (c *Core) rebuild(s *session) error {
 	}
 	s.mu.Lock()
 	oldKit := s.kit
-	s.loop, s.kit, s.mode = fresh.loop, fresh.kit, fresh.mode
+	s.loop, s.kit, s.kitNotice, s.mode = fresh.loop, fresh.kit, fresh.kitNotice, fresh.mode
 	s.instructions, s.notesFirst, s.know, s.sectionSearch, s.sections = fresh.instructions, fresh.notesFirst, fresh.know, fresh.sectionSearch, fresh.sections
 	s.injectRoot, s.mapRoot = fresh.injectRoot, fresh.mapRoot
 	s.mu.Unlock()
 	if oldKit != nil {
 		_ = oldKit()
 	}
+	if fresh.kitNotice != "" && !hasNotice(evs, fresh.kitNotice) {
+		if ev, err := s.log.Append(proto.EvError, cause, proto.ErrorEvent{Class: loop.NoticeClass, Message: fresh.kitNotice}); err == nil {
+			s.emit(ev)
+		}
+	}
 	return nil
+}
+
+func hasNotice(evs []proto.Event, msg string) bool {
+	for _, ev := range evs {
+		if ev.Type != proto.EvError {
+			continue
+		}
+		if v, err := ev.Decode(); err == nil {
+			if p, ok := v.(proto.ErrorEvent); ok && p.Class == loop.NoticeClass && p.Message == msg {
+				return true
+			}
+		}
+	}
+	return false
 }

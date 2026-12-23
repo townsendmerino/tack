@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -52,15 +53,42 @@ func readLines(c Config) []string {
 	}
 }
 
+// toolchainHomeRead are installed toolchain read-only roots under the owner's home that ReadPaths includes when they
+// exist on disk. Credentials under ~/.cargo, ~/.npmrc and ~/.pypirc remain denied by SecSecrets.
+var toolchainHomeRead = []string{
+	".rustup",
+	".cargo/registry",
+	".cargo/git",
+	".pyenv/versions",
+	".local/share/uv/python",
+}
+
 // ReadPaths are the paths a command needs to read beyond the system's, for Config.Read: tack's own executable (the
 // sandboxed shell is `tack shell`), Go's GOROOT, GOMODCACHE and checksum-database cache (GOPATH/pkg/sumdb, which a
-// toolchain switch verifies against) as go reports them under env, and env's PATH directories, without the home
-// directory, the root or a relative entry, any of which would open far more. Each is its real path, symlinks
-// resolved, as Seatbelt matches.
+// toolchain switch verifies against) as go reports them under env, installed toolchain roots under home, and env's
+// PATH directories (including nvm/fnm/volta version roots' lib and share trees), without the home directory, the root
+// or a relative entry. Each is its real path, symlinks resolved, as Seatbelt matches.
 func ReadPaths(env []string, exe, home string) []string {
 	var out []string
+	h := ""
+	if home != "" {
+		h = real(home)
+	}
+	addReal := func(p string) {
+		if p == "" || !filepath.IsAbs(p) {
+			return
+		}
+		if r := real(p); r != "" && r != "/" && r != h && !slices.Contains(out, r) {
+			out = append(out, r)
+		}
+	}
+	addExistingDir := func(p string) {
+		if st, err := os.Stat(p); err == nil && st.IsDir() {
+			addReal(p)
+		}
+	}
 	if exe != "" {
-		out = append(out, real(exe))
+		addReal(exe)
 	}
 	var path string
 	for _, kv := range env {
@@ -68,13 +96,24 @@ func ReadPaths(env []string, exe, home string) []string {
 			path = v
 		}
 	}
-	h := real(home)
 	for _, d := range filepath.SplitList(path) {
 		if !filepath.IsAbs(d) {
 			continue
 		}
-		if r := real(d); r != "/" && r != h {
-			out = append(out, r)
+		addReal(d)
+		rd := real(d)
+		if isNodeManagerBin(d) || isNodeManagerBin(rd) {
+			verRoot := filepath.Dir(rd)
+			addExistingDir(filepath.Join(verRoot, "lib"))
+			addExistingDir(filepath.Join(verRoot, "share"))
+			if base := filepath.Base(verRoot); base == ".volta" || base == "volta" {
+				addExistingDir(filepath.Join(verRoot, "tools"))
+			}
+		}
+	}
+	if home != "" {
+		for _, rel := range toolchainHomeRead {
+			addExistingDir(filepath.Join(home, rel))
 		}
 	}
 	if goExe, err := lookPath("go", path); err == nil {
@@ -87,14 +126,26 @@ func ReadPaths(env []string, exe, home string) []string {
 					ps = append(ps, filepath.Join(gp[0], "pkg", "sumdb"))
 				}
 				for _, p := range ps {
-					if p = strings.TrimSpace(p); filepath.IsAbs(p) {
-						out = append(out, real(p))
-					}
+					addReal(strings.TrimSpace(p))
 				}
 			}
 		}
 	}
 	return out
+}
+
+func isNodeManagerBin(p string) bool {
+	clean := filepath.Clean(p)
+	if filepath.Base(clean) != "bin" {
+		return false
+	}
+	for seg := range strings.SplitSeq(filepath.ToSlash(clean), "/") {
+		switch seg {
+		case ".nvm", "nvm", ".fnm", "fnm", "fnm_multishells", ".volta", "volta":
+			return true
+		}
+	}
+	return false
 }
 
 // lookPath finds name in the PATH list path.

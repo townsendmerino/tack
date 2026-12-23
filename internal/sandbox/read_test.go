@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -98,6 +99,51 @@ func TestRealFollowsLinksBeyondWhatExists(t *testing.T) {
 	} {
 		if got := real(c.in); got != c.want {
 			t.Errorf("real(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
+func TestReadPathsIncludesInstalledToolchains(t *testing.T) {
+	home, _ := filepath.EvalSymlinks(t.TempDir())
+	wantDirs := []string{
+		filepath.Join(home, ".rustup"),
+		filepath.Join(home, ".cargo", "registry"),
+		filepath.Join(home, ".cargo", "git"),
+		filepath.Join(home, ".pyenv", "versions"),
+		filepath.Join(home, ".local", "share", "uv", "python"),
+		filepath.Join(home, ".nvm", "versions", "node", "v22.0.0", "lib"),
+		filepath.Join(home, ".nvm", "versions", "node", "v22.0.0", "share"),
+		filepath.Join(home, ".volta", "tools"),
+	}
+	for _, d := range wantDirs {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	nvmBin := filepath.Join(home, ".nvm", "versions", "node", "v22.0.0", "bin")
+	voltaBin := filepath.Join(home, ".volta", "bin")
+	localBin := filepath.Join(home, ".local", "bin")
+	localShareSecret := filepath.Join(home, ".local", "share", "other")
+	for _, d := range []string{nvmBin, voltaBin, localBin, localShareSecret} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := strings.Join([]string{nvmBin, voltaBin, localBin, os.Getenv("PATH")}, string(filepath.ListSeparator))
+	env := append(os.Environ(), "HOME="+home, "GOTOOLCHAIN=local", "PATH="+path)
+	got := ReadPaths(env, "", home)
+	for _, want := range wantDirs {
+		if !slices.Contains(got, want) {
+			t.Errorf("ReadPaths missing %s; got %v", want, got)
+		}
+	}
+	for _, forbidden := range []string{
+		filepath.Join(home, ".cargo"),
+		filepath.Join(home, ".local", "share"),
+		localShareSecret,
+	} {
+		if slices.Contains(got, forbidden) {
+			t.Errorf("ReadPaths opened overly broad directory %s", forbidden)
 		}
 	}
 }

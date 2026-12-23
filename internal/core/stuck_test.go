@@ -790,3 +790,54 @@ func holdTheFree(t *testing.T, d time.Duration) {
 	emitHook.Store(&h)
 	t.Cleanup(func() { emitHook.Store(nil) })
 }
+
+// TestResubscribeDoesNotDuplicateLiveEvents: subscribing the same connection to the same session more than once keeps
+// one subscriber entry and delivers live events once.
+func TestResubscribeDoesNotDuplicateLiveEvents(t *testing.T) {
+	f := newFixture(t, goinfertest.Says("hello once"))
+	id := f.session(t)
+	for range 3 {
+		if err := f.client.Call(proto.MethodSessionSubscribe, proto.SessionSubscribeParams{Session: id}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s, perr := f.core.session(id)
+	if perr != nil {
+		t.Fatal(perr)
+	}
+	for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(time.Millisecond) {
+		// Wait briefly for the third replay goroutine to finish registering, then assert count is 1.
+		s.mu.Lock()
+		n := len(s.subs)
+		s.mu.Unlock()
+		if n >= 1 {
+			time.Sleep(20 * time.Millisecond)
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("subscriber never registered")
+		}
+	}
+	s.mu.Lock()
+	subCount := len(s.subs)
+	s.mu.Unlock()
+	if subCount != 1 {
+		t.Errorf("session has %d subscriber entries for one connection, want 1", subCount)
+	}
+	// Drain replayed session.created notifications before starting the turn.
+	for len(f.events) > 0 {
+		<-f.events
+	}
+	f.prompt(t, id, "go")
+	f.waitTurnEnd(t)
+	time.Sleep(20 * time.Millisecond)
+	dupEnds := 0
+	for len(f.events) > 0 {
+		if ev := <-f.events; ev.Type == proto.EvTurnEnd {
+			dupEnds++
+		}
+	}
+	if dupEnds != 0 {
+		t.Errorf("received %d duplicate turn.end notifications after resubscribing", dupEnds)
+	}
+}

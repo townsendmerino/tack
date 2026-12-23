@@ -295,9 +295,10 @@ type session struct {
 	subs map[*subscriber]bool
 	// question is the one question the running turn waits on for permission/respond (approver), registered as its
 	// permission.requested is emitted (ask). Under mu.
-	question *question
-	target   sandbox.Target // what Halt sweeps for this session
-	kit      func() error   // the edit kit's Close, or nil
+	question  *question
+	target    sandbox.Target // what Halt sweeps for this session
+	kit       func() error   // the edit kit's Close, or nil
+	kitNotice string         // EditKit.Notice, carried by build so setMode can surface it when leaving plan
 	// engine is the permission engine the session's commands are decided by, nil in plan. Under mu. A question's editable rules are computed
 	// from it (session.ask), the way the loop computes the ones it lists.
 	engine *perms.Engine
@@ -1071,8 +1072,12 @@ func (c *Core) build(id proto.SessionID, log *store.Log, ws *tools.Workspace, cr
 	if c.opt.History {
 		ownLog = func() ([]proto.Event, error) { return c.opt.Store.Events(id, 0) }
 	}
+	var blobs tools.BlobReader
+	if (c.opt.History || c.opt.CodeMode) && c.opt.Store != nil {
+		blobs = c.opt.Store.Blobs
+	}
 	ro := tools.Options{Searcher: searcher, Symbols: symbols, LeanResults: c.opt.LeanResults, RecentlyChanged: c.opt.RecentlyChanged,
-		FindRelated: c.opt.FindRelated, CodeMode: c.opt.CodeMode, History: ownLog}
+		FindRelated: c.opt.FindRelated, CodeMode: c.opt.CodeMode, History: ownLog, Blobs: blobs, Todos: c.opt.History}
 	to := ro // the session's tools; auto mode widens them
 	cfg := loop.Config{Source: src, Tools: tools.New(ro), ReadLines: ro.WholeReadLines(), WS: ws, Log: log,
 		Blobs: c.opt.Store.Blobs, Budget: c.opt.Budget, Sampling: c.opt.Sampling, Emit: bind.emitTurn, Record: bind.recordTurn, FitWindow: c.opt.FitWindow, FitReplyTokens: c.opt.FitReplyTokens, StopRepeats: c.opt.StopRepeats, KeepErrorLines: c.opt.KeepErrorLines, DeathNotes: c.opt.DeathNotes, StopCycles: c.opt.StopCycles, BudgetWarning: c.opt.BudgetWarning, MaskObservations: c.opt.MaskObservations, Summarize: c.opt.Summarize, SummaryStatements: c.opt.SummaryStatements, SummaryInContext: c.opt.SummaryInContext, History: c.opt.History, SummaryRetrieve: c.opt.SummaryRetrieve, Searcher: retrieve, CompactAtCliff: c.opt.CompactAtCliff, WidenRepeats: c.opt.WidenRepeats, ResultNotes: c.opt.ResultNotes,
@@ -1097,10 +1102,12 @@ func (c *Core) build(id proto.SessionID, log *store.Log, ws *tools.Workspace, cr
 			return nil, fmt.Errorf("%s mode: %w", created.Mode, err)
 		}
 		kitNotice = kit.Notice
+		s.kitNotice = kit.Notice
 		to = tools.Options{Searcher: searcher, Symbols: symbols, Write: true, Shell: kit.Shell, Done: c.opt.EditTask,
 			EditMessages: c.opt.EditMessages, RefuseDuplicateEdits: c.opt.RefuseDuplicateEdits, LineEdits: c.opt.EditLines,
 			CurrentSymbol: c.currentSymbol(ws.Root(), symbols), EditTolerances: c.opt.EditTolerances, LeanResults: c.opt.LeanResults,
-			RecentlyChanged: c.opt.RecentlyChanged, FindRelated: c.opt.FindRelated, CodeMode: c.opt.CodeMode, History: ownLog}
+			RecentlyChanged: c.opt.RecentlyChanged, FindRelated: c.opt.FindRelated, CodeMode: c.opt.CodeMode,
+			History: ownLog, Blobs: blobs, Todos: c.opt.History}
 		cfg.Tools = tools.New(to)
 		if kit.Engine != nil {
 			kit.Engine.EnvExtra = repoEnv // the extra variables the owner trusted the repository to add to its commands
@@ -1368,16 +1375,30 @@ func (c *Core) replay(cn *conn, req proto.Request) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	hadSub := false
+	for old := range s.subs {
+		if old.conn == cn {
+			sub.last = max(sub.last, old.last)
+			delete(s.subs, old)
+			hadSub = true
+		}
+	}
 	more, _ := c.opt.Store.Events(s.id, sub.last+1)
 	cn.catchUp(len(more)) // phase one may have filled the queue; phase two's events are the replay too
 	for _, ev := range more {
 		if cn.fanOut(notification(s.id, ev)) != nil {
+			if hadSub {
+				s.endUnwatched()
+			}
 			return
 		}
 		sub.last = ev.Seq
 	}
 	select {
 	case <-cn.stopped:
+		if hadSub {
+			s.endUnwatched()
+		}
 		return // dropped before it was registered: nothing would unsubscribe it
 	default:
 	}

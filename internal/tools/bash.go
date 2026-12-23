@@ -59,7 +59,11 @@ func (t bashTool) Run(ctx context.Context, _ *Workspace, input json.RawMessage) 
 	case r.Stopped != "":
 		res.Text, res.IsError = out+"error: stopped: "+r.Stopped+"\n", true
 	case r.Exit != 0:
-		res.Text, res.IsError = out+fmt.Sprintf("[exit status %d]\n", r.Exit), true
+		note := shell.SandboxNote(r)
+		if note != "" && !strings.HasSuffix(out, "\n") {
+			out += "\n"
+		}
+		res.Text, res.IsError = out+note+fmt.Sprintf("[exit status %d]\n", r.Exit), true
 	}
 	return res, nil
 }
