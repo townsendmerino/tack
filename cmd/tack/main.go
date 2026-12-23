@@ -30,11 +30,10 @@ func dispatchMain(args []string, stdin *os.File, stdout, stderr io.Writer) int {
 	}
 	switch args[0] {
 	case "run":
-		var piped io.Reader
 		if hasPipedStdin(stdin) {
-			piped = stdin
+			return runCmdWithStdin(args[1:], stdin, stdout, stderr)
 		}
-		return runCmdWithStdin(args[1:], piped, stdout, stderr)
+		return runCmd(args[1:], stdout, stderr)
 	case "fix":
 		return fixCmd(args[1:], stdout, stderr)
 	case "eval":

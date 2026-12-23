@@ -45,10 +45,7 @@ func interspersedArgs(fs *flag.FlagSet, args []string) []string {
 			pos = append(pos, a)
 			continue
 		}
-		trimmed := a[1:]
-		if strings.HasPrefix(trimmed, "-") {
-			trimmed = trimmed[1:]
-		}
+		trimmed := strings.TrimPrefix(a[1:], "-")
 		name, _, hasEq := strings.Cut(trimmed, "=")
 		if name == "h" || name == "help" {
 			flags = append(flags, a)
