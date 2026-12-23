@@ -393,3 +393,19 @@ func TestReasoningFallbackField(t *testing.T) {
 		t.Fatalf("content=%+v deltas=%q", r.Content, kinds)
 	}
 }
+
+// TestFractionalTimings: goinfer emits sub-millisecond float64 timings; OpenAI SSE parsing rounds them to integer ms.
+func TestFractionalTimings(t *testing.T) {
+	s := sse(
+		`{"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":2},"timings":{"queue_wait_ms":0.001,"ttft_ms":42.6,"prefill_ms":37.279,"decode_ms":200.5}}`)
+	r, err := client(t, &fake{streams: []string{s}}).Stream(context.Background(), simple(), func(server.Delta) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Usage.QueueWaitMS == nil || *r.Usage.QueueWaitMS != 0 ||
+		r.Usage.TTFTMS == nil || *r.Usage.TTFTMS != 43 ||
+		r.Usage.PrefillMS == nil || *r.Usage.PrefillMS != 37 ||
+		r.Usage.DecodeMS == nil || *r.Usage.DecodeMS != 201 {
+		t.Fatalf("unexpected fractional timings: %+v", r.Usage)
+	}
+}

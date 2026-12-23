@@ -239,6 +239,43 @@ func TestStreamTimingsAndServerID(t *testing.T) {
 	}
 }
 
+func TestStreamFractionalTimings(t *testing.T) {
+	conv := &server.Conversation{Model: "tiny", MaxTokens: 16}
+	_ = conv.BeginTurn("hi", false)
+	req := conv.Request()
+	body := strings.Join([]string{
+		`event: message_start`,
+		`data: {"type":"message_start","message":{"id":"msg_frac","usage":{"input_tokens":493}}}`,
+		``,
+		`event: content_block_start`,
+		`data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`,
+		``,
+		`event: content_block_delta`,
+		`data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}}`,
+		``,
+		`event: content_block_stop`,
+		`data: {"type":"content_block_stop","index":0}`,
+		``,
+		`event: message_delta`,
+		`data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"input_tokens":493,"cache_read_input_tokens":0,"output_tokens":52},"timings":{"queue_wait_ms":0.001,"ttft_ms":18077.6,"prefill_ms":18077.279,"decode_ms":2079.5}}`,
+		``,
+		`event: message_stop`,
+		`data: {"type":"message_stop"}`,
+		``,
+	}, "\n")
+	c, _ := synthetic(cassette.Interaction{Request: recordedRequest(t, req), Response: sseResp(body)})
+	resp, err := c.Stream(context.Background(), req, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Usage.QueueWaitMS == nil || *resp.Usage.QueueWaitMS != 0 ||
+		resp.Usage.TTFTMS == nil || *resp.Usage.TTFTMS != 18078 ||
+		resp.Usage.PrefillMS == nil || *resp.Usage.PrefillMS != 18077 ||
+		resp.Usage.DecodeMS == nil || *resp.Usage.DecodeMS != 2080 {
+		t.Fatalf("unexpected fractional timings: %+v", resp.Usage)
+	}
+}
+
 func TestStreamRequestIDAndKV(t *testing.T) {
 	conv := &server.Conversation{Model: "tiny", MaxTokens: 16}
 	_ = conv.BeginTurn("hi", false)
