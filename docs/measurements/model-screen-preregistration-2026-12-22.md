@@ -113,6 +113,24 @@ Measured on an RTX 2070 SUPER (8 GB VRAM, 62 GiB host RAM, NVIDIA driver `620.70
     fractional `*float64` milliseconds such as `18077.279` and `0.001`), even though Inkling 2 Mini emitted
     `stop_reason: "tool_use"` on each task. Prefill ran at ~24–27 tok/s (`18.0s` per 493-token smoke prompt; `109.1s` on
     the ~2,000-word check prompt) with `kv.reused = 0` despite `kv.match = 483`, and decode ran at ~22–26 tok/s at `-ctx 16384`.
-  - Under the pre-registered `gradeArm` rule, 3 failed `check` rows already grade `Inkling-2-Mini-UD-Q2_K_XL` as **`fail`**
-    for E0 (eligibility requires `check` exit 0; `parked` allows at most 1 failed row). Arm B drops before `suite-v1`,
-    and `Qwen3.6-35B-A3B` remains the 8 GB CUDA tier's default.
+- **Arm B E0 re-run after PR #350 (`tack` `7b0136e`, `goinfer-serve` `1c0f182d7`, 2026-12-22 22:32 – 2026-12-23 03:48 PST,
+  5h 16m, exclusive timing lock, load avg 5.00 on 16 cores, 58 GiB RAM available, 7,360 MiB free VRAM, 49.2°C GPU):**
+  - `fit`: admitted at `-ctx 16384` in `5.68s` (`cuda-resident (int4)`, `3.01 GiB` f16 KV, `1.34 GiB` weights); peak
+    footprint `10.62 GiB` RSS (`11,403,616,256` B), `7,383 MiB` VRAM.
+  - `check`: identical **3 of 14 checks FAILED** (`exit 1`: `tools, selection` 1/4, `structured output` `0` vs `366`,
+    `stop sequences` empty reply).
+  - `smoke` (greedy, `temp = 0`): **20/20 on both runs (`[20, 20]`), 0 malformed, 0 unstable** — confirming the first
+    run's `0/20` was entirely `tack`'s `*int` timings parser bug and that Inkling 2 Mini clears the tool-calling smoke
+    bar.
+  - `ttft` & `decode`: **void** (`0` streamed text/thinking deltas within `16` tokens on all 36 `ttft` requests and `0`
+    streamed chars across `256` generated tokens on all 3 `decode` reps). With `"thinking": {"type": "disabled"}`
+    (`probe_thinking = false`), `Thinking effort level: 0` did not prevent Inkling 2 Mini from entering
+    `<|content_thinking|>` on open prompts, and `goinfer-serve` dropped the reasoning tokens from the SSE stream (the
+    same behavior behind `stop sequences` returning `""` in `check`). Wall-clock request timestamps measured prefill at
+    ~21.5 tok/s at `4096` (~190s), ~19.4 tok/s at `8192` (~422s), and ~17.3 tok/s at `15352` (~890s), with `append`
+    matching `cold` (~854–894s at `15352`, confirming zero KV prefix reuse across turns); each `decode` rep generated
+    `256` tokens in ~9–10s (~25–27 tok/s).
+  - Under the pre-registered `gradeArm` rule, 3 failed `check` rows grade `Inkling-2-Mini-UD-Q2_K_XL` as **`fail`** for
+    E0 (`verdict: "void"` overall due to the `ttft`/`decode` thinking-drop gap; eligibility requires `check` exit 0 and
+    `parked` allows at most 1 failed row). Arm B drops before `suite-v1`, and `Qwen3.6-35B-A3B` remains the 8 GB CUDA
+    tier's default.
