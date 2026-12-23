@@ -42,7 +42,7 @@ func Open(cfg *config.Config, name, stateDir string, hc *http.Client) (Source, e
 	}
 	switch s.Kind {
 	case config.KindChild:
-		sup, err := NewSupervisor(ChildConfig{Binary: s.Binary, ModelPath: s.ModelPath, Model: s.Model, Ctx: s.Ctx,
+		sup, err := NewSupervisor(ChildConfig{Name: name, Binary: s.Binary, ModelPath: s.ModelPath, Model: s.Model, Ctx: s.Ctx,
 			Args: s.Args, Dir: filepath.Join(stateDir, "goinfer", name), IdleUnload: s.IdleUnload.Duration,
 			IdleExit: s.IdleExit.Duration, HTTPClient: hc, Admission: true, AllowDevel: s.AllowDevel})
 		if err != nil {
@@ -73,9 +73,11 @@ func Open(cfg *config.Config, name, stateDir string, hc *http.Client) (Source, e
 				}
 			}
 			slices.Sort(offer)
-			return NewOnDemand(name, s.URL, tok, s.Model, s.Start, offer, hc), nil
+			od := NewOnDemand(name, s.URL, tok, s.Model, s.Start, offer, hc)
+			od.WithFallbackWindow(s.Ctx)
+			return od, nil
 		}
-		return NewRemote(name, s.URL, tok, s.Model, hc), nil
+		return NewRemote(name, s.URL, tok, s.Model, hc).WithFallbackWindow(s.Ctx), nil
 	case config.KindOpenAI:
 		tok := ""
 		if s.TokenFile != "" {
@@ -84,7 +86,7 @@ func Open(cfg *config.Config, name, stateDir string, hc *http.Client) (Source, e
 				return nil, err
 			}
 		}
-		return NewOpenAI(name, s.URL, tok, s.Model, hc), nil
+		return NewOpenAI(name, s.URL, tok, s.Model, hc).WithFallbackWindow(s.Ctx), nil
 	}
 	return nil, fmt.Errorf("models: server %q has kind %q", name, s.Kind)
 }
@@ -103,14 +105,16 @@ func (c *childSource) Window() int {
 	return p.ContextWindow
 }
 
-// Remote is a goinfer-serve tack does not manage (DESIGN §8.2): it reads the served window and checks the model is
-// there; goinfer's own guards on that box decide memory.
+// Remote is a goinfer-serve or OpenAI-compatible server tack does not manage (DESIGN §8.2): it reads the served window
+// (falling back to fallbackWindow when /v1/models omits one) and checks the model is there.
 type Remote struct {
 	client server.Server // goinfer's Messages API, or an OpenAI-compatible server
 	model  string
 
-	mu     sync.Mutex
-	window int
+	mu             sync.Mutex
+	window         int
+	fallbackWindow int
+	windowReported bool
 }
 
 // NewRemote returns a source for the goinfer at url. name labels it in events ("goinfer@<name>"); model may be empty
@@ -124,7 +128,16 @@ func NewOpenAI(name, url, token, model string, hc *http.Client) *Remote {
 	return &Remote{client: openai.New("openai@"+name, url, token, hc), model: model}
 }
 
-// Ensure checks the server answers and serves the model, and records its window.
+// WithFallbackWindow sets the context window Ensure uses when /v1/models reports none, and returns r.
+func (r *Remote) WithFallbackWindow(tokens int) *Remote {
+	r.mu.Lock()
+	r.fallbackWindow = tokens
+	r.mu.Unlock()
+	return r
+}
+
+// Ensure checks the server answers and serves the model, and records its window. A server-reported window takes
+// precedence over fallbackWindow.
 func (r *Remote) Ensure(ctx context.Context) (server.Server, error) {
 	ms, err := r.client.Models(ctx)
 	if err != nil {
@@ -140,7 +153,14 @@ func (r *Remote) Ensure(ctx context.Context) (server.Server, error) {
 	}
 	for _, m := range ms {
 		if m.ID == r.model {
-			r.window = m.ContextWindow
+			switch {
+			case m.ContextWindow > 0:
+				r.window, r.windowReported = m.ContextWindow, true
+			case r.fallbackWindow > 0:
+				r.window, r.windowReported = r.fallbackWindow, false
+			default:
+				r.window, r.windowReported = 0, false
+			}
 			return r.client, nil
 		}
 	}
@@ -157,6 +177,13 @@ func (r *Remote) Window() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.window
+}
+
+// WindowReported reports whether Window came from the server's /v1/models entry rather than a configured fallback.
+func (r *Remote) WindowReported() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.windowReported
 }
 
 func (r *Remote) Touch()       {}

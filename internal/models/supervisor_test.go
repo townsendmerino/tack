@@ -407,8 +407,47 @@ func TestCrashedChildIsRestarted(t *testing.T) {
 
 func TestSocketPathLimit(t *testing.T) {
 	_, err := NewSupervisor(ChildConfig{Binary: "b", ModelPath: "m", Model: "m", Ctx: 1, Dir: "/" + strings.Repeat("d", 100)})
-	if err == nil {
-		t.Fatal("a Dir too long for a Unix socket was accepted")
+	if err == nil || !strings.Contains(err.Error(), "set a shorter state_dir in config.toml or a shorter server name") {
+		t.Fatalf("a Dir too long for a Unix socket = %v; want rejection with state_dir/server name remediation", err)
+	}
+}
+
+func TestOpenNamesEachChildServer(t *testing.T) {
+	t.Setenv("TACK_FAKE_GOINFER", "1")
+	stateDir, err := os.MkdirTemp("/tmp", "tkopen")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(stateDir) })
+
+	cfg := &config.Config{Servers: map[string]config.Server{
+		"mac-a": {Kind: config.KindChild, Binary: os.Args[0], ModelPath: "/m/model.gguf", Model: "m", Ctx: 8192, Args: []string{"-backend", "cpu"}},
+		"mac-b": {Kind: config.KindChild, Binary: os.Args[0], ModelPath: "/m/model.gguf", Model: "m", Ctx: 8192, Args: []string{"-backend", "cpu"}},
+	}}
+	for _, name := range []string{"mac-a", "mac-b"} {
+		src, err := Open(cfg, name, stateDir, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		src.(*childSource).sup.pressure = func() (Pressure, error) { return PressureNormal, nil }
+		t.Cleanup(func() { src.Close() })
+		srv, err := src.Ensure(context.Background())
+		if err != nil {
+			t.Fatalf("%s Ensure: %v", name, err)
+		}
+		if got, want := srv.Name(), "goinfer@"+name; got != want {
+			t.Errorf("%s srv.Name() = %q, want %q", name, got, want)
+		}
+	}
+
+	// An unconfigured ChildConfig.Name defaults to "goinfer@local" for direct callers.
+	s, _, _ := newSup(t, "/m/model.gguf")
+	srv, err := s.Ensure(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := srv.Name(); got != "goinfer@local" {
+		t.Errorf("default supervisor srv.Name() = %q, want \"goinfer@local\"", got)
 	}
 }
 

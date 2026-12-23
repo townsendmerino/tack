@@ -3,8 +3,9 @@
 // Messages API (package goinfer).
 //
 // What the wire cannot carry: thinking. A thinking block in the history is not sent back (the API has no field for it,
-// and no signature to keep), and Request.Thinking asks for nothing; a server's reasoning_content is streamed as thinking
-// and kept in the response. CountTokens has no endpoint here and says so; only the eval harness calls it.
+// and no signature to keep), and Request.Thinking asks for nothing; a server's reasoning_content (or a leading
+// <think>...</think> block in content when a template omits reasoning_content) is streamed as thinking and kept in the
+// response. CountTokens has no endpoint here and says so; only the eval harness calls it.
 package openai
 
 import (
@@ -21,6 +22,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/townsendmerino/tack/internal/proto"
@@ -32,15 +34,25 @@ type Client struct {
 	name, baseURL, apiKey string
 	http                  *http.Client
 	now                   func() time.Time
+	noStreamOptions       atomic.Bool
 }
 
-// New is a client of the server at baseURL (no trailing /v1), named name in events; apiKey, when set, goes as a Bearer
-// token. hc nil means http.DefaultClient.
+// New is a client of the server at baseURL (trailing slashes and a trailing /v1 path segment are stripped so either a
+// root URL or an OpenAI /v1 URL works), named name in events; apiKey, when set, goes as a Bearer token. hc nil means
+// http.DefaultClient.
 func New(name, baseURL, apiKey string, hc *http.Client) *Client {
 	if hc == nil {
 		hc = http.DefaultClient
 	}
-	return &Client{name: name, baseURL: strings.TrimRight(baseURL, "/"), apiKey: apiKey, http: hc, now: time.Now}
+	return &Client{name: name, baseURL: normalizeBaseURL(baseURL), apiKey: apiKey, http: hc, now: time.Now}
+}
+
+func normalizeBaseURL(raw string) string {
+	u := strings.TrimRight(raw, "/")
+	if before, ok := strings.CutSuffix(u, "/v1"); ok && !strings.HasSuffix(before, ":/") {
+		u = strings.TrimRight(before, "/")
+	}
+	return u
 }
 
 // Name implements server.Server.
@@ -90,8 +102,6 @@ type wireRequest struct {
 	StreamOptions *map[string]any `json:"stream_options,omitempty"`
 }
 
-func text(s string) *string { return &s }
-
 // toWire is req as the chat completions API takes it. A user message's tool results become tool messages, in order,
 // and its text, if any, a user message after them; an assistant message keeps its text and its tool calls.
 func toWire(req server.Request) wireRequest {
@@ -104,7 +114,7 @@ func toWire(req server.Request) wireRequest {
 		w.ToolChoice = "none"
 	}
 	if req.System != "" {
-		w.Messages = append(w.Messages, wireMessage{Role: "system", Content: text(req.System)})
+		w.Messages = append(w.Messages, wireMessage{Role: "system", Content: new(req.System)})
 	}
 	for _, t := range req.Tools {
 		w.Tools = append(w.Tools, wireTool{Type: "function", Function: wireFunction{Name: t.Name, Description: t.Description, Parameters: t.InputSchema}})
@@ -124,38 +134,62 @@ func toWire(req server.Request) wireRequest {
 				if b.IsError && !strings.HasPrefix(result, "error") { // the API has no error flag on a tool message
 					result = "error: " + result
 				}
-				w.Messages = append(w.Messages, wireMessage{Role: "tool", ToolCallID: b.ToolUseID, Content: text(result)})
+				w.Messages = append(w.Messages, wireMessage{Role: "tool", ToolCallID: b.ToolUseID, Content: new(result)})
 			}
 		}
 		switch {
 		case m.Role == server.Assistant:
 			msg := wireMessage{Role: "assistant", ToolCalls: calls}
 			if len(texts) > 0 || len(calls) == 0 {
-				msg.Content = text(strings.Join(texts, ""))
+				msg.Content = new(strings.Join(texts, ""))
 			}
 			w.Messages = append(w.Messages, msg)
 		case len(texts) > 0:
-			w.Messages = append(w.Messages, wireMessage{Role: "user", Content: text(strings.Join(texts, "\n\n"))})
+			w.Messages = append(w.Messages, wireMessage{Role: "user", Content: new(strings.Join(texts, "\n\n"))})
 		}
+	}
+	return w
+}
+
+func (c *Client) wire(req server.Request) wireRequest {
+	w := toWire(req)
+	if c.noStreamOptions.Load() {
+		w.StreamOptions = nil
 	}
 	return w
 }
 
 // WireBytes implements server.Sizer: the length of the body Stream posts for req.
 func (c *Client) WireBytes(req server.Request) (int, error) {
-	b, err := json.Marshal(toWire(req))
+	b, err := json.Marshal(c.wire(req))
 	return len(b), err
 }
 
-// Stream implements server.Server: POST /v1/chat/completions with stream on.
+// Stream implements server.Server: POST /v1/chat/completions with stream on. If a strict OpenAI-compatible server
+// rejects stream_options with HTTP 400, the client retries once without stream_options and omits it on later calls.
 func (c *Client) Stream(ctx context.Context, req server.Request, onDelta func(server.Delta)) (*server.Response, error) {
 	if err := server.Validate(req); err != nil {
 		return nil, err
 	}
 	start := c.now()
-	resp, err := c.post(ctx, "/v1/chat/completions", toWire(req), req.RequestID)
+	w := c.wire(req)
+	resp, err := c.post(ctx, "/v1/chat/completions", w, req.RequestID)
 	if err != nil {
 		return nil, err
+	}
+	if resp.StatusCode == http.StatusBadRequest && w.StreamOptions != nil {
+		se := readError(resp)
+		resp.Body.Close()
+		if strings.Contains(strings.ToLower(se.Error()), "stream_options") {
+			c.noStreamOptions.Store(true)
+			w.StreamOptions = nil
+			resp, err = c.post(ctx, "/v1/chat/completions", w, req.RequestID)
+			if err != nil {
+				return nil, err
+			}
+		} else {
+			return nil, se
+		}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -207,6 +241,156 @@ type chunk struct {
 // stopReasons maps a finish_reason to tack's stop reasons (Anthropic's names, as the loop reads them).
 var stopReasons = map[string]string{"stop": "end_turn", "tool_calls": "tool_use", "length": "max_tokens"}
 
+const (
+	thinkOpenTag  = "<think>"
+	thinkCloseTag = "</think>"
+)
+
+type thinkState int
+
+const (
+	thinkStateStart thinkState = iota
+	thinkStateInside
+	thinkStateAfter
+	thinkStateText
+)
+
+// thinkFilter splits a leading <think>...</think> block emitted inside delta.content into thinking vs text streams when
+// a server's chat template does not populate reasoning_content. Once non-whitespace assistant text has begun, or when
+// reasoning_content was already received, literal <think> tags in prose or code pass through as text.
+type thinkFilter struct {
+	state          thinkState
+	buf            string
+	sawReasoning   bool
+	skipThinkNL    bool
+	emittedInBlock bool
+	emitThinking   func(string)
+	emitText       func(string)
+}
+
+func (f *thinkFilter) noteReasoning() {
+	f.sawReasoning = true
+	if f.state == thinkStateStart {
+		f.state = thinkStateText
+		if f.buf != "" {
+			s := f.buf
+			f.buf = ""
+			f.emitText(s)
+		}
+	}
+}
+
+func (f *thinkFilter) writeContent(s string) {
+	if s == "" {
+		return
+	}
+	if f.sawReasoning && f.state == thinkStateStart {
+		f.state = thinkStateText
+	}
+	if f.state == thinkStateText {
+		f.emitText(s)
+		return
+	}
+	f.buf += s
+	for f.buf != "" {
+		switch f.state {
+		case thinkStateStart:
+			trimmed := strings.TrimLeft(f.buf, " \t\r\n")
+			switch {
+			case trimmed == "":
+				return
+			case strings.HasPrefix(trimmed, thinkOpenTag):
+				f.buf = trimmed[len(thinkOpenTag):]
+				f.state = thinkStateInside
+				f.skipThinkNL = true
+				f.emittedInBlock = false
+			case strings.HasPrefix(thinkOpenTag, trimmed):
+				return
+			default:
+				out := f.buf
+				f.buf = ""
+				f.state = thinkStateText
+				f.emitText(out)
+				return
+			}
+
+		case thinkStateInside:
+			if f.skipThinkNL {
+				f.buf = strings.TrimLeft(f.buf, "\r\n")
+				if f.buf == "" {
+					return
+				}
+				f.skipThinkNL = false
+			}
+			if !f.emittedInBlock {
+				trimmed := strings.TrimLeft(f.buf, " \t\r\n")
+				switch {
+				case trimmed == "":
+					return
+				case strings.HasPrefix(trimmed, thinkCloseTag):
+					f.buf = trimmed[len(thinkCloseTag):]
+					f.state = thinkStateAfter
+					continue
+				case strings.HasPrefix(thinkCloseTag, trimmed):
+					return
+				default:
+					f.emittedInBlock = true
+				}
+			}
+			if idx := strings.Index(f.buf, thinkCloseTag); idx >= 0 {
+				if idx > 0 {
+					f.emitThinking(f.buf[:idx])
+				}
+				f.buf = f.buf[idx+len(thinkCloseTag):]
+				f.state = thinkStateAfter
+				continue
+			}
+			keep := trailingPrefixLen(f.buf, thinkCloseTag)
+			if emitLen := len(f.buf) - keep; emitLen > 0 {
+				f.emitThinking(f.buf[:emitLen])
+				f.buf = f.buf[emitLen:]
+			}
+			return
+
+		case thinkStateAfter:
+			f.buf = strings.TrimLeft(f.buf, "\r\n")
+			if f.buf == "" {
+				return
+			}
+			out := f.buf
+			f.buf = ""
+			f.state = thinkStateText
+			f.emitText(out)
+			return
+		}
+	}
+}
+
+func (f *thinkFilter) finish() {
+	if f.buf == "" {
+		return
+	}
+	s := f.buf
+	f.buf = ""
+	switch f.state {
+	case thinkStateStart, thinkStateAfter, thinkStateText:
+		f.emitText(s)
+	case thinkStateInside:
+		if f.emittedInBlock || strings.TrimSpace(s) != "" {
+			f.emitThinking(s)
+		}
+	}
+}
+
+func trailingPrefixLen(s, tag string) int {
+	for n := min(len(s), len(tag)-1); n > 0; n-- {
+		if strings.HasPrefix(tag, s[len(s)-n:]) {
+			return n
+		}
+	}
+	return 0
+}
+
 // parseStream reads an SSE stream of chat.completion.chunk objects into one response. An event's data is its data:
 // lines joined by newlines, as the SSE spec has it, and an event ends at a blank line or at the end of the stream. A
 // data event that is an error object ({"error":{...}}) is the stream's error, a *server.Error. Text deltas carry the
@@ -217,6 +401,27 @@ func parseStream(body io.Reader, onDelta func(server.Delta)) (*server.Response, 
 	calls := map[int]*call{}
 	last := -1      // the tool call a chunk without an index continues
 	textIndex := -1 // the text block's index, fixed at its first delta
+	emit := func(d server.Delta) {
+		if onDelta != nil {
+			onDelta(d)
+		}
+	}
+	filter := &thinkFilter{
+		emitThinking: func(s string) {
+			thinking.WriteString(s)
+			emit(server.Delta{Index: 0, Kind: "thinking", Text: s})
+		},
+		emitText: func(s string) {
+			if textIndex < 0 {
+				textIndex = 0
+				if thinking.Len() > 0 {
+					textIndex = 1
+				}
+			}
+			content.WriteString(s)
+			emit(server.Delta{Index: textIndex, Kind: "text", Text: s})
+		},
+	}
 	out := &server.Response{}
 	finished := false
 	handle := func(data string) error {
@@ -259,18 +464,12 @@ func parseStream(body io.Reader, onDelta func(server.Delta)) (*server.Response, 
 		for _, choice := range ch.Choices {
 			d := choice.Delta
 			if r := cmp.Or(d.ReasoningContent, d.Reasoning); r != "" {
+				filter.noteReasoning()
 				thinking.WriteString(r)
-				onDelta(server.Delta{Index: 0, Kind: "thinking", Text: r})
+				emit(server.Delta{Index: 0, Kind: "thinking", Text: r})
 			}
 			if d.Content != "" {
-				if textIndex < 0 {
-					textIndex = 0
-					if thinking.Len() > 0 {
-						textIndex = 1
-					}
-				}
-				content.WriteString(d.Content)
-				onDelta(server.Delta{Index: textIndex, Kind: "text", Text: d.Content})
+				filter.writeContent(d.Content)
 			}
 			for _, tc := range d.ToolCalls {
 				i := last
@@ -345,6 +544,7 @@ func parseStream(body io.Reader, onDelta func(server.Delta)) (*server.Response, 
 	if !finished {
 		return nil, errors.New("openai: the stream ended without a finish_reason")
 	}
+	filter.finish()
 	if thinking.Len() > 0 {
 		out.Content = append(out.Content, proto.ModelBlock{Type: "thinking", Thinking: thinking.String()})
 	}

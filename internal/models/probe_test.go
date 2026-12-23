@@ -218,3 +218,61 @@ func TestLoadedLine(t *testing.T) {
 		t.Errorf("no plan: %q", got)
 	}
 }
+
+// TestProbeLoadSocketPathBudget: when <stateDir>/goinfer/<name>/admin.sock fits in 103 bytes (97..103 bytes, as with a
+// 15..21-char server name under macOS's Application Support directory) so the daemon itself can run, `tack doctor -load`
+// does not fail solely because appending "-doctor" would exceed 103 bytes. When the daemon's own admin.sock exceeds 103
+// bytes, both `tack doctor` and `tack doctor -load` fail with an actionable remediation hint.
+func TestProbeLoadSocketPathBudget(t *testing.T) {
+	t.Setenv("TACK_FAKE_GOINFER", "1")
+	base, err := os.MkdirTemp("/tmp", "tkb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(base) })
+	model := filepath.Join(base, "m.gguf")
+	if err := os.WriteFile(model, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Pad stateDir so len(filepath.Join(stateDir, "goinfer", okName, "admin.sock")) == 100 (<= 103),
+	// while appending "-doctor" would make it 107 (> 103).
+	const okName = "qwen25-7b-metal"
+	padLen := 100 - len(filepath.Join(base, "goinfer", okName, "admin.sock")) - 1
+	if padLen <= 0 {
+		t.Fatalf("unexpected base length %d for %q", len(base), base)
+	}
+	stateDir := filepath.Join(base, strings.Repeat("s", padLen))
+	if n := len(filepath.Join(stateDir, "goinfer", okName, "admin.sock")); n != 100 {
+		t.Fatalf("daemon admin.sock length = %d, want 100", n)
+	}
+	if n := len(filepath.Join(stateDir, "goinfer", okName+"-doctor", "admin.sock")); n <= 103 {
+		t.Fatalf("doctor admin.sock length = %d, want > 103", n)
+	}
+
+	tooLongName := okName + "-overflow" // 109 bytes even without -doctor
+	cfg := &config.Config{Servers: map[string]config.Server{
+		okName: {Kind: config.KindChild, Binary: os.Args[0], ModelPath: model, Model: "m", Ctx: 8192,
+			Args: []string{"-backend", "cpu"}, IdleUnload: config.Duration{Duration: time.Hour}, IdleExit: config.Duration{Duration: time.Hour}},
+		tooLongName: {Kind: config.KindChild, Binary: os.Args[0], ModelPath: model, Model: "m", Ctx: 8192,
+			Args: []string{"-backend", "cpu"}, IdleUnload: config.Duration{Duration: time.Hour}, IdleExit: config.Duration{Duration: time.Hour}},
+	}}
+	normal := func() (Pressure, error) { return PressureNormal, nil }
+
+	if line, err := Probe(context.Background(), cfg, okName, stateDir, false, nil, normal); err != nil {
+		t.Fatalf("Probe(load=false) on 100-byte daemon sock: %q, %v", line, err)
+	}
+	if line, err := Probe(context.Background(), cfg, okName, stateDir, true, nil, normal); err != nil || !strings.Contains(line, "window 8192 tokens") {
+		t.Fatalf("Probe(load=true) on 100-byte daemon sock (107 with -doctor): %q, %v", line, err)
+	}
+	if _, err := os.Stat(filepath.Join(stateDir, "goinfer", okName)); !os.IsNotExist(err) {
+		t.Errorf("Probe(load=true) touched daemon dir: %v", err)
+	}
+
+	for _, load := range []bool{false, true} {
+		_, err := Probe(context.Background(), cfg, tooLongName, stateDir, load, nil, normal)
+		if err == nil || !strings.Contains(err.Error(), "set a shorter state_dir in config.toml or a shorter server name") {
+			t.Errorf("Probe(load=%v) on 109-byte daemon sock = %v; want actionable remediation error", load, err)
+		}
+	}
+}

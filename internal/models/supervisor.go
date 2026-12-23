@@ -3,6 +3,7 @@ package models
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -42,6 +43,8 @@ func (p Pressure) String() string {
 
 // ChildConfig configures a supervised goinfer-serve (DESIGN §8.1).
 type ChildConfig struct {
+	// Name labels this child in server events as "goinfer@<Name>"; empty defaults to "local".
+	Name      string
 	Binary    string   // goinfer-serve
 	ModelPath string   // the checkpoint
 	Model     string   // the name it is loaded and requested under
@@ -106,13 +109,25 @@ type Supervisor struct {
 	statusFails int
 }
 
+// maxAdminSocketPath is the longest Unix domain socket path tack binds: macOS's sun_path holds 104 bytes including NUL.
+const maxAdminSocketPath = 103
+
+func checkAdminSocketPath(dir string) error {
+	sock := filepath.Join(dir, "admin.sock")
+	if n := len(sock); n > maxAdminSocketPath {
+		return fmt.Errorf("models: admin socket path %s is %d bytes; Unix sockets allow %d: set a shorter state_dir in config.toml or a shorter server name",
+			sock, n, maxAdminSocketPath)
+	}
+	return nil
+}
+
 // NewSupervisor validates cfg and returns a supervisor; nothing starts until Ensure.
 func NewSupervisor(cfg ChildConfig) (*Supervisor, error) {
 	if cfg.Binary == "" || cfg.ModelPath == "" || cfg.Model == "" || cfg.Ctx <= 0 || cfg.Dir == "" {
 		return nil, errors.New("models: binary, model path, model name, ctx and dir are required")
 	}
-	if n := len(filepath.Join(cfg.Dir, "admin.sock")); n > 103 {
-		return nil, fmt.Errorf("models: admin socket path is %d bytes; Unix sockets allow 103", n)
+	if err := checkAdminSocketPath(cfg.Dir); err != nil {
+		return nil, err
 	}
 	// A binary named without a directory, or relative, is found once, now: the version check keys on the file
 	// (checkBinary), and a later start must run the same one. One not found yet is looked for again at a start.
@@ -128,7 +143,8 @@ func NewSupervisor(cfg ChildConfig) (*Supervisor, error) {
 	return &Supervisor{cfg: cfg, pressure: pressure, now: now}, nil
 }
 
-func (s *Supervisor) adminSock() string { return filepath.Join(s.cfg.Dir, "admin.sock") }
+func (s *Supervisor) adminSock() string  { return filepath.Join(s.cfg.Dir, "admin.sock") }
+func (s *Supervisor) serverName() string { return "goinfer@" + cmp.Or(s.cfg.Name, "local") }
 
 // Ensure starts the child if it is not running and loads the model if it is not loaded, then returns a client for it.
 // A load is refused when the Mac is under memory pressure (warning or worse), and refused by goinfer itself when its
@@ -155,7 +171,7 @@ func (s *Supervisor) Ensure(ctx context.Context) (server.Server, error) {
 		}
 	}
 	s.lastUse = s.now()
-	return goinfer.New("goinfer@local", s.baseURL, s.key, s.cfg.HTTPClient), nil
+	return goinfer.New(s.serverName(), s.baseURL, s.key, s.cfg.HTTPClient), nil
 }
 
 // Touch records use, deferring the idle unload. The loop calls it after every request.
@@ -252,7 +268,7 @@ func (s *Supervisor) start(ctx context.Context) error {
 
 // waitReady polls /v1/models with the key until the child answers, exits, or ctx ends.
 func (s *Supervisor) waitReady(ctx context.Context, exited chan struct{}) error {
-	c := goinfer.New("goinfer@local", s.baseURL, s.key, &http.Client{Timeout: 2 * time.Second})
+	c := goinfer.New(s.serverName(), s.baseURL, s.key, &http.Client{Timeout: 2 * time.Second})
 	deadline := time.After(60 * time.Second)
 	for {
 		if _, err := c.Models(ctx); err == nil {
@@ -292,7 +308,7 @@ func (s *Supervisor) load(ctx context.Context) error {
 	}
 	s.loaded = true
 	s.plan = Plan{}
-	ms, err := goinfer.New("goinfer@local", s.baseURL, s.key, nil).Models(ctx)
+	ms, err := goinfer.New(s.serverName(), s.baseURL, s.key, nil).Models(ctx)
 	if err == nil {
 		for _, m := range ms {
 			if m.ID == s.cfg.Model {

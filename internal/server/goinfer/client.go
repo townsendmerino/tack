@@ -355,7 +355,7 @@ func parseStream(body io.Reader, onDelta func(server.Delta)) (*server.Response, 
 	}
 	for _, i := range order {
 		b := blocks[i].block
-		if b.Type == "tool_use" && len(b.Input) == 0 {
+		if b.Type == "tool_use" && len(bytes.TrimSpace(b.Input)) == 0 {
 			b.Input = json.RawMessage(`{}`)
 		}
 		out.Content = append(out.Content, b)

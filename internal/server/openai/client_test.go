@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -65,9 +66,7 @@ func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var body map[string]any
 	json.NewDecoder(r.Body).Decode(&body)
 	f.bodies = append(f.bodies, body)
-	for k, v := range f.header {
-		w.Header()[k] = v
-	}
+	maps.Copy(w.Header(), f.header)
 	if f.status != 0 {
 		w.WriteHeader(f.status)
 		io.WriteString(w, `{"error":{"message":"slow down","type":"rate_limit"}}`)
@@ -407,5 +406,285 @@ func TestFractionalTimings(t *testing.T) {
 		r.Usage.PrefillMS == nil || *r.Usage.PrefillMS != 37 ||
 		r.Usage.DecodeMS == nil || *r.Usage.DecodeMS != 201 {
 		t.Fatalf("unexpected fractional timings: %+v", r.Usage)
+	}
+}
+
+// TestBaseURLNormalization: baseURL values ending in /v1 or /v1/ hit /v1/models and /v1/chat/completions rather than
+// /v1/v1/*, including behind a reverse-proxy path prefix, while a host literally named "v1" is preserved.
+func TestBaseURLNormalization(t *testing.T) {
+	for _, suffix := range []string{"", "/", "/v1", "/v1/"} {
+		f := &fake{streams: []string{textStream}}
+		ts := httptest.NewServer(f)
+		t.Cleanup(ts.Close)
+		c := New("openai@test", ts.URL+suffix, "k3y", ts.Client())
+		if _, err := c.Models(context.Background()); err != nil {
+			t.Fatalf("suffix %q Models: %v", suffix, err)
+		}
+		if _, err := c.Stream(context.Background(), simple(), nil); err != nil {
+			t.Fatalf("suffix %q Stream: %v", suffix, err)
+		}
+		if len(f.paths) != 2 || f.paths[0] != "/v1/models" || f.paths[1] != "/v1/chat/completions" {
+			t.Errorf("suffix %q hit paths %v, want [/v1/models /v1/chat/completions]", suffix, f.paths)
+		}
+	}
+
+	var subPaths []string
+	sub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		subPaths = append(subPaths, r.URL.Path)
+		io.WriteString(w, `{"object":"list","data":[{"id":"qwen"}]}`)
+	}))
+	t.Cleanup(sub.Close)
+	if _, err := New("openai@sub", sub.URL+"/proxy/v1/", "", sub.Client()).Models(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(subPaths) != 1 || subPaths[0] != "/proxy/v1/models" {
+		t.Fatalf("prefixed /v1/ hit %v, want [/proxy/v1/models]", subPaths)
+	}
+
+	if got := New("openai@host", "http://v1/", "", nil).baseURL; got != "http://v1" {
+		t.Errorf("host named v1 normalized to %q, want http://v1", got)
+	}
+}
+
+// TestInlineThinkTagsInContent: when a template emits <think>...</think> inside delta.content instead of
+// reasoning_content, thinking routes to a thinking block and thinking deltas without leaking raw tags into text.
+func TestInlineThinkTagsInContent(t *testing.T) {
+	t.Run("split across chunk boundaries", func(t *testing.T) {
+		s := sse(
+			`{"choices":[{"index":0,"delta":{"content":"<th"},"finish_reason":null}]}`,
+			`{"choices":[{"index":0,"delta":{"content":"ink>\nlook in "},"finish_reason":null}]}`,
+			`{"choices":[{"index":0,"delta":{"content":"a.go</th"},"finish_reason":null}]}`,
+			`{"choices":[{"index":0,"delta":{"content":"ink>\n\nIt is "},"finish_reason":null}]}`,
+			`{"choices":[{"index":0,"delta":{"content":"in a.go."},"finish_reason":"stop"}]}`,
+		)
+		var thinkDeltas, textDeltas strings.Builder
+		var textIdx []int
+		r, err := client(t, &fake{streams: []string{s}}).Stream(context.Background(), simple(), func(d server.Delta) {
+			switch d.Kind {
+			case "thinking":
+				if d.Index != 0 {
+					t.Errorf("thinking delta index = %d, want 0", d.Index)
+				}
+				thinkDeltas.WriteString(d.Text)
+			case "text":
+				textIdx = append(textIdx, d.Index)
+				textDeltas.WriteString(d.Text)
+			}
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(r.Content) != 2 || r.Content[0].Type != "thinking" || r.Content[0].Thinking != "look in a.go" ||
+			r.Content[1].Type != "text" || r.Content[1].Text != "It is in a.go." {
+			t.Fatalf("content = %+v", r.Content)
+		}
+		if thinkDeltas.String() != r.Content[0].Thinking || textDeltas.String() != r.Content[1].Text {
+			t.Fatalf("deltas thinking=%q text=%q did not match blocks %+v", thinkDeltas.String(), textDeltas.String(), r.Content)
+		}
+		for _, idx := range textIdx {
+			if idx != 1 {
+				t.Fatalf("text delta indices = %v, want all 1", textIdx)
+			}
+		}
+	})
+
+	t.Run("empty think block produces no thinking block", func(t *testing.T) {
+		s := sse(
+			`{"choices":[{"index":0,"delta":{"content":"<think>\n\n</think>\n\n"},"finish_reason":null}]}`,
+			`{"choices":[{"index":0,"delta":{"content":"It is in a.go."},"finish_reason":"stop"}]}`,
+		)
+		var kinds []string
+		var idx int
+		r, err := client(t, &fake{streams: []string{s}}).Stream(context.Background(), simple(), func(d server.Delta) {
+			kinds = append(kinds, d.Kind)
+			idx = d.Index
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(r.Content) != 1 || r.Content[0].Type != "text" || r.Content[0].Text != "It is in a.go." ||
+			strings.Join(kinds, ",") != "text" || idx != 0 {
+			t.Fatalf("content = %+v, kinds = %v, idx = %d", r.Content, kinds, idx)
+		}
+	})
+
+	t.Run("think before tool call leaves no blank text block", func(t *testing.T) {
+		s := sse(
+			`{"choices":[{"index":0,"delta":{"content":"<think>read a.go first</think>\n\n"},"finish_reason":null}]}`,
+			`{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"read","arguments":"{\"path\":\"a.go\"}"}}]},"finish_reason":"tool_calls"}]}`,
+		)
+		r, err := client(t, &fake{streams: []string{s}}).Stream(context.Background(), simple(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(r.Content) != 2 || r.Content[0].Type != "thinking" || r.Content[0].Thinking != "read a.go first" ||
+			r.Content[1].Type != "tool_use" || r.Content[1].Name != "read" {
+			t.Fatalf("content = %+v", r.Content)
+		}
+	})
+
+	t.Run("unclosed think on max_tokens stays in thinking", func(t *testing.T) {
+		s := sse(
+			`{"choices":[{"index":0,"delta":{"content":"<think>still thinking</th"},"finish_reason":"length"}]}`,
+		)
+		r, err := client(t, &fake{streams: []string{s}}).Stream(context.Background(), simple(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(r.Content) != 1 || r.Content[0].Type != "thinking" || r.Content[0].Thinking != "still thinking</th" {
+			t.Fatalf("content = %+v", r.Content)
+		}
+	})
+
+	t.Run("literal think tag inside normal text is preserved", func(t *testing.T) {
+		s := sse(
+			`{"choices":[{"index":0,"delta":{"content":"Parse <think>x</think> tags."},"finish_reason":"stop"}]}`,
+		)
+		r, err := client(t, &fake{streams: []string{s}}).Stream(context.Background(), simple(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(r.Content) != 1 || r.Content[0].Type != "text" || r.Content[0].Text != "Parse <think>x</think> tags." {
+			t.Fatalf("content = %+v", r.Content)
+		}
+	})
+
+	t.Run("chunk splitting invariance at 1-byte boundaries", func(t *testing.T) {
+		cases := []string{
+			"<think>\nlook in a.go\n</think>\n\nIt is in a.go.",
+			"<think>\n\n</think>\n\nIt is in a.go.",
+			"<think>  indented</think>  answer",
+			"<think>example</think>\n\n<think>literal answer</think>",
+			"<code>not think</code>",
+		}
+		for _, raw := range cases {
+			wholeJSON, _ := json.Marshal(raw)
+			whole := sse(`{"choices":[{"index":0,"delta":{"content":` + string(wholeJSON) + `},"finish_reason":"stop"}]}`)
+
+			var byteChunks []string
+			for i := range len(raw) {
+				bJSON, _ := json.Marshal(raw[i : i+1])
+				byteChunks = append(byteChunks, `{"choices":[{"index":0,"delta":{"content":`+string(bJSON)+`},"finish_reason":null}]}`)
+			}
+			byteChunks = append(byteChunks, `{"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`)
+			byByte := sse(byteChunks...)
+
+			var wThink, wText, bThink, bText strings.Builder
+			rWhole, err := client(t, &fake{streams: []string{whole}}).Stream(context.Background(), simple(), func(d server.Delta) {
+				if d.Kind == "thinking" {
+					wThink.WriteString(d.Text)
+				} else {
+					wText.WriteString(d.Text)
+				}
+			})
+			if err != nil {
+				t.Fatalf("%q whole: %v", raw, err)
+			}
+			rByte, err := client(t, &fake{streams: []string{byByte}}).Stream(context.Background(), simple(), func(d server.Delta) {
+				if d.Kind == "thinking" {
+					bThink.WriteString(d.Text)
+				} else {
+					bText.WriteString(d.Text)
+				}
+			})
+			if err != nil {
+				t.Fatalf("%q byte-by-byte: %v", raw, err)
+			}
+			g1, _ := json.Marshal(rWhole.Content)
+			g2, _ := json.Marshal(rByte.Content)
+			if string(g1) != string(g2) || wThink.String() != bThink.String() || wText.String() != bText.String() {
+				t.Fatalf("%q mismatch:\n whole=%s (think=%q text=%q)\n  byte=%s (think=%q text=%q)",
+					raw, g1, wThink.String(), wText.String(), g2, bThink.String(), bText.String())
+			}
+		}
+	})
+}
+
+// TestStreamOptionsFallbackOn400: a strict server rejecting stream_options with HTTP 400 is retried without
+// stream_options and remembered for subsequent calls (including WireBytes), while unrelated 400 errors are not retried.
+func TestStreamOptionsFallbackOn400(t *testing.T) {
+	var calls int
+	var lastBytes int
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		raw, _ := io.ReadAll(r.Body)
+		lastBytes = len(raw)
+		var body map[string]any
+		_ = json.Unmarshal(raw, &body)
+		if _, has := body["stream_options"]; has {
+			w.WriteHeader(http.StatusBadRequest)
+			io.WriteString(w, `{"error":{"message":"Unrecognized request argument supplied: stream_options","type":"invalid_request_error"}}`)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, textStream)
+	}))
+	t.Cleanup(ts.Close)
+
+	c := New("openai@strict", ts.URL, "", ts.Client())
+	r, err := c.Stream(context.Background(), simple(), nil)
+	if err != nil {
+		t.Fatalf("first Stream with stream_options fallback: %v", err)
+	}
+	if calls != 2 || len(r.Content) != 1 || r.Content[0].Text != "It is in a.go." {
+		t.Fatalf("calls=%d content=%+v", calls, r.Content)
+	}
+	wb, err := c.WireBytes(simple())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Stream(context.Background(), simple(), nil); err != nil {
+		t.Fatalf("second Stream: %v", err)
+	}
+	if calls != 3 || wb != lastBytes {
+		t.Fatalf("calls=%d (want 3, no extra 400), WireBytes=%d lastBytes=%d", calls, wb, lastBytes)
+	}
+
+	otherCalls := 0
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		otherCalls++
+		w.WriteHeader(http.StatusBadRequest)
+		io.WriteString(w, `{"error":{"message":"prompt is too long","type":"invalid_request_error"}}`)
+	}))
+	t.Cleanup(other.Close)
+	if _, err := New("openai@other", other.URL, "", other.Client()).Stream(context.Background(), simple(), nil); err == nil || otherCalls != 1 {
+		t.Fatalf("unrelated 400: err=%v calls=%d, want 1 call and error", err, otherCalls)
+	}
+}
+
+// TestTruncatedToolCallJSONMarshalsAndValidates: truncated JSON arguments from parseStream + MarkMalformed record a
+// malformed reason with a snippet preview, normalize Input to "{}", marshal into proto.AssistantMessage, and pass
+// server.Validate on the next turn.
+func TestTruncatedToolCallJSONMarshalsAndValidates(t *testing.T) {
+	truncated := sse(
+		`{"choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_trunc","type":"function","function":{"name":"read","arguments":"{\"path\":\"a.go"}}]},"finish_reason":"tool_calls"}]}`,
+	)
+	c := client(t, &fake{streams: []string{truncated}})
+	req := simple()
+	r, err := c.Stream(context.Background(), req, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	why := r.Malformed["call_trunc"]
+	if why == "" || !strings.Contains(why, "a.go") {
+		t.Fatalf("Malformed = %v; want call_trunc reason quoting truncated JSON", r.Malformed)
+	}
+	if len(r.Content) != 1 || string(r.Content[0].Input) != "{}" {
+		t.Fatalf("Content = %+v; want Input normalized to \"{}\"", r.Content)
+	}
+	if _, err := json.Marshal(proto.AssistantMessage{Request: 1, Content: r.Content, StopReason: r.StopReason}); err != nil {
+		t.Fatalf("json.Marshal(AssistantMessage): %v", err)
+	}
+	var conv server.Conversation
+	conv.Model, conv.MaxTokens, conv.Tools = "qwen", 64, req.Tools
+	_ = conv.BeginTurn("q", false)
+	if err := conv.AddResponse(r.Content); err != nil {
+		t.Fatal(err)
+	}
+	if err := conv.AnswerTools([]server.ToolResult{{ID: "call_trunc", Result: "error: malformed tool call: " + why, IsError: true}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := server.Validate(conv.Request()); err != nil {
+		t.Fatalf("server.Validate on follow-up request: %v", err)
 	}
 }
