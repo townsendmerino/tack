@@ -2,9 +2,7 @@ package loop
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -55,17 +53,19 @@ type verification struct {
 	nothing bool
 }
 
-// verifyState is a turn's record for the rule: the call number of its latest successful edit or write (0 for none),
-// its latest verification, how many times done has been refused, what the turn did to the tests, and what counts as a
-// verification in the workspace this turn (the session's resolved declared commands, the go.mod check made once).
+// verifyState is a turn's record for the rule: the call number of its latest successful non-documentation edit or write
+// (0 for none), its latest verification, how many times done has been refused, what the turn did to the tests, and what
+// counts as a verification in the workspace this turn.
 type verifyState struct {
-	change   int
-	last     *verification
-	refusals int
-	tests    testChanges
-	counted  verifiers
-	fix      string        // Config.FixTest
-	fixRun   *verification // the latest call that ran fix
+	change     int
+	changePath string
+	fixChange  int
+	last       *verification
+	refusals   int
+	tests      testChanges
+	counted    verifiers
+	fix        string        // Config.FixTest
+	fixRun     *verification // the latest call that ran fix
 }
 
 var exitStatusRe = regexp.MustCompile(`\[exit status (\d+)\]\n?$`)
@@ -75,7 +75,14 @@ func (v *verifyState) observe(call int, name string, input json.RawMessage, ran 
 	switch name {
 	case "edit", "write":
 		if !ran.IsError {
-			v.change = call
+			v.fixChange = call
+			var in struct {
+				Path string `json:"path"`
+			}
+			if json.Unmarshal(input, &in) != nil || !isDocPath(in.Path) {
+				v.change = call
+				v.changePath = in.Path
+			}
 		}
 	case "bash":
 		var in struct {
@@ -141,7 +148,7 @@ func (v *verifyState) refusal() string {
 	if v.counted.first != "" {
 		fmt.Fprintf(&b, "Run %s, this workspace's verification command, then call done.", v.counted.first)
 	} else {
-		b.WriteString(VerifyAdvice)
+		b.WriteString(workspaceAdvice(v.counted.root, v.changePath))
 	}
 	return b.String()
 }
@@ -160,19 +167,22 @@ func (v *verifyState) finish() string {
 }
 
 // verifiers is what counts as a verification in a workspace: its declared verification commands (Config.VerifyCommands)
-// as resolved once (resolveVerifiers), and whether the built-in list beside Go's counts (othersCount).
+// as resolved once (resolveVerifiers), and its workspace root for refusal advice.
 type verifiers struct {
 	declared []perms.Simple // the declared lines' simple commands that run a program, every argument literal
 	first    string         // the first declared line that has one: what a refusal of done asks for; "" for none
 	unusable []string       // the declared lines that have none, which can never count
-	others   bool
+	root     string
 }
 
 // resolveVerifiers resolves lines, the declared verification commands, as eng parses them in its workspace. A builtin in a
 // line (the cd in "cd web && make check") is where the program runs, not what verifies, and is left out; a line left
 // with nothing (a program not found, an argument that expands at run time) is unusable.
 func resolveVerifiers(eng *perms.Engine, lines []string) verifiers {
-	v := verifiers{others: othersCount(eng)}
+	v := verifiers{}
+	if eng != nil {
+		v.root = eng.Root
+	}
 	for _, line := range lines {
 		n := len(v.declared)
 		for _, s := range eng.Analyze(line) {
@@ -191,9 +201,9 @@ func resolveVerifiers(eng *perms.Engine, lines []string) verifiers {
 }
 
 // IsVerification reports whether command, as eng parses it, runs a verification in one of its simple commands: go build,
-// go vet or go test; another toolchain's build or test (otherVerification), in a workspace with no go.mod (othersCount);
-// or one of declared, the workspace's own verification command lines (declaredVerification), resolved now. Text that
-// only names them (echo go test) does not; without an engine nothing does.
+// go vet or go test; another toolchain's build or test (otherVerification); or one of declared, the workspace's own
+// verification command lines (declaredVerification), resolved now. Text that only names them (echo go test) does not;
+// without an engine nothing does.
 func IsVerification(eng *perms.Engine, declared []string, command string) bool {
 	if eng == nil {
 		return false
@@ -208,7 +218,7 @@ func (v verifiers) counts(eng *perms.Engine, command string) bool {
 		return false
 	}
 	for _, s := range eng.Analyze(command) {
-		if isGoVerification(s) || v.others && otherVerification(s) || declaredVerification(s, v.declared) {
+		if isGoVerification(s) || otherVerification(s) || declaredVerification(s, v.declared) {
 			return true
 		}
 	}
@@ -243,23 +253,91 @@ func declaredVerification(s perms.Simple, ds []perms.Simple) bool {
 // is never read, rather than indexed out of range.
 func wellFormed(s perms.Simple) bool { return len(s.Literal) == len(s.Args) }
 
-// othersCount reports whether otherVerification's list counts in eng's workspace: only when it has no go.mod at its
-// root. In a Go workspace a verification is Go's or a declared one, as it was before the list, so a registered arm (a
-// Go repository) reads as it did.
-func othersCount(eng *perms.Engine) bool {
-	_, err := os.Stat(filepath.Join(eng.Root, "go.mod"))
-	return errors.Is(err, fs.ErrNotExist)
+// isDocPath reports whether p is a pure documentation file (.md, .rst, .adoc, or a .txt file that is not a build or
+// dependency manifest) whose edits require no code build to finish.
+func isDocPath(p string) bool {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return false
+	}
+	base := strings.ToLower(filepath.Base(p))
+	switch strings.ToLower(filepath.Ext(base)) {
+	case ".md", ".rst", ".adoc":
+		return true
+	case ".txt":
+		if base == "cmakelists.txt" || strings.HasPrefix(base, "requirements") || strings.HasPrefix(base, "constraints") {
+			return false
+		}
+		return true
+	}
+	return false
+}
+
+// workspaceAdvice returns the verification guidance for root when no custom [[verify]] command is declared.
+func workspaceAdvice(root, changePath string) string {
+	if root == "" {
+		return VerifyAdvice
+	}
+	has := func(name string) bool {
+		_, err := os.Stat(filepath.Join(root, name))
+		return err == nil
+	}
+	const (
+		rustAdvice    = "Run cargo test or cargo build, then call done."
+		pyAdvice      = "Run pytest, then call done."
+		nodeAdvice    = "Run npm test, then call done."
+		swiftAdvice   = "Run swift test or swift build, then call done."
+		unknownAdvice = "Run this workspace's build or test command, or call done again if it has none."
+	)
+	hasGo := has("go.mod")
+	hasRust := has("Cargo.toml")
+	hasPy := has("pyproject.toml") || has("pytest.ini") || has("setup.py")
+	hasNode := has("package.json")
+	hasSwift := has("Package.swift")
+	switch strings.ToLower(filepath.Ext(changePath)) {
+	case ".go":
+		if hasGo || (!hasRust && !hasPy && !hasNode && !hasSwift) {
+			return VerifyAdvice
+		}
+	case ".rs":
+		if hasRust {
+			return rustAdvice
+		}
+	case ".py":
+		if hasPy {
+			return pyAdvice
+		}
+	case ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs":
+		if hasNode {
+			return nodeAdvice
+		}
+	case ".swift":
+		if hasSwift {
+			return swiftAdvice
+		}
+	}
+	switch {
+	case hasGo:
+		return VerifyAdvice
+	case hasRust:
+		return rustAdvice
+	case hasPy:
+		return pyAdvice
+	case hasNode:
+		return nodeAdvice
+	case hasSwift:
+		return swiftAdvice
+	}
+	return unknownAdvice
 }
 
 // pythonName matches a Python interpreter's name: python, python3, python3.12.
 var pythonName = regexp.MustCompile(`^python(\d+(\.\d+)?)?$`)
 
-// otherVerification reports whether s runs one of the short built-in list of builds and tests beside Go's: pytest
-// (python -m pytest too), npm test and pnpm test (and their run test), cargo build and cargo test, and make test. The
-// program is read by the name it was written as, since a package manager's resolved path is often a script under
-// another name. Only the arguments up to the first that expands at run time are read. It reads flags conservatively: a
-// valued flag it does not list (npm --workspace web test, make -l 4 test) is taken for a positional, and the command
-// does not count, which errs toward claiming less.
+// otherVerification reports whether s runs one of the built-in builds or tests beside Go's: pytest (directly, via
+// python -m pytest, uv run pytest or poetry run pytest), npm/pnpm/yarn/bun test and run test|build|check|typecheck,
+// cargo build|test|check, swift build|test, and make test|check|build. Only arguments up to the first run-time
+// expansion are read, and unknown valued flags err toward not counting.
 func otherVerification(s perms.Simple) bool {
 	if s.Program == "" || !wellFormed(s) {
 		return false
@@ -272,28 +350,67 @@ func otherVerification(s perms.Simple) bool {
 	case name == "pytest" || name == "py.test":
 		return true
 	case pythonName.MatchString(name):
-		for i, a := range args { // python [flags] -m pytest
-			if a == "-m" {
-				return i+1 < len(args) && args[i+1] == "pytest"
-			}
-			if !strings.HasPrefix(a, "-") {
-				return false
-			}
+		return runsPythonPytest(args)
+	case name == "uv":
+		pos := positionals(args, "--directory", "--project", "--python", "-p")
+		return len(pos) > 1 && pos[0] == "run" && runsWrappedPytest(pos[1:])
+	case name == "poetry":
+		pos := positionals(args, "-C", "--directory")
+		return len(pos) > 1 && pos[0] == "run" && runsWrappedPytest(pos[1:])
+	case name == "npm" || name == "pnpm" || name == "yarn" || name == "bun":
+		pos := positionals(args, "--prefix", "-C", "--dir", "--filter", "--cwd")
+		if len(pos) == 0 {
+			return false
 		}
-	case name == "npm" || name == "pnpm":
-		pos := positionals(args, "--prefix", "-C", "--dir", "--filter")
-		return len(pos) > 0 && (pos[0] == "test" || name == "npm" && pos[0] == "t") ||
-			len(pos) > 1 && (pos[0] == "run" || pos[0] == "run-script") && pos[1] == "test"
+		if pos[0] == "test" || (name == "npm" && pos[0] == "t") {
+			return true
+		}
+		if (name == "pnpm" || name == "yarn" || name == "bun") && isJSVerifyScript(pos[0]) {
+			return true
+		}
+		return len(pos) > 1 && (pos[0] == "run" || (name == "npm" || name == "pnpm") && pos[0] == "run-script") &&
+			isJSVerifyScript(pos[1])
 	case name == "cargo":
-		pos := positionals(args, "-C", "--config", "-Z")
-		if len(pos) > 0 && strings.HasPrefix(pos[0], "+") { // cargo +nightly test
+		pos := positionals(args, "-C", "--config", "-Z", "--manifest-path", "--target", "--package", "-p")
+		if len(pos) > 0 && strings.HasPrefix(pos[0], "+") {
 			pos = pos[1:]
 		}
-		return len(pos) > 0 && (pos[0] == "build" || pos[0] == "test")
+		return len(pos) > 0 && (pos[0] == "build" || pos[0] == "test" || pos[0] == "check")
+	case name == "swift":
+		pos := positionals(args, "--package-path", "--scratch-path", "-c", "--configuration")
+		return len(pos) > 0 && (pos[0] == "test" || pos[0] == "build")
 	case name == "make" || name == "gmake":
-		return slices.Contains(positionals(args, "-C", "-f", "-I", "-o", "-W", "--directory", "--file", "--makefile"), "test")
+		targets := positionals(args, "-C", "-f", "-I", "-o", "-W", "--directory", "--file", "--makefile")
+		return slices.Contains(targets, "test") || slices.Contains(targets, "check") || slices.Contains(targets, "build")
 	}
 	return false
+}
+
+func runsPythonPytest(args []string) bool {
+	for i, a := range args {
+		if a == "-m" {
+			return i+1 < len(args) && args[i+1] == "pytest"
+		}
+		if !strings.HasPrefix(a, "-") {
+			return false
+		}
+	}
+	return false
+}
+
+func runsWrappedPytest(pos []string) bool {
+	if len(pos) == 0 {
+		return false
+	}
+	base := filepath.Base(pos[0])
+	if base == "pytest" || base == "py.test" {
+		return true
+	}
+	return pythonName.MatchString(base) && runsPythonPytest(pos[1:])
+}
+
+func isJSVerifyScript(script string) bool {
+	return script == "test" || script == "build" || script == "check" || script == "typecheck"
 }
 
 // positionals is args without its flags: an argument starting with - is a flag, and one of valued, written apart from its
@@ -339,7 +456,7 @@ func readableGoTest(eng *perms.Engine, v verifiers, command string) bool {
 		if sub, _ := goSubcommand(s); sub == "build" || sub == "vet" {
 			return false
 		}
-		if sub, _ := goSubcommand(s); sub != "test" && (v.others && otherVerification(s) || declaredVerification(s, v.declared)) {
+		if sub, _ := goSubcommand(s); sub != "test" && (otherVerification(s) || declaredVerification(s, v.declared)) {
 			return false
 		}
 	}
@@ -374,16 +491,21 @@ func (v *verifyState) refuses(verifyDone bool) bool {
 	return verifyDone && !v.verified()
 }
 
+func (v *verifyState) latestFixChange() int {
+	return max(v.fixChange, v.change)
+}
+
 // fixVerified reports whether the named test has run since the latest change (true when nothing has changed).
 func (v *verifyState) fixVerified() bool {
-	return v.change == 0 || v.fixRun != nil && v.fixRun.call > v.change
+	c := v.latestFixChange()
+	return c == 0 || v.fixRun != nil && v.fixRun.call > c
 }
 
 // fixRefusal is done's answer in a fix task when the named test has not run since the change: the call that made it,
 // the test's latest run before it, if any, and what to do.
 func (v *verifyState) fixRefusal() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s your change at call %d.", FixRefusal, v.change)
+	fmt.Fprintf(&b, "%s your change at call %d.", FixRefusal, v.latestFixChange())
 	if l := v.fixRun; l != nil {
 		status := fmt.Sprintf("exited %d", l.exit)
 		if l.exit < 0 {
@@ -400,7 +522,7 @@ func (v *verifyState) fixRefusal() string {
 // fixFinish is done's answer in a fix task when it ends the turn.
 func (v *verifyState) fixFinish() string {
 	switch {
-	case v.fixRun == nil || v.fixRun.call < v.change:
+	case v.fixRun == nil || v.fixRun.call < v.latestFixChange():
 		return DoneFixNotRun
 	case v.fixRun.exit == 0:
 		return DoneFixPassed

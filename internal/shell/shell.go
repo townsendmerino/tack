@@ -172,6 +172,9 @@ func (s *Session) run(ctx context.Context, command string, timeout time.Duration
 	// The child, and so every command, starts with the short environment (perms.CommandEnv), not tack's; s.Env is tack's own
 	// additions for the sandbox.
 	env := append(perms.CommandEnv(os.Environ(), s.Engine.EnvExtra), s.Env...)
+	if s.Engine.Sandboxed {
+		env = perms.SandboxCacheEnv(env)
+	}
 	if s.EnvFor != nil {
 		req.EnvAfter = s.EnvFor(s.state.Dir, func(name string) string {
 			if v, ok := s.state.Env[name]; ok {

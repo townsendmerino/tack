@@ -44,6 +44,10 @@ func (fakeShell) Run(_ context.Context, cmd string, timeout time.Duration) (shel
 		return shell.Result{}, nil
 	case "timeout":
 		return shell.Result{Output: timeout.String()}, nil
+	case "netdeny":
+		return shell.Result{Output: "listen tcp 127.0.0.1:0: bind: operation not permitted\n", Exit: 1}, nil
+	case "fsdeny":
+		return shell.Result{Output: "touch: /Users/owner/.npm/lock: Operation not permitted\n", Exit: 1}, nil
 	}
 	return shell.Result{Output: "ran " + cmd + "\n"}, nil
 }
@@ -289,6 +293,27 @@ func TestSetsByOption(t *testing.T) {
 	}
 	if got := names(full(memBlobs{}, nil)); got != "search,read,glob,grep,edit,write,bash,read_output,todo,ask_user" {
 		t.Fatalf("full set: %s", got)
+	}
+	if got := names(New(Options{Todos: true})); got != "read,glob,grep,todo" {
+		t.Fatalf("Todos without Plan: %s, want read,glob,grep,todo", got)
+	}
+}
+
+func TestBashAppendsSandboxNoteOnSeatbeltDenials(t *testing.T) {
+	ws := workspace(t)
+	s := full(memBlobs{}, nil)
+	netRes := call(t, s, ws, "bash", `{"command":"netdeny"}`)
+	if !netRes.IsError || !strings.Contains(netRes.Text, "[tack sandbox note:") || !strings.Contains(netRes.Text, "127.0.0.1") ||
+		!strings.HasSuffix(netRes.Text, "[exit status 1]\n") {
+		t.Errorf("netdeny: %q", netRes.Text)
+	}
+	fsRes := call(t, s, ws, "bash", `{"command":"fsdeny"}`)
+	if !fsRes.IsError || !strings.Contains(fsRes.Text, "[tack sandbox note:") || !strings.HasSuffix(fsRes.Text, "[exit status 1]\n") {
+		t.Errorf("fsdeny: %q", fsRes.Text)
+	}
+	plain := call(t, s, ws, "bash", `{"command":"fail"}`)
+	if strings.Contains(plain.Text, "[tack sandbox note:") {
+		t.Errorf("ordinary failure got a sandbox note: %q", plain.Text)
 	}
 }
 

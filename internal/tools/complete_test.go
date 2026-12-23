@@ -264,3 +264,25 @@ func TestCompleteFixtureMatchesTheCompleter(t *testing.T) {
 		t.Errorf("fixture %q; the Completer returns %q", want, have)
 	}
 }
+
+func TestCompleteRanksExactAndPrefixBasenameAheadOfSubsequence(t *testing.T) {
+	c := completeTree(t,
+		"x/my_api_init.go",
+		"cmd/server/main_test.go",
+		"cmd/server/main.go",
+		"deep/nested/folder/main",
+	)
+	got, err := c.Complete("main", 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"deep/nested/folder/main",
+		"cmd/server/main.go",
+		"cmd/server/main_test.go",
+		"x/my_api_init.go",
+	}
+	if !slices.Equal(paths(got), want) {
+		t.Errorf("Complete(\"main\") = %q, want %q", paths(got), want)
+	}
+}

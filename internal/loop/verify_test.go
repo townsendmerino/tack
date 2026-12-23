@@ -169,11 +169,10 @@ func TestVerifyNothingOnlyGoTest(t *testing.T) {
 	}
 }
 
-// TestBuiltinsOnlyOutsideGo: the built-in list beside Go's counts only in a workspace with no go.mod at its root. In a Go
-// workspace only Go's commands and the declared ones count, as before the list existed, so a registered arm (a Go
-// repository) reads as it did.
-func TestBuiltinsOnlyOutsideGo(t *testing.T) {
-	bin := fakeTools(t, "make", "pytest", "just")
+// TestBuiltinsCountInPolyglotGoWorkspaces: built-in verifications for other toolchains also count when a root go.mod
+// exists, so polyglot repositories can verify non-Go changes without custom [[verify]] rules.
+func TestBuiltinsCountInPolyglotGoWorkspaces(t *testing.T) {
+	bin := fakeTools(t, "make", "pytest", "npm", "pnpm", "yarn", "bun", "uv", "poetry", "cargo", "swift", "just")
 	path := bin + string(os.PathListSeparator) + os.Getenv("PATH")
 	goRoot, otherRoot := t.TempDir(), t.TempDir()
 	mustDo(t, os.WriteFile(filepath.Join(goRoot, "go.mod"), []byte("module m\n"), 0o644))
@@ -183,28 +182,35 @@ func TestBuiltinsOnlyOutsideGo(t *testing.T) {
 		cmd  string
 		want bool
 	}{
-		{goRoot, "make test", false},
-		{goRoot, "pytest", false},
+		{goRoot, "make test", true},
+		{goRoot, "make check", true},
+		{goRoot, "make build", true},
+		{goRoot, "pytest", true},
+		{goRoot, "uv run pytest", true},
+		{goRoot, "poetry run pytest -q", true},
+		{goRoot, "npm test", true},
+		{goRoot, "npm run build", true},
+		{goRoot, "npm run typecheck", true},
+		{goRoot, "pnpm run check", true},
+		{goRoot, "yarn test", true},
+		{goRoot, "yarn typecheck", true},
+		{goRoot, "bun test", true},
+		{goRoot, "bun run build", true},
+		{goRoot, "cargo check", true},
+		{goRoot, "swift test", true},
 		{goRoot, "go test ./...", true},
 		{goRoot, "just verify", true},
 		{otherRoot, "make test", true},
 		{otherRoot, "pytest", true},
 		{otherRoot, "just verify", true},
+		{goRoot, "npm install", false},
+		{goRoot, "uv pip install x", false},
+		{goRoot, "swift repl", false},
 	} {
 		eng := &perms.Engine{Root: c.root, Sandboxed: true, Path: path}
 		if got := IsVerification(eng, declared, c.cmd); got != c.want {
 			t.Errorf("%q with go.mod %v: %v, want %v", c.cmd, c.root == goRoot, got, c.want)
 		}
-	}
-	// "Ran nothing" in a Go workspace is Go's, read through observe: a make test beside the go test does not count, so
-	// it does not hide what the test run said.
-	eng := &perms.Engine{Root: goRoot, Sandboxed: true, Path: path}
-	v := verifyState{counted: resolveVerifiers(eng, nil)}
-	v.observe(1, "edit", nil, tools.Result{}, eng)
-	in, _ := json.Marshal(map[string]string{"command": "go test ./... && make test"})
-	v.observe(2, "bash", in, tools.Result{Text: "?   \tx\t[no test files]\n"}, eng)
-	if v.last == nil || !v.last.nothing {
-		t.Errorf("in a Go workspace, make test beside go test hid what the test run said: %+v", v.last)
 	}
 }
 
@@ -235,5 +241,69 @@ func TestNewResolvesDeclaredOnce(t *testing.T) {
 	}
 	if New(Config{Perms: eng, Tools: tools.New(tools.Options{})}).cfg.Notices != nil {
 		t.Error("notices with nothing declared")
+	}
+}
+
+func TestVerifyAdviceMatchesWorkspaceMarkers(t *testing.T) {
+	cases := []struct {
+		marker string
+		edit   string
+		want   string
+	}{
+		{"Cargo.toml", "src/lib.rs", "cargo test"},
+		{"pyproject.toml", "app.py", "pytest"},
+		{"pytest.ini", "test_app.py", "pytest"},
+		{"package.json", "index.ts", "npm test"},
+		{"go.mod", "main.go", VerifyAdvice},
+		{"", "script.rb", "call done again"},
+	}
+	for _, tc := range cases {
+		root := t.TempDir()
+		if tc.marker != "" {
+			mustDo(t, os.WriteFile(filepath.Join(root, tc.marker), []byte("x\n"), 0o644))
+		}
+		eng := &perms.Engine{Root: root, Sandboxed: true, Path: os.Getenv("PATH")}
+		v := verifyState{counted: resolveVerifiers(eng, nil)}
+		in, _ := json.Marshal(map[string]string{"path": tc.edit})
+		v.observe(1, "edit", in, tools.Result{}, eng)
+		got := v.refusal()
+		if !strings.Contains(got, tc.want) {
+			t.Errorf("marker %q, edit %q: refusal %q lacks %q", tc.marker, tc.edit, got, tc.want)
+		}
+		if tc.marker != "go.mod" && strings.Contains(got, "go build ./...") {
+			t.Errorf("marker %q, edit %q: refusal gave Go-only advice: %q", tc.marker, tc.edit, got)
+		}
+	}
+}
+
+func TestVerifyDoneAllowsPureDocumentationEdits(t *testing.T) {
+	root := t.TempDir()
+	mustDo(t, os.WriteFile(filepath.Join(root, "go.mod"), []byte("module m\n"), 0o644))
+	eng := &perms.Engine{Root: root, Sandboxed: true, Path: os.Getenv("PATH")}
+	for _, doc := range []string{"README.md", "docs/notes.txt", "CHANGELOG.rst", "manual.adoc"} {
+		v := verifyState{counted: resolveVerifiers(eng, nil)}
+		in, _ := json.Marshal(map[string]string{"path": doc})
+		v.observe(1, "edit", in, tools.Result{}, eng)
+		if v.refuses(true) || v.finish() != "done" {
+			t.Errorf("pure doc edit %q: refuses=%v, finish=%q", doc, v.refuses(true), v.finish())
+		}
+	}
+	// Mixed code + doc edit without verification still refuses.
+	v := verifyState{counted: resolveVerifiers(eng, nil)}
+	codeIn, _ := json.Marshal(map[string]string{"path": "pkg/a.go"})
+	docIn, _ := json.Marshal(map[string]string{"path": "README.md"})
+	v.observe(1, "edit", codeIn, tools.Result{}, eng)
+	v.observe(2, "write", docIn, tools.Result{}, eng)
+	if !v.refuses(true) {
+		t.Error("code edit followed by doc edit did not refuse done")
+	}
+	// Build/dependency .txt files still require verification.
+	for _, buildTxt := range []string{"CMakeLists.txt", "requirements.txt"} {
+		vb := verifyState{counted: resolveVerifiers(eng, nil)}
+		in, _ := json.Marshal(map[string]string{"path": buildTxt})
+		vb.observe(1, "edit", in, tools.Result{}, eng)
+		if !vb.refuses(true) {
+			t.Errorf("%q was exempted as pure documentation", buildTxt)
+		}
 	}
 }

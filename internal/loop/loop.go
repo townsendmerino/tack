@@ -279,11 +279,13 @@ func New(cfg Config) *Session {
 	return s
 }
 
-// turnVerifiers is what counts as a verification this turn: the declared commands as New resolved them, and the go.mod
-// check made now, once.
+// turnVerifiers is what counts as a verification this turn: the declared commands as New resolved them, and the
+// workspace root for refusal advice.
 func (s *Session) turnVerifiers() verifiers {
 	v := s.declared
-	v.others = s.cfg.Perms != nil && othersCount(s.cfg.Perms)
+	if s.cfg.Perms != nil {
+		v.root = s.cfg.Perms.Root
+	}
 	return v
 }
 
@@ -1098,9 +1100,14 @@ func (s *Session) runTool(ctx context.Context, b proto.ModelBlock, callSeq int64
 	note, short, stored := "", "", "" // short is the note without its prose: what is kept when the note itself is too long
 	if r.Outputs != "" && s.cfg.Blobs != nil {
 		if h, err := s.cfg.Blobs.Put([]byte(escapeControl(r.Outputs))); err == nil {
-			stored = h
-			note = fmt.Sprintf("\n\n[tack: the script made %d calls; read_output with handle %q pages their whole outputs]", r.Calls, h)
-			short = fmt.Sprintf("\n\n[tack: outputs: read_output %q]", h)
+			if _, ok := s.cfg.Tools.Get("read_output"); ok {
+				stored = h
+				note = fmt.Sprintf("\n\n[tack: the script made %d calls; read_output with handle %q pages their whole outputs]", r.Calls, h)
+				short = fmt.Sprintf("\n\n[tack: outputs: read_output %q]", h)
+			} else {
+				note = fmt.Sprintf("\n\n[tack: the script made %d calls]", r.Calls)
+				short = fmt.Sprintf("\n\n[tack: %d calls]", r.Calls)
+			}
 		} else {
 			// A store that fails loses the outputs, not the session: the call's own result stands. The model is told only
 			// that they were not stored; the store's error, which names its path, goes to the log.

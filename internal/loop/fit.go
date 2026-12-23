@@ -2,6 +2,7 @@ package loop
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -118,18 +119,20 @@ func lineCount(s string) int {
 	return n
 }
 
-// nearWindowShare is the share of the window, in percent, past which a request's estimated prompt is counted exactly
-// before it is sent (overWindow).
+// nearWindowShare is the share of the window, in percent, past which a request's estimated prompt is counted before it
+// is sent (overWindow).
 const nearWindowShare = 90
+
+// noCountBytesPerToken is the conservative bytes-per-token ceiling used when a server has no token-counting endpoint
+// (such as an OpenAI-compatible server): above typical prose and code rates so requests that fit are not cut off,
+// while requests clearly past the window end as window_full before overflowing the server.
+const noCountBytesPerToken = 4.5
 
 // overWindow says whether a request of reqBytes JSON bytes is over window w, so the server would refuse it as too long
 // (design review §5.3). Its prompt is first estimated as the last reported prompt (winPrompt) plus the bytes the request
-// has grown by since (winBytes), taken at fitMinRate: dense output, code or numbers, runs well under the average rate
-// of a request that is mostly prose and schemas, and the low rate makes the estimate high, so the trigger errs early.
-// A request smaller than the last (after a compaction) is estimated at the last prompt. Only an estimate past
-// nearWindowShare of w is asked of the server's count_tokens, and only that count decides: an estimate never ends a
-// turn, and erring early costs a count, not a request. With no reported prompt yet, or when the count fails, the
-// request goes out as it always has; the caller checks ctx after.
+// has grown by since (winBytes), taken at fitMinRate so the trigger errs early. Only an estimate past nearWindowShare of
+// w asks the server's count_tokens. When count_tokens succeeds, only that count decides; when the server has no count
+// endpoint, a conservative estimated floor at noCountBytesPerToken guards against clearly over-window requests.
 func (s *Session) overWindow(ctx context.Context, srv server.Server, w, reqBytes int) bool {
 	if s.winPrompt <= 0 || s.winBytes <= 0 || reqBytes <= 0 {
 		return false
@@ -139,7 +142,28 @@ func (s *Session) overWindow(ctx context.Context, srv server.Server, w, reqBytes
 		return false
 	}
 	n, err := srv.CountTokens(ctx, s.conv.Request())
-	return err == nil && n > w
+	if err == nil {
+		return n > w
+	}
+	if ctx.Err() != nil || !noCountEndpoint(err) {
+		return false
+	}
+	floor := float64(s.winPrompt) + float64(reqBytes-s.winBytes)/noCountBytesPerToken
+	if reqBytes < s.winBytes {
+		floor = float64(s.winPrompt) * float64(reqBytes) / float64(s.winBytes)
+	}
+	return int(floor) > w
+}
+
+func noCountEndpoint(err error) bool {
+	if err == nil {
+		return false
+	}
+	if se, ok := errors.AsType[*server.Error](err); ok {
+		return se.Status == 404 || se.Status == 405 || se.Status == 501
+	}
+	low := strings.ToLower(err.Error())
+	return strings.Contains(low, "no endpoint to count tokens") || strings.Contains(low, "no count")
 }
 
 // promptEstimate is the next request's prompt in tokens, from its JSON size reqBytes, for request.sent's display, from

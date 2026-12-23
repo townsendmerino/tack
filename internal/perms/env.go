@@ -3,6 +3,7 @@ package perms
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 )
@@ -129,4 +130,47 @@ func CheckExtraEnv(names []string) error {
 		}
 	}
 	return nil
+}
+
+// sandboxCaches are default writable cache variables placed inside TMPDIR for sandboxed commands so toolchains do not
+// fail writing ~/Library/Caches or ~/.npm.
+var sandboxCaches = [][2]string{
+	{"NPM_CONFIG_CACHE", "npm-cache"},
+	{"UV_CACHE_DIR", "uv-cache"},
+	{"PYTHONPYCACHEPREFIX", "pycache"},
+	{"PIP_CACHE_DIR", "pip-cache"},
+	{"RUFF_CACHE_DIR", "ruff-cache"},
+}
+
+// SandboxCacheEnv ensures default writable toolchain cache directories inside TMPDIR for sandboxed commands, keeping
+// any value already rooted inside TMPDIR.
+func SandboxCacheEnv(env []string) []string {
+	tmp := lastEnvValue(env, "TMPDIR")
+	if tmp == "" || !filepath.IsAbs(tmp) {
+		return env
+	}
+	cleanTmp := filepath.Clean(tmp)
+	out := make([]string, len(env), len(env)+len(sandboxCaches))
+	copy(out, env)
+	for _, c := range sandboxCaches {
+		cur := lastEnvValue(out, c[0])
+		if cur != "" && filepath.IsAbs(cur) {
+			cleanCur := filepath.Clean(cur)
+			if cleanCur == cleanTmp || strings.HasPrefix(cleanCur, cleanTmp+string(filepath.Separator)) {
+				continue
+			}
+		}
+		out = append(out, c[0]+"="+filepath.Join(cleanTmp, c[1]))
+	}
+	return out
+}
+
+func lastEnvValue(env []string, name string) string {
+	val := ""
+	for _, kv := range env {
+		if k, v, ok := strings.Cut(kv, "="); ok && k == name {
+			val = v
+		}
+	}
+	return val
 }

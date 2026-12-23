@@ -572,3 +572,66 @@ echo OK-linked-wt`
 		})
 	}
 }
+
+// TestToolchainReadsKeepCredentialsDenied: installed toolchain trees (~/.cargo/registry, ~/.rustup, nvm's ../lib) are
+// readable through ReadPaths, while ~/.cargo/credentials.toml, ~/.cargo/credentials, ~/.npmrc and ~/.pypirc remain
+// unreadable under SecSecrets even if ~/.cargo itself is added to Config.Read.
+func TestToolchainReadsKeepCredentialsDenied(t *testing.T) {
+	f := setup(t)
+	write := func(p, body string) {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	crateSrc := filepath.Join(f.home, ".cargo", "registry", "src", "crate.rs")
+	rustupCfg := filepath.Join(f.home, ".rustup", "settings.toml")
+	nvmBin := filepath.Join(f.home, ".nvm", "versions", "node", "v22.0.0", "bin")
+	nvmLib := filepath.Join(f.home, ".nvm", "versions", "node", "v22.0.0", "lib", "node_modules", "npm", "index.js")
+	if err := os.MkdirAll(nvmBin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write(crateSrc, "READABLE-cargo-registry\n")
+	write(rustupCfg, "READABLE-rustup\n")
+	write(nvmLib, "READABLE-nvm-lib\n")
+
+	cargoCredToml := filepath.Join(f.home, ".cargo", "credentials.toml")
+	cargoCred := filepath.Join(f.home, ".cargo", "credentials")
+	npmrc := filepath.Join(f.home, ".npmrc")
+	pypirc := filepath.Join(f.home, ".pypirc")
+	write(cargoCredToml, "token = \"SECRET=cargo-toml\"\n")
+	write(cargoCred, "token = \"SECRET=cargo-plain\"\n")
+	write(npmrc, "//registry.npmjs.org/:_authToken=SECRET=npmrc\n")
+	write(pypirc, "password = SECRET=pypirc\n")
+
+	f.env = append(f.env, "PATH="+nvmBin+string(filepath.ListSeparator)+os.Getenv("PATH"))
+	f.cfg.Read = ReadPaths(f.env, "", f.home)
+
+	for _, okCase := range []struct{ path, mark string }{
+		{crateSrc, "READABLE-cargo-registry"},
+		{rustupCfg, "READABLE-rustup"},
+		{nvmLib, "READABLE-nvm-lib"},
+	} {
+		if out := f.run(&f.cfg, `cat "`+okCase.path+`"`); !strings.Contains(out, okCase.mark) {
+			t.Errorf("reading %s inside sandbox: %q, want %q", okCase.path, out, okCase.mark)
+		}
+	}
+
+	// Even when ~/.cargo whole is in Read, SecSecrets keeps credentials unreadable.
+	wide := f.cfg
+	wide.Read = append(slices.Clone(f.cfg.Read), filepath.Join(f.home, ".cargo"))
+	for _, secret := range []struct{ path, mark string }{
+		{cargoCredToml, "SECRET=cargo-toml"},
+		{cargoCred, "SECRET=cargo-plain"},
+		{npmrc, "SECRET=npmrc"},
+		{pypirc, "SECRET=pypirc"},
+	} {
+		for _, cfg := range []*Config{&f.cfg, &wide} {
+			if out := f.run(cfg, `cat "`+secret.path+`"`); strings.Contains(out, secret.mark) {
+				t.Errorf("profile let command read %s: %q", secret.path, out)
+			}
+		}
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -390,5 +391,53 @@ func TestMovingToAutoNeedsTheOwnersConfirmation(t *testing.T) {
 	}
 	if got := modeChanges(t, f, id); len(got) == 0 || got[len(got)-1].Mode != proto.ModeAuto {
 		t.Errorf("mode.changed %+v", got)
+	}
+}
+
+// TestSetModeFromPlanEmitsKitNotice: leaving plan mode after turn 1 surfaces a non-empty EditKit.Notice once instead of
+// dropping it because the session was already prompted.
+func TestSetModeFromPlanEmitsKitNotice(t *testing.T) {
+	const wantNote = "GOWORK=off: go.work outside the workspace"
+	f := newFixture(t, goinfertest.Says("planned"), goinfertest.Says("applied"), goinfertest.Says("again"))
+	withKit(f)
+	baseEdit := f.core.opt.Edit
+	f.core.opt.Edit = func(root string, group sandbox.Target) (EditKit, error) {
+		kit, err := baseEdit(root, group)
+		kit.Notice = wantNote
+		return kit, err
+	}
+	cl, events, _ := f.privileged(t)
+	ws := gitWorkspace(t, "")
+	id, err := f.sessionIn(t, ws, proto.ModePlan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cl.Call(proto.MethodSessionSubscribe, proto.SessionSubscribeParams{Session: id}, nil); err != nil {
+		t.Fatal(err)
+	}
+	turn(t, cl, events, id, "plan it")
+	f.waitTurnFreed(t, id)
+	if _, err := setMode(cl, id, proto.ModeEdits); err != nil {
+		t.Fatal(err)
+	}
+	second := turn(t, cl, events, id, "carry it out")
+	if got := notices(second); !slices.Equal(got, []string{wantNote}) {
+		t.Errorf("live notices after leaving plan = %q, want [%q]", got, wantNote)
+	}
+	f.waitTurnFreed(t, id)
+	// Toggling back to plan and into ask does not repeat the same notice.
+	if _, err := setMode(cl, id, proto.ModePlan); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := setMode(cl, id, proto.ModeAsk); err != nil {
+		t.Fatal(err)
+	}
+	turn(t, cl, events, id, "once more")
+	all, err := f.core.opt.Store.Events(id, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := notices(all); !slices.Equal(got, []string{wantNote}) {
+		t.Errorf("persisted notices = %q, want [%q] once", got, wantNote)
 	}
 }
