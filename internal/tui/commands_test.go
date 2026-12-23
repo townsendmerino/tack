@@ -128,7 +128,7 @@ func TestEveryKeyInTheTableDoesWhatItSays(t *testing.T) {
 						a.histPos = 1
 						a.input = []rune("first")
 					}
-				} else if c.Name != "commands" && c.Name != "paths" && c.Name != "focus-transcript" {
+				} else if c.Name != "commands" && c.Name != "paths" && c.Name != "focus-transcript" && c.Name != "quit" {
 					typed(a, "hi")
 				}
 				a.Screen.Scroll = 10
@@ -199,7 +199,7 @@ func TestThePopupFitsTheWidth(t *testing.T) {
 	a, _ := completing(t)
 	a.Update(tea.WindowSizeMsg{Width: 24, Height: 14})
 	typeAndSettle(a, "/")
-	for _, l := range strings.Split(a.Frame(), "\n") {
+	for l := range strings.SplitSeq(a.Frame(), "\n") {
 		if cells(l) > 24 {
 			t.Errorf("%d cells: %q", cells(l), l)
 		}

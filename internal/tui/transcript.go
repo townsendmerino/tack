@@ -2,18 +2,21 @@ package tui
 
 import (
 	"strings"
+	"unicode"
 
 	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/townsendmerino/tack/internal/proto"
 )
 
 // transcriptKey handles keyboard navigation while the transcript has focus (ADR-009, K3).
-// Navigation keys never overlap with Question keys (a, s, d, e), and Esc returns focus to the composer without
-// cancelling a running turn (Rule 7).
+// Navigation keys never overlap with Question keys (a, s, d, e), so an open question whose wait has elapsed can be
+// answered directly while focused on the transcript without losing a composer draft; Esc returns focus to the composer
+// without cancelling a running turn (Rule 7).
 func (a *App) transcriptKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch k.Type {
-	case tea.KeyCtrlC, tea.KeyCtrlD:
-		a.quit = true
-		return a, tea.Quit
+	case tea.KeyCtrlC:
+		return a, a.handleCtrlC()
 	case tea.KeyEsc, tea.KeyTab:
 		a.Screen.Focus = false
 		return a, nil
@@ -35,15 +38,22 @@ func (a *App) transcriptKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case tea.KeyEnter:
 		a.Screen.openSelected()
 		return a, nil
-	case tea.KeyPgUp:
+	case tea.KeyPgUp, tea.KeyCtrlU:
+		a.Screen.followSelected = false
 		a.Screen.Scroll += max(a.height/2, 1)
 		return a, nil
-	case tea.KeyPgDown:
+	case tea.KeyPgDown, tea.KeyCtrlD:
+		a.Screen.followSelected = false
 		a.Screen.Scroll = max(a.Screen.Scroll-max(a.height/2, 1), 0)
 		return a, nil
 	case tea.KeyRunes:
 		if len(k.Runes) != 1 {
 			return a, nil
+		}
+		if q, ok := a.Screen.Pending(); ok && a.questionReady() {
+			if cmd, answered := a.answerQuestion(q, k.Runes[0]); answered {
+				return a, cmd
+			}
 		}
 		switch k.Runes[0] {
 		case 'k':
@@ -57,21 +67,44 @@ func (a *App) transcriptKey(k tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case 'g':
 			if len(a.Screen.entries) > 0 {
 				a.Screen.Selected = 0
+				a.Screen.followSelected = true
 			}
 		case 'G':
 			if n := len(a.Screen.entries); n > 0 {
 				a.Screen.Selected = n - 1
 				a.Screen.Scroll = 0
+				a.Screen.followSelected = true
 			}
 		case 'i':
 			a.Screen.Focus = false
 		case '/', '@':
 			a.Screen.Focus = false
-			a.input = append(a.input, k.Runes[0])
+			a.insertRunes(k.Runes[0])
 			return a, a.refresh()
 		}
 	}
 	return a, nil
+}
+
+// answerQuestion handles single-key permission responses (a, s, d, e) for an open question q, reporting whether r is
+// an answer key.
+func (a *App) answerQuestion(q Question, r rune) (tea.Cmd, bool) {
+	decision, scope := "", "once"
+	switch unicode.ToLower(r) {
+	case 'a':
+		decision = proto.DecisionAllow
+	case 's':
+		decision, scope = proto.DecisionAllow, "session"
+	case 'd':
+		decision = proto.DecisionDeny
+	case 'e':
+		a.openRuleEdit()
+		return nil, true
+	default:
+		return nil, false
+	}
+	b := a.Backend
+	return func() tea.Msg { return AnsweredMsg{Err: b.Respond(q.ID, q.Seq, decision, scope, "")} }, true
 }
 
 // recordPrompt remembers a non-empty user prompt for composer Up/Down history, skipping consecutive duplicates.
@@ -97,7 +130,7 @@ func (a *App) historyUp() bool {
 	if a.histPos < len(a.history) {
 		a.histPos++
 	}
-	a.input = []rune(a.history[len(a.history)-a.histPos])
+	a.setInput([]rune(a.history[len(a.history)-a.histPos]))
 	return true
 }
 
@@ -108,9 +141,9 @@ func (a *App) historyDown() bool {
 	}
 	a.histPos--
 	if a.histPos == 0 {
-		a.input = nil
+		a.clearInput()
 	} else {
-		a.input = []rune(a.history[len(a.history)-a.histPos])
+		a.setInput([]rune(a.history[len(a.history)-a.histPos]))
 	}
 	return true
 }
@@ -121,6 +154,7 @@ func (v *View) stepSelect(delta int) {
 		return
 	}
 	v.Selected = min(max(v.Selected+delta, 0), n-1)
+	v.followSelected = true
 }
 
 func (v *View) setFold(folded bool) {
@@ -128,10 +162,21 @@ func (v *View) setFold(folded bool) {
 		return
 	}
 	e := &v.entries[v.Selected]
+	if e.kind == "thinking" {
+		if folded {
+			e.expanded = false
+		} else if strings.TrimSpace(e.rawResult) != "" {
+			e.expanded = true
+		}
+		e.folded = false
+		v.followSelected = true
+		return
+	}
 	e.folded = folded
 	if folded {
 		e.expanded = false
 	}
+	v.followSelected = true
 }
 
 func (v *View) toggleFold() {
@@ -139,10 +184,19 @@ func (v *View) toggleFold() {
 		return
 	}
 	e := &v.entries[v.Selected]
+	if e.kind == "thinking" {
+		if strings.TrimSpace(e.rawResult) != "" {
+			e.expanded = !e.expanded
+		}
+		e.folded = false
+		v.followSelected = true
+		return
+	}
 	e.folded = !e.folded
 	if e.folded {
 		e.expanded = false
 	}
+	v.followSelected = true
 }
 
 func (v *View) openSelected() {
@@ -151,24 +205,42 @@ func (v *View) openSelected() {
 	}
 	e := &v.entries[v.Selected]
 	e.folded = false
-	if e.rawResult != "" {
+	if strings.TrimSpace(e.rawResult) != "" {
 		e.expanded = !e.expanded
 	}
+	v.followSelected = true
 }
 
 func (v *View) toggleAllFolds() {
-	anyUnfolded := false
+	anyOpen := false
 	for i := range v.entries {
-		if (v.entries[i].kind == "tool" || v.entries[i].kind == "thinking") && !v.entries[i].folded {
-			anyUnfolded = true
+		switch v.entries[i].kind {
+		case "tool":
+			if !v.entries[i].folded {
+				anyOpen = true
+			}
+		case "thinking":
+			if v.entries[i].expanded {
+				anyOpen = true
+			}
+		}
+		if anyOpen {
 			break
 		}
 	}
 	for i := range v.entries {
-		if v.entries[i].kind == "tool" || v.entries[i].kind == "thinking" {
-			v.entries[i].folded = anyUnfolded
-			if anyUnfolded {
+		switch v.entries[i].kind {
+		case "tool":
+			v.entries[i].folded = anyOpen
+			if anyOpen {
 				v.entries[i].expanded = false
+			}
+		case "thinking":
+			v.entries[i].folded = false
+			if anyOpen {
+				v.entries[i].expanded = false
+			} else if strings.TrimSpace(v.entries[i].rawResult) != "" {
+				v.entries[i].expanded = true
 			}
 		}
 	}

@@ -133,6 +133,10 @@ func TestKeysCannotTypeAControl(t *testing.T) {
 	if got := string(a.input); got != "a[2Jb" {
 		t.Fatalf("after backspace %q", got)
 	}
+	a.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
+	if len(a.input) != 0 || a.quit {
+		t.Fatalf("first ctrl-c with draft: input %q, quit %v", string(a.input), a.quit)
+	}
 	if _, cmd := a.Update(tea.KeyMsg{Type: tea.KeyCtrlC}); cmd == nil || !a.quit {
 		t.Fatal("ctrl-c did not quit")
 	}

@@ -1,7 +1,9 @@
 package tui
 
 import (
+	"cmp"
 	"slices"
+	"strconv"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -29,6 +31,7 @@ func slashRuns() map[string]func(a *App, args string) tea.Cmd {
 			}
 			return nil
 		},
+		"mode": func(a *App, args string) tea.Cmd { return a.slashMode(args) },
 		"sessions": func(a *App, _ string) tea.Cmd {
 			if a.Pick == nil {
 				a.Screen.note("· no session picker is available here")
@@ -42,6 +45,7 @@ func slashRuns() map[string]func(a *App, args string) tea.Cmd {
 			a.Picker = p
 			return nil
 		},
+		"new": func(a *App, _ string) tea.Cmd { return a.newSession() },
 		"release": func(a *App, _ string) tea.Cmd {
 			if !a.Screen.held {
 				a.Screen.note("· this session is not held")
@@ -64,6 +68,44 @@ func slashRuns() map[string]func(a *App, args string) tea.Cmd {
 		}
 	}
 	return runs
+}
+
+// slashMode handles `/mode [plan|ask|edits|auto]`, opening confirmAuto when switching to auto.
+func (a *App) slashMode(args string) tea.Cmd {
+	m := strings.TrimSpace(args)
+	if m == "" {
+		cur := cmp.Or(string(a.Screen.Status.Mode), string(proto.ModePlan))
+		a.Screen.note("· mode is " + cur + " (use /mode plan|ask|edits|auto)")
+		return nil
+	}
+	switch proto.Mode(m) {
+	case proto.ModePlan, proto.ModeAsk, proto.ModeEdits:
+		return a.setMode(proto.Mode(m), false)
+	case proto.ModeAuto:
+		a.confirmAuto = true
+		return nil
+	default:
+		a.Screen.note("! unknown mode " + strconv.Quote(m) + " (use plan, ask, edits or auto)")
+		return nil
+	}
+}
+
+// newSession starts a fresh session in this workspace through App.Open (or Picker.Open when only Pick is wired).
+func (a *App) newSession() tea.Cmd {
+	open := a.Open
+	if open == nil && a.Pick != nil {
+		if p := a.Pick(); p != nil {
+			open = p.Open
+		}
+	}
+	if open == nil {
+		a.Screen.note("· cannot start a new session here")
+		return nil
+	}
+	return func() tea.Msg {
+		b, err := open("")
+		return OpenedMsg{Backend: b, Err: err}
+	}
 }
 
 // slashCommands are the table's `/` commands, in its order.
@@ -136,7 +178,7 @@ func (a *App) followup(args, action string) tea.Cmd {
 	return func() tea.Msg { return FollowupMsg{Err: b.Followup(id, action)} }
 }
 
-// leave quits the screen; the session runs on in the daemon, as after Ctrl-C.
+// leave quits the screen; the session runs on in the daemon.
 func (a *App) leave() tea.Cmd {
 	a.quit = true
 	return tea.Quit
@@ -144,6 +186,7 @@ func (a *App) leave() tea.Cmd {
 
 // isLeaveWord reports whether text is "exit" or "quit" alone, in any case: someone leaving the screen, not a question for
 // the model. A longer prompt holding the word is sent as typed.
+
 func isLeaveWord(text string) bool {
 	w := strings.ToLower(strings.TrimSpace(text))
 	return w == "exit" || w == "quit"

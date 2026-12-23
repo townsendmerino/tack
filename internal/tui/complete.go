@@ -43,14 +43,14 @@ type completedMsg struct {
 	err   error
 }
 
-// atWord finds the @ word the composer ends in: an @ at the start or after a space, with no space after it. It returns the
-// index of the @ and the text after it. An @ inside a word, as in an address, is not a path.
+// atWord finds the @ word immediately before the cursor in input: an @ at the start or after whitespace, with no
+// whitespace between it and the cursor. An @ inside a word, as in an address, is not a path.
 func atWord(input []rune) (start int, query string, ok bool) {
-	for i := len(input) - 1; i >= 0; i-- {
+	for i, r := range slices.Backward(input) {
 		switch {
-		case input[i] == ' ' || input[i] == '\n':
+		case r == ' ' || r == '\n':
 			return 0, "", false
-		case input[i] == '@' && (i == 0 || input[i-1] == ' ' || input[i-1] == '\n'):
+		case r == '@' && (i == 0 || input[i-1] == ' ' || input[i-1] == '\n'):
 			return i, string(input[i+1:]), true
 		}
 	}
@@ -68,6 +68,7 @@ func slashWord(input []rune) (prefix string, ok bool) {
 // refresh offers the commands the composer's / word begins, or starts a request for its @ word, after the debounce, or closes
 // the popup when there is neither. Any call supersedes the requests before it.
 func (a *App) refresh() tea.Cmd {
+	a.clampCursor()
 	c := &a.complete
 	c.reqID++
 	c.items, c.sel = nil, 0
@@ -79,7 +80,7 @@ func (a *App) refresh() tea.Cmd {
 		}
 		return nil
 	}
-	_, query, ok := atWord(a.input)
+	_, query, ok := atWord(a.input[:a.cursor])
 	if !ok || c.off || a.Backend == nil {
 		return nil
 	}
@@ -140,18 +141,27 @@ func (a *App) typedWhole() bool {
 
 // accept puts the selected offer into the composer in place of the word it completes.
 func (a *App) accept() tea.Cmd {
+	a.clampCursor()
 	c := &a.complete
 	if len(c.items) == 0 {
 		return nil
 	}
-	start := 0
-	if _, slash := slashWord(a.input); !slash {
-		var ok bool
-		if start, _, ok = atWord(a.input); !ok {
-			return a.refresh()
-		}
+	ins := []rune(c.items[c.sel].text)
+	if _, slash := slashWord(a.input); slash {
+		a.setInput(ins)
+		return a.refresh()
 	}
-	a.input = append(a.input[:start:start], []rune(c.items[c.sel].text)...)
+	start, _, ok := atWord(a.input[:a.cursor])
+	if !ok {
+		return a.refresh()
+	}
+	tail := slices.Clone(a.input[a.cursor:])
+	if len(ins) > 0 && ins[len(ins)-1] == ' ' && len(tail) > 0 && tail[0] == ' ' {
+		tail = tail[1:]
+	}
+	head := slices.Clone(a.input[:start])
+	a.input = slices.Concat(head, ins, tail)
+	a.cursor = len(head) + len(ins)
 	return a.refresh()
 }
 

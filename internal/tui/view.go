@@ -28,8 +28,9 @@ type View struct {
 	// Scroll is how many lines the frame sits above the transcript's bottom; Render clamps it at the top.
 	Scroll int
 	// Focus is true when keyboard focus is in the transcript (ADR-009, K3); Selected is the focused entry index.
-	Focus    bool
-	Selected int
+	Focus          bool
+	Selected       int
+	followSelected bool
 
 	entries []entry
 	calls   map[string]int // tool call id → its index in entries
@@ -69,9 +70,10 @@ type entry struct {
 	head  string
 	lines []string
 
-	// a tool call's state
+	// a tool call's or thinking block's state
 	asking    *proto.PermissionRequested
 	early     bool   // the question is too new to take its keys; only App, which has the clock, sets it
+	typing    bool   // the composer holds draft text while unfocused on transcript, guarding answer keys
 	resolved  string // the decision, for a call that asked, or that was denied without asking
 	started   bool
 	ran       time.Time // its tool.started event's time, zero before it
@@ -131,7 +133,11 @@ func (v *View) Apply(ev proto.Event) {
 					v.entries = append(v.entries, entry{kind: "text", head: b.Text})
 				}
 			case "thinking", "redacted_thinking":
-				v.entries = append(v.entries, entry{kind: "thinking", head: fmt.Sprintf("· thought (%d chars)", utf8.RuneCountInString(b.Thinking))})
+				v.entries = append(v.entries, entry{
+					kind:      "thinking",
+					head:      fmt.Sprintf("· thought (%d chars)", utf8.RuneCountInString(b.Thinking)),
+					rawResult: b.Thinking,
+				})
 			}
 		}
 	case proto.ToolCall:
@@ -320,7 +326,7 @@ func resultLine(e proto.ToolFinished) string {
 func (e *entry) paragraphs(selected bool) [][2]string {
 	var out [][2]string
 	add := func(indent, s string) {
-		for _, l := range strings.Split(strings.TrimRight(s, "\n"), "\n") {
+		for l := range strings.SplitSeq(strings.TrimRight(s, "\n"), "\n") {
 			out = append(out, [2]string{indent, l})
 		}
 	}
@@ -328,13 +334,19 @@ func (e *entry) paragraphs(selected bool) [][2]string {
 	if selected {
 		head = "▶ " + head
 	}
-	if e.folded {
+	if e.folded && e.kind != "thinking" {
 		add("", head+" … (folded)")
 		return out
 	}
 	add("", head)
 	for _, l := range e.lines {
 		add("  ", l)
+	}
+	if e.kind == "thinking" {
+		if e.expanded && strings.TrimSpace(e.rawResult) != "" {
+			add("  ", e.rawResult)
+		}
+		return out
 	}
 	if e.kind != "tool" {
 		return out
@@ -357,6 +369,12 @@ func (e *entry) paragraphs(selected bool) [][2]string {
 		}
 		if e.early {
 			hint = "(the answer keys work in a moment)"
+		} else if e.typing {
+			keys := "a/s/d"
+			if len(q.Rules) > 0 {
+				keys = "a/s/d/e"
+			}
+			hint = "(clear input or Tab to transcript to answer [" + keys + "])"
 		}
 		add("  ", hint)
 	}
@@ -375,7 +393,7 @@ func (e *entry) paragraphs(selected bool) [][2]string {
 	return out
 }
 
-// lines is the entry wrapped to width, with a blank line before a user message that is not the first entry.
+// wrapped is the entry wrapped to width, with a blank line before a user message that is not the first entry.
 func (e *entry) wrapped(width int, first, selected bool) []string {
 	var lines []string
 	if e.kind == "user" && !first {
@@ -387,7 +405,10 @@ func (e *entry) wrapped(width int, first, selected bool) []string {
 	return lines
 }
 
-// Render draws a frame of exactly height lines joined by newlines, none wider than width runes: the transcript's tail,
+// emptyTranscriptHint is shown on a fresh session before any transcript entries or streamed deltas exist.
+const emptyTranscriptHint = "· type a prompt · @ files · /help commands · Shift+Tab mode"
+
+// Render draws a frame of exactly height lines joined by newlines, none wider than width cells: the transcript's tail,
 // Scroll lines up, then a rule and the status line (the status line alone below a height of 3).
 func (v *View) Render(width, height int) string {
 	if width < 1 || height < 1 {
@@ -397,20 +418,61 @@ func (v *View) Render(width, height int) string {
 	if height < 3 {
 		room = height - 1
 	}
-	// Wrap from the bottom up, only as far as the frame reaches.
+	// Wrap from the bottom up, extending through v.Selected when transcript navigation moved selection.
 	need := room + max(v.Scroll, 0)
 	var tail []string // bottom line first
 	push := func(e *entry, first, selected bool) {
 		ls := e.wrapped(width, first, selected)
-		for j := len(ls) - 1; j >= 0; j-- {
-			tail = append(tail, ls[j])
+		for _, l := range slices.Backward(ls) {
+			tail = append(tail, l)
 		}
 	}
-	for i := len(v.stream) - 1; i >= 0 && len(tail) < need; i-- {
+	if len(v.entries) == 0 && len(v.stream) == 0 && room > 0 {
+		ls := wrap(emptyTranscriptHint, "", width)
+		for _, l := range slices.Backward(ls) {
+			tail = append(tail, l)
+		}
+	}
+	follow := v.Focus && v.followSelected && v.Selected >= 0 && v.Selected < len(v.entries) && room > 0
+	selBottom, selHead := -1, -1
+	for i := len(v.stream) - 1; i >= 0 && (len(tail) < need || follow); i-- {
 		push(&v.stream[i], false, false)
 	}
-	for i := len(v.entries) - 1; i >= 0 && len(tail) < need; i-- {
-		push(&v.entries[i], i == 0, v.Focus && i == v.Selected)
+	for i := len(v.entries) - 1; i >= 0 && (len(tail) < need || (follow && i >= v.Selected)); i-- {
+		selected := v.Focus && i == v.Selected
+		if follow && i == v.Selected {
+			e := &v.entries[i]
+			first := i == 0
+			ls := e.wrapped(width, first, true)
+			selBottom = len(tail)
+			headIdx := 0
+			if e.kind == "user" && !first && len(ls) > 1 {
+				headIdx = 1
+			}
+			selHead = selBottom + len(ls) - 1 - headIdx
+			for _, l := range slices.Backward(ls) {
+				tail = append(tail, l)
+			}
+			if upNeed := selHead + 1; upNeed > need {
+				need = upNeed
+			}
+			continue
+		}
+		push(&v.entries[i], i == 0, selected)
+	}
+	if follow && selHead >= 0 {
+		cur := max(v.Scroll, 0)
+		if selHead > cur+room-1 {
+			cur = selHead - room + 1
+		} else if selBottom < cur {
+			if selHead-selBottom >= room {
+				cur = max(selHead-room+1, 0)
+			} else {
+				cur = selBottom
+			}
+		}
+		v.Scroll = min(max(cur, 0), max(len(tail)-room, 0))
+		v.followSelected = false
 	}
 	scroll := min(max(v.Scroll, 0), max(len(tail)-room, 0))
 	frame := make([]string, 0, height)
@@ -423,46 +485,82 @@ func (v *View) Render(width, height int) string {
 	if height >= 3 {
 		frame = append(frame, strings.Repeat("─", width))
 	}
-	frame = append(frame, fit(v.Status.Line(), width))
+	frame = append(frame, v.Status.Fit(width))
 	return strings.Join(frame, "\n")
 }
 
 // cells is s's width in terminal cells: a wide rune counts two and a combining mark none.
 func cells(s string) int { return runewidth.StringWidth(s) }
 
-// wrap breaks one paragraph into lines of at most width cells at spaces, breaking a longer word where it must, never
-// inside a rune. Every line carries indent plus the paragraph's own leading space, kept so code stays indented; none ends
-// in a space. An indent that leaves no room is dropped.
+// wrap breaks one paragraph into lines of at most width cells at whitespace while preserving interior spacing,
+// leading indentation and unified-diff leading indentation (+   / -   ). No returned line ends in a space.
 func wrap(s, indent string, width int) []string {
-	s = visible(strings.ReplaceAll(s, "\t", "    "))
+	s = strings.TrimRight(visible(strings.ReplaceAll(s, "\t", "    ")), " ")
 	body := strings.TrimLeftFunc(s, unicode.IsSpace)
-	indent += s[:len(s)-len(body)]
-	if cells(indent) >= width {
-		indent = ""
-	}
-	avail := width - cells(indent)
-	words := strings.Fields(body)
-	if len(words) == 0 {
+	if body == "" {
 		return []string{""}
+	}
+	firstIndent := indent + s[:len(s)-len(body)]
+	contIndent := firstIndent
+	if (body[0] == '+' || body[0] == '-') && len(body) > 1 && body[1] == ' ' {
+		rest := strings.TrimLeft(body[1:], " ")
+		if rest != "" && len(body)-1-len(rest) >= 2 {
+			spaces := body[1 : len(body)-len(rest)]
+			if cand := firstIndent + body[:1] + spaces; cells(cand) < width {
+				contIndent = firstIndent + " " + spaces
+				firstIndent = cand
+				body = rest
+			}
+		}
+	}
+	if cells(firstIndent) >= width {
+		firstIndent = ""
+	}
+	if cells(contIndent) >= width {
+		contIndent = ""
+	}
+	type seg struct{ sp, word string }
+	var segs []seg
+	for rem := body; rem != ""; {
+		sp := ""
+		if len(segs) > 0 {
+			j := strings.IndexFunc(rem, func(r rune) bool { return !unicode.IsSpace(r) })
+			if j < 0 {
+				break
+			}
+			sp, rem = rem[:j], rem[j:]
+		}
+		i := strings.IndexFunc(rem, unicode.IsSpace)
+		if i < 0 {
+			segs = append(segs, seg{sp: sp, word: rem})
+			break
+		}
+		segs = append(segs, seg{sp: sp, word: rem[:i]})
+		rem = rem[i:]
 	}
 	var out []string
 	var line []rune
-	lw := 0 // the cells of line
+	lw := 0
+	curIndent := firstIndent
+	avail := width - cells(curIndent)
 	flush := func() {
-		out = append(out, strings.TrimRight(indent+string(line), " "))
+		out = append(out, strings.TrimRight(curIndent+string(line), " "))
 		line, lw = line[:0], 0
+		curIndent = contIndent
+		avail = width - cells(curIndent)
 	}
-	for _, w := range words {
-		r := []rune(w)
-		if lw > 0 && lw+1+cells(w) > avail {
+	for _, sg := range segs {
+		r := []rune(sg.word)
+		spCells := cells(sg.sp)
+		if lw > 0 && lw+spCells+cells(sg.word) > avail {
 			flush()
 		}
 		if lw > 0 {
-			line = append(line, ' ')
-			lw++
+			line = append(line, []rune(sg.sp)...)
+			lw += spCells
 		}
 		for lw+cells(string(r)) > avail {
-			n := 0 // the runes of r that fit in the room left, at least one on an empty line so the loop ends
+			n := 0
 			for n < len(r) && lw+cells(string(r[:n+1])) <= avail {
 				n++
 			}
@@ -471,7 +569,7 @@ func wrap(s, indent string, width int) []string {
 				continue
 			}
 			if n == 0 {
-				n = 1 // a rune wider than the line: it overflows rather than loops
+				n = 1
 			}
 			line = append(line, r[:n]...)
 			r = r[n:]
@@ -501,7 +599,7 @@ func fit(s string, width int) string {
 // visible makes every control character in s a visible one, one cell each, so text from the model, a tool or a file
 // cannot drive the terminal (an OSC 52 clipboard write, a screen clear, a colour): ESC is ␛, another C0 control its
 // Unicode Control Pictures symbol (␀…␟), DEL ␡, and a C1 control (U+0080–U+009F, which a terminal may read as ESC
-// and a letter) or a byte that is not UTF-8 is �. Newlines are the caller's: wrap splits on them first, and fit's input
+// and a letter) or a byte that is not UTF-8 is . Newlines are the caller's: wrap splits on them first, and fit's input
 // is one line. Every string Render draws passes through here, in wrap or fit.
 func visible(s string) string {
 	clean := true

@@ -9,9 +9,9 @@ import (
 	"github.com/townsendmerino/tack/internal/proto"
 )
 
-// Status is what the TUI's status line shows (DESIGN §10): the model and its server, a load in progress ("loading model
-// on nobara"), the mode, and the window's fill with its reused share. Apply keeps it current from the session's
-// events; Window, the served window, is the client's to set.
+// Status is what the TUI's status line shows (DESIGN §10): the model and its server, a load in progress, the mode, and
+// the window's fill with its reused share. Apply keeps it current from the session's events; Window may also be seeded
+// from the configured main server context before any compaction event arrives.
 type Status struct {
 	Model  string
 	Server string
@@ -134,6 +134,9 @@ func (s *Status) Apply(ev proto.Event) {
 			s.phase(s.runningPhase())
 		}
 	case proto.Compaction: // the summarizer's work is done, whatever it made
+		if e.Window > 0 {
+			s.Window = e.Window
+		}
 		if s.Phase == PhaseSummarizing {
 			s.phase("")
 		}
@@ -154,19 +157,18 @@ func (s *Status) Apply(ev proto.Event) {
 	}
 }
 
-// Line is the status on one line, its parts joined by " · ".
-func (s Status) Line() string {
-	var parts []string
-	who := s.Model
+// segments splits the status line into its leading Model @ Server label and the remaining status items.
+func (s *Status) segments() (who string, rest []string) {
+	w := s.Model
 	if s.Server != "" {
-		who += " @ " + s.Server
+		w += " @ " + s.Server
 	}
-	parts = append(parts, strings.TrimSpace(who))
+	who = strings.TrimSpace(w)
 	if s.Load != "" {
-		parts = append(parts, s.Load)
+		rest = append(rest, s.Load)
 	}
 	if s.OldConfig {
-		parts = append(parts, "daemon running with an older config")
+		rest = append(rest, "daemon running with an older config")
 	}
 	if s.Phase != "" {
 		busy := s.Phase
@@ -179,10 +181,10 @@ func (s Status) Line() string {
 		if s.Elapsed >= time.Second {
 			busy += " · " + clock(s.Elapsed)
 		}
-		parts = append(parts, busy)
+		rest = append(rest, busy)
 	}
 	if s.Mode != "" {
-		parts = append(parts, string(s.Mode))
+		rest = append(rest, string(s.Mode))
 	}
 	if s.Prompt > 0 {
 		fill := kilo(s.Prompt)
@@ -192,9 +194,40 @@ func (s Status) Line() string {
 		if s.Reused != nil {
 			fill += fmt.Sprintf(" (%.0f%% reused)", 100*float64(*s.Reused)/float64(s.Prompt))
 		}
-		parts = append(parts, fill)
+		rest = append(rest, fill)
 	}
+	return who, rest
+}
+
+// Line is the status on one line, its parts joined by " · ".
+func (s *Status) Line() string {
+	who, rest := s.segments()
+	parts := append([]string{who}, rest...)
 	return strings.Join(parts, " · ")
+}
+
+// Fit renders the status line within width terminal cells. On narrow widths (<80 cells), an overly long Model @ Server
+// prefix is shortened before clipping mode, in-flight phase and window fill off the right edge.
+func (s *Status) Fit(width int) string {
+	if width <= 0 {
+		return ""
+	}
+	full := s.Line()
+	if cells(full) <= width || width >= 80 {
+		return fit(full, width)
+	}
+	who, rest := s.segments()
+	if who == "" || len(rest) == 0 {
+		return fit(full, width)
+	}
+	const sep = " · "
+	tail := strings.Join(rest, sep)
+	minWho := min(cells(who), max(min(width/3, 12), 4))
+	if budget := width - cells(sep) - cells(tail); budget >= minWho {
+		return fit(fit(who, budget)+sep+tail, width)
+	}
+	capWho := min(cells(who), max(min(width/3, 16), 4))
+	return fit(fit(who, capWho)+sep+tail, width)
 }
 
 // kilo writes a token count in thousands, to one decimal.

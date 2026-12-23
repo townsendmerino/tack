@@ -17,10 +17,18 @@ import (
 	"github.com/townsendmerino/tack/internal/tui"
 )
 
-// tuiBackend sends the composer's text to one session as a prompt.
+// tuiBackend sends the composer's text and session control calls to one session.
 type tuiBackend struct {
-	c    *daemon.Conn
-	sess proto.SessionID
+	c     *daemon.Conn
+	sess  proto.SessionID
+	ready func()
+}
+
+// Ready releases buffered replay events once the screen has reset for this session.
+func (b tuiBackend) Ready() {
+	if b.ready != nil {
+		b.ready()
+	}
 }
 
 // Prompt starts a turn, or queues a follow-up while one runs: the screen never gets a busy refusal.
@@ -36,19 +44,27 @@ func (b tuiBackend) Followup(id, action string) error {
 	return b.c.Call(proto.MethodSessionFollowup, proto.SessionFollowupParams{Session: b.sess, ID: id, Action: action}, nil)
 }
 
-// tuiMain is `tack` or `tack -mode MODE` on a terminal. The flag is checked before anything starts: a value that is not a
-// mode, or an argument the screen does not take, is a usage error, and so is having no terminal.
+// tuiMain is `tack` on a terminal, accepting `-mode`, `-config` and `-workspace`. Flags are checked before anything
+// starts: a value that is not a mode, an extra argument, or having no terminal is a usage error.
 func tuiMain(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("tack", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	mode := fs.String("mode", "", "the mode to start in: plan, ask, edits or auto (default: [session] mode in config.toml, else plan)")
+	cfgFlag := fs.String("config", "", "config file (default ~/.config/tack/config.toml)")
+	wsFlag := fs.String("workspace", "", "workspace directory (default: git root or current directory)")
 	if err := fs.Parse(args); err != nil || fs.NArg() > 0 {
-		fmt.Fprintln(stderr, "usage: tack [-mode plan|ask|edits|auto]")
+		fmt.Fprintln(stderr, "usage: tack [-mode plan|ask|edits|auto] [-config FILE] [-workspace DIR]")
 		return exitUsage
 	}
 	given := false
-	fs.Visit(func(*flag.Flag) { given = true })
-	if given && !config.ValidMode(*mode) {
+	modeGiven := false
+	fs.Visit(func(f *flag.Flag) {
+		given = true
+		if f.Name == "mode" {
+			modeGiven = true
+		}
+	})
+	if modeGiven && !config.ValidMode(*mode) {
 		fmt.Fprintf(stderr, "tack: -mode %q is not a mode (plan, ask, edits or auto)\n", *mode)
 		return exitUsage
 	}
@@ -60,7 +76,7 @@ func tuiMain(args []string, stdout, stderr io.Writer) int {
 		usage(stderr)
 		return exitUsage
 	}
-	return tuiCmd(*mode, stdout, stderr)
+	return runTUIIn(*cfgFlag, *wsFlag, *mode, "", stdout, stderr)
 }
 
 // startMode is the mode a session starts in: the -mode flag, else the owner's [session] mode, else plan. Both come from the owner
@@ -80,16 +96,24 @@ func startMode(flagMode string, cfg *config.Config) (proto.Mode, error) {
 	return proto.Mode(m), nil
 }
 
-// tuiCmd is the Bubble Tea screen over the daemon (DESIGN §10), starting the daemon if none runs. Without -mode, a workspace with
-// earlier sessions opens on the start picker (pick.go); else it opens a new session in the mode startMode gives. It answers
-// permission questions (a, s, d), cancels a turn with Esc and completes `@` paths. A lost connection ends the screen.
-func tuiCmd(flagMode string, stdout, stderr io.Writer) int {
-	return runTUI("", flagMode, "", stdout, stderr)
+// configuredWindow returns the configured main server's context window when positive, or 0 otherwise.
+func configuredWindow(cfg *config.Config) int {
+	if cfg == nil {
+		return 0
+	}
+	if srv, ok := cfg.Servers[cfg.Main]; ok && srv.Ctx > 0 {
+		return srv.Ctx
+	}
+	return 0
 }
 
 // runTUI runs the Bubble Tea screen, either attaching to an existing session (when attach != "") or starting/picking
 // one in the current workspace.
 func runTUI(cfgPath, flagMode string, attach proto.SessionID, stdout, stderr io.Writer) int {
+	return runTUIIn(cfgPath, "", flagMode, attach, stdout, stderr)
+}
+
+func runTUIIn(cfgPath, wsFlag, flagMode string, attach proto.SessionID, stdout, stderr io.Writer) int {
 	cfg, path, stateDir, err := daemonConfig(cfgPath)
 	if err != nil {
 		fmt.Fprintln(stderr, "tack:", err)
@@ -100,22 +124,30 @@ func runTUI(cfgPath, flagMode string, attach proto.SessionID, stdout, stderr io.
 		fmt.Fprintln(stderr, "tack:", err)
 		return exitUsage
 	}
+	ws, err := clientWorkspace(wsFlag)
+	if err != nil {
+		fmt.Fprintln(stderr, "tack:", err)
+		return exitError
+	}
 	c, err := daemon.Dial(stateDir, tuiClient, spawner(path, stateDir), spawnWaitFor(stateDir, cfg.Daemon.ShutdownGrace.Duration))
 	if err != nil {
 		fmt.Fprintln(stderr, "tack:", err)
 		return exitError
 	}
-	defer c.Close()
-	ws, err := clientWorkspace("")
-	if err != nil {
-		fmt.Fprintln(stderr, "tack:", err)
-		return exitError
-	}
 	app := &tui.App{}
+	if w := configuredWindow(cfg); w > 0 {
+		app.Screen.Status.Window = w
+	}
 	p := tea.NewProgram(app, tea.WithAltScreen(), tea.WithOutput(stdout))
-	c.OnEvent = func(e proto.SessionEventParams) { p.Send(tui.EventMsg(e.Event)) }
-	open := opener{c: c, ws: ws, mode: mode}
+	var lost atomic.Bool
+	redial := func() (*daemon.Conn, error) { return daemon.Dial(stateDir, tuiClient, nil, 0) }
+	open := newOpener(c, ws, mode, redial,
+		func(ev proto.Event) { p.Send(tui.EventMsg(ev)) },
+		func() { lost.Store(true); p.Quit() },
+	)
+	defer open.close()
 	app.Pick = open.picker
+	app.Open = open.open
 	var sess proto.SessionID
 	if attach != "" {
 		if err := open.leaveAuto(attach); err != nil {
@@ -148,9 +180,9 @@ func runTUI(cfgPath, flagMode string, attach proto.SessionID, stdout, stderr io.
 			return exitError
 		}
 	}
-	var lost atomic.Bool
-	go func() { <-c.Done(); lost.Store(true); p.Quit() }()
-	go watchConfig(c, p, configPoll)
+	stopWatch := make(chan struct{})
+	defer close(stopWatch)
+	go watchConfig(open, stopWatch, p, configPoll)
 	return tuiExit(<-ran, &lost, stderr)
 }
 
@@ -209,16 +241,20 @@ func (b tuiBackend) SetMode(m proto.Mode, confirmed bool) (proto.Mode, error) {
 // configPoll is how often the screen asks the daemon whether its config file changed.
 const configPoll = 10 * time.Second
 
-// watchConfig asks the daemon for its status every period until its connection ends, and tells the screen whether the
-// daemon runs with an older config than its file holds (tui.ConfigMsg). A status call that fails is skipped.
-func watchConfig(c *daemon.Conn, p *tea.Program, period time.Duration) {
+// watchConfig asks the daemon for its status every period on the active connection until stop closes, and tells the
+// screen whether the daemon runs with an older config than its file holds (tui.ConfigMsg).
+func watchConfig(open *opener, stop <-chan struct{}, p *tea.Program, period time.Duration) {
 	t := time.NewTicker(period)
 	defer t.Stop()
 	for {
 		select {
-		case <-c.Done():
+		case <-stop:
 			return
 		case <-t.C:
+		}
+		c := open.conn()
+		if c == nil {
+			return
 		}
 		var st proto.DaemonStatusResult
 		if err := c.Call(proto.MethodDaemonStatus, proto.DaemonStatusParams{}, &st); err == nil {
