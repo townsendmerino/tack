@@ -107,11 +107,6 @@ func configuredWindow(cfg *config.Config) int {
 	return 0
 }
 
-// tuiCmd is the Bubble Tea screen over the daemon (DESIGN §10), starting the daemon if none runs.
-func tuiCmd(flagMode string, stdout, stderr io.Writer) int {
-	return runTUI("", flagMode, "", stdout, stderr)
-}
-
 // runTUI runs the Bubble Tea screen, either attaching to an existing session (when attach != "") or starting/picking
 // one in the current workspace.
 func runTUI(cfgPath, flagMode string, attach proto.SessionID, stdout, stderr io.Writer) int {
