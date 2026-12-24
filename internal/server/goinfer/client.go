@@ -6,12 +6,14 @@ package goinfer
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"math"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -71,18 +73,25 @@ type wireChoice struct {
 	Type string `json:"type"`
 }
 
+type wireInterpReq struct {
+	ToolVote         bool                  `json:"tool_vote,omitempty"`
+	BlockSalience    bool                  `json:"block_salience,omitempty"`
+	ExcludeToolCalls []server.ExcludedCall `json:"exclude_tool_calls,omitempty"`
+}
+
 type wireRequest struct {
-	Model       string        `json:"model"`
-	MaxTokens   int           `json:"max_tokens,omitempty"`
-	System      string        `json:"system,omitempty"`
-	Messages    []wireMessage `json:"messages"`
-	Tools       []server.Tool `json:"tools,omitempty"`
-	Thinking    *wireThinking `json:"thinking,omitempty"`
-	Temperature *float64      `json:"temperature,omitempty"`
-	TopP        *float64      `json:"top_p,omitempty"`
-	TopK        *int          `json:"top_k,omitempty"`
-	ToolChoice  *wireChoice   `json:"tool_choice,omitempty"`
-	Stream      bool          `json:"stream,omitempty"`
+	Model         string         `json:"model"`
+	MaxTokens     int            `json:"max_tokens,omitempty"`
+	System        string         `json:"system,omitempty"`
+	Messages      []wireMessage  `json:"messages"`
+	Tools         []server.Tool  `json:"tools,omitempty"`
+	Thinking      *wireThinking  `json:"thinking,omitempty"`
+	Temperature   *float64       `json:"temperature,omitempty"`
+	TopP          *float64       `json:"top_p,omitempty"`
+	TopK          *int           `json:"top_k,omitempty"`
+	ToolChoice    *wireChoice    `json:"tool_choice,omitempty"`
+	GoinferInterp *wireInterpReq `json:"goinfer_interp,omitempty"`
+	Stream        bool           `json:"stream,omitempty"`
 }
 
 func toWire(req server.Request, stream bool) wireRequest {
@@ -90,6 +99,13 @@ func toWire(req server.Request, stream bool) wireRequest {
 		Temperature: req.Temperature, TopP: req.TopP, TopK: req.TopK, Stream: stream}
 	if req.ToolChoice != "" {
 		w.ToolChoice = &wireChoice{Type: req.ToolChoice}
+	}
+	if req.Interp || req.InterpSalience || len(req.ExcludeCalls) > 0 {
+		w.GoinferInterp = &wireInterpReq{
+			ToolVote:         req.Interp,
+			BlockSalience:    req.InterpSalience,
+			ExcludeToolCalls: req.ExcludeCalls,
+		}
 	}
 	if req.Thinking {
 		w.Thinking = &wireThinking{Type: "enabled"}
@@ -187,6 +203,73 @@ type wireKV struct {
 	Precision string `json:"precision"`
 }
 
+type wireToolVote struct {
+	Tool         string             `json:"tool"`
+	Confidence   float64            `json:"confidence"`
+	Distribution map[string]float64 `json:"distribution"`
+}
+
+type wireBlockSalience struct {
+	MsgIndex   int     `json:"msg_idx"`
+	BlockIndex int     `json:"block_idx"`
+	Type       string  `json:"type"`
+	ToolUseID  string  `json:"tool_use_id"`
+	UTF16Lo    int     `json:"utf16_lo"`
+	UTF16Hi    int     `json:"utf16_hi"`
+	Tokens     int     `json:"tokens"`
+	Salience   float64 `json:"salience"`
+}
+
+type wireInterpOut struct {
+	ToolVote          []wireToolVote      `json:"tool_vote"`
+	AttnLayersCovered int                 `json:"attn_layers_covered"`
+	TotalLayers       int                 `json:"total_layers"`
+	BlockSalience     []wireBlockSalience `json:"block_salience"`
+}
+
+func toProtoInterp(in *wireInterpOut) *proto.InterpSummary {
+	if in == nil {
+		return nil
+	}
+	out := &proto.InterpSummary{
+		AttnLayersCovered: in.AttnLayersCovered,
+		TotalLayers:       in.TotalLayers,
+	}
+	if len(in.ToolVote) > 0 {
+		v0 := in.ToolVote[0]
+		out.ChosenTool = v0.Tool
+		out.Confidence = v0.Confidence
+		if len(v0.Distribution) > 0 {
+			out.Votes = make([]proto.ToolVoteEntry, 0, len(v0.Distribution))
+			for tool, prob := range v0.Distribution {
+				out.Votes = append(out.Votes, proto.ToolVoteEntry{Tool: tool, Prob: prob})
+			}
+			slices.SortFunc(out.Votes, func(a, b proto.ToolVoteEntry) int {
+				if c := cmp.Compare(b.Prob, a.Prob); c != 0 {
+					return c
+				}
+				return cmp.Compare(a.Tool, b.Tool)
+			})
+		}
+	}
+	if len(in.BlockSalience) > 0 {
+		out.Blocks = make([]proto.BlockSalienceEntry, len(in.BlockSalience))
+		for i, b := range in.BlockSalience {
+			out.Blocks[i] = proto.BlockSalienceEntry{
+				MsgIndex:   b.MsgIndex,
+				BlockIndex: b.BlockIndex,
+				Type:       b.Type,
+				ToolUseID:  b.ToolUseID,
+				UTF16Lo:    b.UTF16Lo,
+				UTF16Hi:    b.UTF16Hi,
+				Tokens:     b.Tokens,
+				Salience:   b.Salience,
+			}
+		}
+	}
+	return out
+}
+
 type sseEvent struct {
 	Type    string `json:"type"`
 	Index   int    `json:"index"`
@@ -217,8 +300,9 @@ type sseEvent struct {
 		InputTokens          *int `json:"input_tokens"`
 		CacheReadInputTokens *int `json:"cache_read_input_tokens"`
 	} `json:"usage"`
-	Timings *wireTimings `json:"timings"`
-	KV      *wireKV      `json:"kv"`
+	Timings *wireTimings   `json:"timings"`
+	KV      *wireKV        `json:"kv"`
+	Interp  *wireInterpOut `json:"interp"`
 	Error   struct {
 		Type    string `json:"type"`
 		Message string `json:"message"`
@@ -325,6 +409,9 @@ func parseStream(body io.Reader, onDelta func(server.Delta)) (*server.Response, 
 					Match:     ev.KV.Match,
 					Precision: ev.KV.Precision,
 				}
+			}
+			if ev.Interp != nil {
+				out.Usage.Interp = toProtoInterp(ev.Interp)
 			}
 		case "message_stop":
 			finished = true

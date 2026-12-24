@@ -47,6 +47,18 @@ type Request struct {
 	ToolChoice string
 	// RequestID is an optional caller-assigned request id (e.g. "<session>.<n>"), sent as X-Request-Id when non-empty.
 	RequestID string
+	// Interp asks a supporting server for constrained tool-vote probabilities and attention-layer coverage.
+	Interp bool
+	// InterpSalience also asks for provenance-mapped per-block causal attention salience when supported.
+	InterpSalience bool
+	// ExcludeCalls lists tool calls (by name and JSON input) that constrained decoding must forbid on this request.
+	ExcludeCalls []ExcludedCall
+}
+
+// ExcludedCall names one tool invocation to forbid in the server's constrained grammar on a retry.
+type ExcludedCall struct {
+	Name  string          `json:"name"`
+	Input json.RawMessage `json:"input,omitempty"`
 }
 
 // Tool is a tool's name, description and JSON Schema for its input.
@@ -121,12 +133,13 @@ type Usage struct {
 	// reuse it is the whole prompt. The whole prompt is InputTokens plus *Reused.
 	InputTokens  int
 	OutputTokens int
-	Reused       *int // prompt tokens served from the cached prefix
-	KV           *KV  // KV cache facts (reused, slot, match, precision), when reported
-	QueueWaitMS  *int // time spent waiting in the server's queue
-	TTFTMS       *int // time to first token
-	PrefillMS    *int // prompt prefill duration
-	DecodeMS     *int // token decode duration
+	Reused       *int                 // prompt tokens served from the cached prefix
+	KV           *KV                  // KV cache facts (reused, slot, match, precision), when reported
+	Interp       *proto.InterpSummary // opt-in interpretability summary (tool_vote, salience), when reported
+	QueueWaitMS  *int                 // time spent waiting in the server's queue
+	TTFTMS       *int                 // time to first token
+	PrefillMS    *int                 // prompt prefill duration
+	DecodeMS     *int                 // token decode duration
 	Wall         time.Duration
 }
 

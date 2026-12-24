@@ -101,6 +101,15 @@ type Config struct {
 	// StopRepeats ends a turn with repeat_loop when one call repeats RepeatLimit times with an unchanged result
 	// (RepeatGuard; calibration pre-registration §4.5).
 	StopRepeats bool
+	// Interp asks a supporting server for constrained tool-vote probabilities and attention-layer coverage on each request,
+	// recorded in proto.Usage.Interp.
+	Interp bool
+	// BanFailedRepeat excludes failed or refused tool calls on the immediate retry, plus read-only calls that already
+	// repeated with an unchanged result until a file changes (banrepeat.go).
+	BanFailedRepeat bool
+	// SalienceMask ranks non-superseded observation-masking candidates by full-attention salience density (salience / tokens)
+	// reported by the server, stubbing the lowest-density half of candidate bytes first (mask.go).
+	SalienceMask bool
 	// DeathNotes adds to a bash result why the command died (deathnotes.go): that it stalled, or that it keeps failing
 	// with no file changed.
 	DeathNotes bool
@@ -441,6 +450,7 @@ func (s *Session) Run(ctx context.Context) (string, error) {
 	resent := 0                                             // resends of this request after a refusal for no tool call (NoToolCallNudge)
 	var room *int                                           // bytes this response's results may still take (Config.FitWindow); nil: no window cap
 	var repeats RepeatGuard                                 // the turn's unchanged repeats (Config.StopRepeats)
+	var banRepeats banRepeatState                           // per-turn grammar exclusions (Config.BanFailedRepeat)
 	deaths := deathNotes{ws: s.cfg.WS}                      // the turn's failed commands (Config.DeathNotes)
 	var cycles cycleGuard                                   // the turn's recent calls (Config.StopCycles)
 	cycled, warned := false, false                          // a cycle completed; the budget warning went out (BudgetWarning)
@@ -552,6 +562,15 @@ func (s *Session) Run(ctx context.Context) (string, error) {
 		if s.cfg.Log != nil {
 			sendReq.RequestID = formatRequestID(string(s.cfg.Log.ID()), n)
 		}
+		if s.cfg.Interp {
+			sendReq.Interp = true
+		}
+		if s.wantSalience(n) {
+			sendReq.InterpSalience = true
+		}
+		if s.cfg.BanFailedRepeat {
+			sendReq.ExcludeCalls = banRepeats.active()
+		}
 		reqEv, err := s.record(proto.EvRequestSent, cause, proto.RequestSent{Request: n, Server: srv.Name(), Model: s.conv.Model,
 			Prompt: s.promptEstimate(sentBytes), Bytes: wireBytes(srv, sendReq)})
 		if err != nil {
@@ -587,6 +606,9 @@ func (s *Session) Run(ctx context.Context) (string, error) {
 			return proto.StopError, err
 		}
 		u := usageOf(n, srv.Name(), resp)
+		if s.cfg.SalienceMask {
+			s.noteSalience(u.Interp)
+		}
 		s.noteUsage(u.Prompt)
 		if u.Prompt > 0 && reqBytes > 0 {
 			s.winPrompt, s.winBytes = u.Prompt, reqBytes
@@ -623,6 +645,9 @@ func (s *Session) Run(ctx context.Context) (string, error) {
 
 		var results []server.ToolResult
 		var over *proto.BudgetExceeded // the tool-call budget a call in this response tripped
+		if s.cfg.BanFailedRepeat {
+			banRepeats.beginResponse()
+		}
 		for _, b := range resp.Content {
 			if b.Type != "tool_use" {
 				continue
@@ -820,6 +845,9 @@ func (s *Session) Run(ctx context.Context) (string, error) {
 			}
 			// The repeat count is taken on the result before any note, so a note's own count cannot make a repeat
 			// look changed; a replay recovers that result with StripNotes.
+			if s.cfg.BanFailedRepeat {
+				banRepeats.observe(b.Name, b.Input, fin, ran, s.readOnly(b.Name), b.Name == "done" && s.cfg.EditTask && !finished)
+			}
 			if s.cfg.StopRepeats || s.cfg.ResultNotes {
 				n, stop := repeats.Observe(key, RepeatResult(fin.Result, ran.State))
 				repeatLoop = repeatLoop || (s.cfg.StopRepeats && stop)
@@ -1364,6 +1392,7 @@ func usageOf(n int, srvName string, resp *server.Response) proto.Usage {
 		Reused:      resp.Usage.Reused,
 		Prefilled:   prefilled,
 		KV:          kv,
+		Interp:      resp.Usage.Interp,
 		Output:      resp.Usage.OutputTokens,
 		QueueWaitMS: resp.Usage.QueueWaitMS,
 		TTFTMS:      resp.Usage.TTFTMS,
