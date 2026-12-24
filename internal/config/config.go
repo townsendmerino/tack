@@ -400,6 +400,10 @@ type Run struct {
 	// reported by a supporting goinfer server, stubbing the lowest-density half of candidate bytes first (loop.Config.SalienceMask).
 	// Default off.
 	SalienceMask bool `toml:"salience_mask"`
+	// BanRepeatTool excludes the repeated read-only or consecutively failing tool's name at token 1 for the next request
+	// via goinfer's constrained grammar while keeping the prompt unchanged, ignoring [window nearly full] results
+	// (loop.Config.BanRepeatTool). Default off.
+	BanRepeatTool bool `toml:"ban_repeat_tool"`
 
 	// applied is the profile Load applied; fromProfile is the settings it turned on that the file did not set.
 	applied     string

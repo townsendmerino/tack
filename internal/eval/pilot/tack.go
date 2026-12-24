@@ -92,6 +92,7 @@ var RunSettings = map[string]bool{
 	"interp":                 true, // opt-in /v1/messages tool-vote & layer-coverage telemetry
 	"ban_failed_repeat":      true, // deterministic grammar ban of failed or unchanged-repeat calls
 	"salience_mask":          true, // full-attention per-token salience density ranking for observation masking
+	"ban_repeat_tool":        true, // tool-name-level 1-step grammar nudge on unchanged read-only repeat or repeated tool error
 }
 
 // runLines is the config lines that switch settings on, under the [run] table TackConfig ends with.
