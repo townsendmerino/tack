@@ -18,7 +18,8 @@ type Inspection struct {
 	Reused      *int // of them, the ones the server reused; nil when it did not say
 	Window      int  // the window a compaction last reported, 0 before one
 	Compactions int
-	Composition map[string]int // tokens by kind from the last context.assembled; nil before one
+	Interp      *proto.InterpSummary // the last request's interpretability summary; nil when off or unreported
+	Composition map[string]int       // tokens by kind from the last context.assembled; nil before one
 	Total       int
 }
 
@@ -35,7 +36,7 @@ func (s *inspectState) apply(p any) {
 		s.i.Requests++
 		s.i.Output += e.Output
 		s.i.WallMS += e.WallMS
-		s.i.Prompt, s.i.Reused = e.Prompt, e.Reused
+		s.i.Prompt, s.i.Reused, s.i.Interp = e.Prompt, e.Reused, e.Interp
 	case proto.Compaction:
 		s.i.Compactions++
 		if e.Window > 0 {
@@ -76,6 +77,9 @@ func inspectorRows(i Inspection, window, rows int) []string {
 	if i.Compactions > 0 {
 		out = append(out, fmt.Sprintf("%d compactions", i.Compactions))
 	}
+	if line := formatInterpLine(i.Interp); line != "" {
+		out = append(out, line)
+	}
 	if i.Composition == nil {
 		out = append(out, "composition by kind: waits for the daemon's context ledger")
 		return out[:min(len(out), rows)]
@@ -101,4 +105,28 @@ func inspectorRows(i Inspection, window, rows int) []string {
 		out = append(out[:rows-1], fmt.Sprintf("… %d more", len(out)-(rows-1)))
 	}
 	return out
+}
+
+func formatInterpLine(in *proto.InterpSummary) string {
+	if in == nil {
+		return ""
+	}
+	var line string
+	switch {
+	case len(in.Votes) >= 2:
+		line = fmt.Sprintf("tool vote %s %.2f · %s %.2f", in.Votes[0].Tool, in.Votes[0].Prob, in.Votes[1].Tool, in.Votes[1].Prob)
+	case len(in.Votes) == 1:
+		line = fmt.Sprintf("tool vote %s %.2f", in.Votes[0].Tool, in.Votes[0].Prob)
+	case in.ChosenTool != "":
+		line = fmt.Sprintf("tool vote %s %.2f", in.ChosenTool, in.Confidence)
+	}
+	if in.TotalLayers > 0 {
+		cov := fmt.Sprintf("%d/%d attn layers", in.AttnLayersCovered, in.TotalLayers)
+		if line == "" {
+			line = cov
+		} else {
+			line += " · " + cov
+		}
+	}
+	return line
 }

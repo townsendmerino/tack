@@ -344,21 +344,50 @@ type KVUsage struct {
 	Precision string `json:"precision,omitempty"`
 }
 
+// ToolVoteEntry is one offered tool's probability share at the constrained deciding token.
+type ToolVoteEntry struct {
+	Tool string  `json:"tool"`
+	Prob float64 `json:"prob"`
+}
+
+// BlockSalienceEntry records causal full-attention salience aggregated over one request content block.
+type BlockSalienceEntry struct {
+	MsgIndex   int     `json:"msg_idx"`
+	BlockIndex int     `json:"block_idx"`
+	Type       string  `json:"type"`
+	ToolUseID  string  `json:"tool_use_id,omitempty"`
+	UTF16Lo    int     `json:"utf16_lo"`
+	UTF16Hi    int     `json:"utf16_hi"`
+	Tokens     int     `json:"tokens"`
+	Salience   float64 `json:"salience"`
+}
+
+// InterpSummary records the server's opt-in interpretability readout for a request (goinfer G12).
+type InterpSummary struct {
+	ChosenTool        string               `json:"chosen_tool,omitempty"`
+	Confidence        float64              `json:"confidence,omitempty"`
+	Votes             []ToolVoteEntry      `json:"votes,omitempty"`
+	AttnLayersCovered int                  `json:"attn_layers_covered"`
+	TotalLayers       int                  `json:"total_layers"`
+	Blocks            []BlockSalienceEntry `json:"blocks,omitempty"`
+}
+
 type Usage struct {
-	Request     int      `json:"request"`
-	Server      string   `json:"server"`
-	ServerID    string   `json:"server_id,omitempty"`
-	Prompt      int      `json:"prompt"`
-	Reused      *int     `json:"reused,omitempty"`
-	Prefilled   *int     `json:"prefilled,omitempty"`
-	KV          *KVUsage `json:"kv,omitempty"`
-	Output      int      `json:"output"`
-	QueueWaitMS *int     `json:"queue_wait_ms,omitempty"`
-	TTFTMS      *int     `json:"ttft_ms,omitempty"`
-	PrefillMS   *int     `json:"prefill_ms,omitempty"`
-	DecodeMS    *int     `json:"decode_ms,omitempty"`
-	DecodeTPS   *float64 `json:"decode_tps,omitempty"`
-	WallMS      int      `json:"wall_ms"`
+	Request     int            `json:"request"`
+	Server      string         `json:"server"`
+	ServerID    string         `json:"server_id,omitempty"`
+	Prompt      int            `json:"prompt"`
+	Reused      *int           `json:"reused,omitempty"`
+	Prefilled   *int           `json:"prefilled,omitempty"`
+	KV          *KVUsage       `json:"kv,omitempty"`
+	Interp      *InterpSummary `json:"interp,omitempty"`
+	Output      int            `json:"output"`
+	QueueWaitMS *int           `json:"queue_wait_ms,omitempty"`
+	TTFTMS      *int           `json:"ttft_ms,omitempty"`
+	PrefillMS   *int           `json:"prefill_ms,omitempty"`
+	DecodeMS    *int           `json:"decode_ms,omitempty"`
+	DecodeTPS   *float64       `json:"decode_tps,omitempty"`
+	WallMS      int            `json:"wall_ms"`
 }
 
 // BudgetExceeded ends a turn because a budget tripped (DESIGN §6.3).

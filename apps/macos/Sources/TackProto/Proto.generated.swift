@@ -56,6 +56,28 @@ public struct AssistantMessage: Codable, Equatable, Sendable {
     }
 }
 
+public struct BlockSalienceEntry: Codable, Equatable, Sendable {
+    public var msgIndex: Int
+    public var blockIndex: Int
+    public var type: String
+    public var toolUseID: String?
+    public var utF16Lo: Int
+    public var utF16Hi: Int
+    public var tokens: Int
+    public var salience: Double
+
+    enum CodingKeys: String, CodingKey {
+        case msgIndex = "msg_idx"
+        case blockIndex = "block_idx"
+        case type = "type"
+        case toolUseID = "tool_use_id"
+        case utF16Lo = "utf16_lo"
+        case utF16Hi = "utf16_hi"
+        case tokens = "tokens"
+        case salience = "salience"
+    }
+}
+
 public struct BudgetExceeded: Codable, Equatable, Sendable {
     public var budget: String
     public var limit: Double
@@ -341,6 +363,24 @@ public struct InitializeResult: Codable, Equatable, Sendable {
         case `protocol` = "protocol"
         case capabilities = "capabilities"
         case privileged = "privileged"
+    }
+}
+
+public struct InterpSummary: Codable, Equatable, Sendable {
+    public var chosenTool: String?
+    public var confidence: Double?
+    public var votes: [ToolVoteEntry]?
+    public var attnLayersCovered: Int
+    public var totalLayers: Int
+    public var blocks: [BlockSalienceEntry]?
+
+    enum CodingKeys: String, CodingKey {
+        case chosenTool = "chosen_tool"
+        case confidence = "confidence"
+        case votes = "votes"
+        case attnLayersCovered = "attn_layers_covered"
+        case totalLayers = "total_layers"
+        case blocks = "blocks"
     }
 }
 
@@ -882,6 +922,16 @@ public struct ToolStarted: Codable, Equatable, Sendable {
     }
 }
 
+public struct ToolVoteEntry: Codable, Equatable, Sendable {
+    public var tool: String
+    public var prob: Double
+
+    enum CodingKeys: String, CodingKey {
+        case tool = "tool"
+        case prob = "prob"
+    }
+}
+
 public struct TraceGetParams: Codable, Equatable, Sendable {
     public var session: SessionID
 
@@ -926,6 +976,7 @@ public struct Usage: Codable, Equatable, Sendable {
     public var reused: Int?
     public var prefilled: Int?
     public var kv: KVUsage?
+    public var interp: InterpSummary?
     public var output: Int
     public var queueWaitMS: Int?
     public var ttftms: Int?
@@ -942,6 +993,7 @@ public struct Usage: Codable, Equatable, Sendable {
         case reused = "reused"
         case prefilled = "prefilled"
         case kv = "kv"
+        case interp = "interp"
         case output = "output"
         case queueWaitMS = "queue_wait_ms"
         case ttftms = "ttft_ms"

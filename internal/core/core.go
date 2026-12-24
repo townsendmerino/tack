@@ -89,6 +89,12 @@ type Options struct {
 	FitReplyTokens int
 	// StopRepeats ends a session's turn when one call repeats unchanged (loop.Config.StopRepeats).
 	StopRepeats bool
+	// Interp asks a supporting server for constrained tool-vote probabilities and attention-layer coverage (loop.Config.Interp).
+	Interp bool
+	// BanFailedRepeat excludes failed or unchanged-repeat tool calls in the server's constrained grammar (loop.Config.BanFailedRepeat).
+	BanFailedRepeat bool
+	// SalienceMask ranks non-superseded compaction candidates by per-token full-attention salience density (loop.Config.SalienceMask).
+	SalienceMask bool
 	// KeepErrorLines keeps the lines that look like errors in a cut tool result (loop.Config.KeepErrorLines).
 	KeepErrorLines bool
 	// DeathNotes says in a bash result why the command died (loop.Config.DeathNotes).
@@ -1082,7 +1088,7 @@ func (c *Core) build(id proto.SessionID, log *store.Log, ws *tools.Workspace, cr
 	cfg := loop.Config{Source: src, Tools: tools.New(ro), ReadLines: ro.WholeReadLines(), WS: ws, Log: log,
 		Blobs: c.opt.Store.Blobs, Budget: c.opt.Budget, Sampling: c.opt.Sampling, Emit: bind.emitTurn, Record: bind.recordTurn, FitWindow: c.opt.FitWindow, FitReplyTokens: c.opt.FitReplyTokens, StopRepeats: c.opt.StopRepeats, KeepErrorLines: c.opt.KeepErrorLines, DeathNotes: c.opt.DeathNotes, StopCycles: c.opt.StopCycles, BudgetWarning: c.opt.BudgetWarning, MaskObservations: c.opt.MaskObservations, Summarize: c.opt.Summarize, SummaryStatements: c.opt.SummaryStatements, SummaryInContext: c.opt.SummaryInContext, History: c.opt.History, SummaryRetrieve: c.opt.SummaryRetrieve, Searcher: retrieve, CompactAtCliff: c.opt.CompactAtCliff, WidenRepeats: c.opt.WidenRepeats, ResultNotes: c.opt.ResultNotes,
 		VerifyDone: c.opt.VerifyDone, RestateTask: c.opt.RestateTask, TripwireLimit: c.opt.TripwireThreshold,
-		CodeModeHint: c.opt.CodeModeHint}
+		CodeModeHint: c.opt.CodeModeHint, Interp: c.opt.Interp, BanFailedRepeat: c.opt.BanFailedRepeat, SalienceMask: c.opt.SalienceMask}
 	if c.opt.VerifyCommands != nil {
 		cfg.VerifyCommands = c.opt.VerifyCommands(ws.Root())
 	}

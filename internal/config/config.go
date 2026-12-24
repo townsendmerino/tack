@@ -389,6 +389,17 @@ type Run struct {
 	// turn before any request, recorded as a preflight event, so it is never charged to the model (core.Options.Preflight).
 	// It changes no request's bytes. Default off; not an E1 arm setting.
 	Preflight bool `toml:"preflight"`
+	// Interp asks a supporting goinfer server for constrained tool-vote probabilities and attention-layer coverage on
+	// /v1/messages, recording them in usage.interp (loop.Config.Interp). Default off.
+	Interp bool `toml:"interp"`
+	// BanFailedRepeat instructs a supporting goinfer server's constrained tool grammar to exclude any tool call that failed
+	// or was refused on the previous step, plus read-only calls that already repeated with an unchanged result until a file
+	// changes (loop.Config.BanFailedRepeat). Default off.
+	BanFailedRepeat bool `toml:"ban_failed_repeat"`
+	// SalienceMask ranks non-superseded observation-masking candidates by full-attention salience density (salience / tokens)
+	// reported by a supporting goinfer server, stubbing the lowest-density half of candidate bytes first (loop.Config.SalienceMask).
+	// Default off.
+	SalienceMask bool `toml:"salience_mask"`
 
 	// applied is the profile Load applied; fromProfile is the settings it turned on that the file did not set.
 	applied     string

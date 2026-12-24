@@ -1,8 +1,11 @@
 package loop
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
+	"math"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -35,20 +38,22 @@ const (
 
 // observation is one tool result the conversation holds, as the masking rule reads it.
 type observation struct {
-	id, tool  string
-	path      string // the call's path argument, if it has one
-	key       string // a read's path; a command's text, on one line
-	from, n   int    // a read's line range as asked: from line from, n lines; 0, 0 for the whole file
-	ok        bool   // the call succeeded
-	truncated bool   // the result was cut or replaced to fit (ToolFinished.Truncated)
-	ver       int    // a read's file version (fileVersions.of), set by track
-	whole     int    // the lines a read with no range returned (Config.ReadLines), set by track
-	req       int    // the request whose response made the call
-	bytes     int
-	first     string // the result's first line, cut to a stub's length
-	masked    bool
-	pinned    bool   // it superseded an earlier read: kept whole (coveredLater)
-	callKey   string // the call's CallKey, set by the loop: a compaction that stubs it clears its widening chain
+	id, tool    string
+	path        string // the call's path argument, if it has one
+	key         string // a read's path; a command's text, on one line
+	from, n     int    // a read's line range as asked: from line from, n lines; 0, 0 for the whole file
+	ok          bool   // the call succeeded
+	truncated   bool   // the result was cut or replaced to fit (ToolFinished.Truncated)
+	ver         int    // a read's file version (fileVersions.of), set by track
+	whole       int    // the lines a read with no range returned (Config.ReadLines), set by track
+	req         int    // the request whose response made the call
+	bytes       int
+	first       string // the result's first line, cut to a stub's length
+	masked      bool
+	pinned      bool    // it superseded an earlier read: kept whole (coveredLater)
+	callKey     string  // the call's CallKey, set by the loop: a compaction that stubs it clears its widening chain
+	density     float64 // latest full-attention salience per token (salience / tokens), when hasSalience
+	hasSalience bool
 }
 
 // observe is the observation of one tool result.
@@ -161,12 +166,64 @@ func (o observation) span() string {
 	return fmt.Sprintf(" from line %d, %d lines", o.from, o.n)
 }
 
+// wantSalience reports whether request req should ask the server for per-block full-attention salience so a compaction
+// before request req+1 can rank age-eligible observations by density.
+func (s *Session) wantSalience(req int) bool {
+	if !s.cfg.SalienceMask || (!s.cfg.MaskObservations && !s.cfg.CompactAtCliff) {
+		return false
+	}
+	for i := range s.obs {
+		o := &s.obs[i]
+		if !o.masked && o.bytes > maskMinBytes && o.req <= req-maskKeepRequests {
+			return true
+		}
+	}
+	return false
+}
+
+// noteSalience updates unmasked observations with the per-token salience density reported on the latest response.
+func (s *Session) noteSalience(in *proto.InterpSummary) {
+	if in == nil || len(in.Blocks) == 0 || len(s.obs) == 0 {
+		return
+	}
+	byID := make(map[string]float64, len(in.Blocks))
+	for _, b := range in.Blocks {
+		if b.ToolUseID == "" {
+			continue
+		}
+		byID[b.ToolUseID] = b.Salience / float64(max(b.Tokens, 1))
+	}
+	for i := range s.obs {
+		if d, ok := byID[s.obs[i].id]; ok && !s.obs[i].masked {
+			s.obs[i].density, s.obs[i].hasSalience = d, true
+		}
+	}
+}
+
+type maskCandidate struct {
+	obsIdx int
+	res    proto.MaskedResult
+}
+
+func (s *Session) obsDensity(idx int) float64 {
+	if s.obs[idx].hasSalience {
+		return s.obs[idx].density
+	}
+	return math.Inf(1)
+}
+
 // maskStubs is what a compaction before request next would replace, each stub shorter than the result it replaces,
 // over maskMinBytes: each unmasked read that a later read covers (coveredLater), and each unmasked command output from
 // before the last maskKeepRequests requests. With wide (a compaction at the cliff, Config.CompactAtCliff), also each
 // grep or glob output and each whole-file read from before the last maskKeepRequests requests. It marks them masked.
 func (s *Session) maskStubs(next int, wide bool) []proto.MaskedResult {
+	return s.maskStubsWithSalience(next, wide, false)
+}
+
+func (s *Session) maskStubsWithSalience(next int, wide, forceAll bool) []proto.MaskedResult {
 	var out []proto.MaskedResult
+	var picked, ageCands []maskCandidate
+	rankSalience := s.cfg.SalienceMask && !forceAll
 	old := func(o *observation) bool { return o.req <= next-1-maskKeepRequests }
 	for i := range s.obs {
 		o := &s.obs[i]
@@ -201,11 +258,73 @@ func (s *Session) maskStubs(next int, wide bool) []proto.MaskedResult {
 		if len(stub) >= o.bytes {
 			continue
 		}
-		o.masked = true
-		if cover >= 0 && (o.from != 0 || o.n != 0 || o.pinned) { // a range read, or a kept one, superseded: keep its coverer whole
-			s.obs[cover].pinned = true
+		res := proto.MaskedResult{ID: o.id, Stub: stub}
+		if !rankSalience {
+			o.masked = true
+			if cover >= 0 && (o.from != 0 || o.n != 0 || o.pinned) { // a range read, or a kept one, superseded: keep its coverer whole
+				s.obs[cover].pinned = true
+			}
+			out = append(out, res)
+			continue
 		}
-		out = append(out, proto.MaskedResult{ID: o.id, Stub: stub})
+		if cover >= 0 {
+			o.masked = true
+			if o.from != 0 || o.n != 0 || o.pinned {
+				s.obs[cover].pinned = true
+			}
+			picked = append(picked, maskCandidate{obsIdx: i, res: res})
+			continue
+		}
+		ageCands = append(ageCands, maskCandidate{obsIdx: i, res: res})
+	}
+	if !rankSalience {
+		return out
+	}
+	hasMeasured := false
+	totalBytes := 0
+	for _, c := range ageCands {
+		totalBytes += s.obs[c.obsIdx].bytes
+		if s.obs[c.obsIdx].hasSalience {
+			hasMeasured = true
+		}
+	}
+	switch {
+	case !hasMeasured:
+		for _, c := range ageCands {
+			s.obs[c.obsIdx].masked = true
+			picked = append(picked, c)
+		}
+	case len(ageCands) == 1:
+		if len(picked) == 0 {
+			s.obs[ageCands[0].obsIdx].masked = true
+			picked = append(picked, ageCands[0])
+		}
+	case len(ageCands) > 1:
+		ranked := slices.Clone(ageCands)
+		slices.SortFunc(ranked, func(a, b maskCandidate) int {
+			if c := cmp.Compare(s.obsDensity(a.obsIdx), s.obsDensity(b.obsIdx)); c != 0 {
+				return c
+			}
+			if c := cmp.Compare(s.obs[a.obsIdx].req, s.obs[b.obsIdx].req); c != 0 {
+				return c
+			}
+			return cmp.Compare(a.obsIdx, b.obsIdx)
+		})
+		budget, evicted := totalBytes/2, 0
+		for k := 0; k < len(ranked)-1; k++ {
+			c := ranked[k]
+			b := s.obs[c.obsIdx].bytes
+			if evicted == 0 || evicted+b <= budget {
+				s.obs[c.obsIdx].masked = true
+				evicted += b
+				picked = append(picked, c)
+			}
+		}
+	}
+	slices.SortFunc(picked, func(a, b maskCandidate) int { return cmp.Compare(a.obsIdx, b.obsIdx) })
+	out = make([]proto.MaskedResult, len(picked))
+	for i, c := range picked {
+		out[i] = c.res
 	}
 	return out
 }
@@ -270,7 +389,7 @@ func (s *Session) compact(next int, cause int64) error {
 // mask_observations' regrowth floor, so its window trigger waits for regrowth after any compaction; "cliff" and
 // "stuck" are wide (maskStubs) and never read the floor.
 func (s *Session) compactNow(next int, cause int64, trigger string) (int, error) {
-	masked := s.maskStubs(next, trigger != "window")
+	masked := s.maskStubsWithSalience(next, trigger != "window", trigger == "stuck" && s.stuckDone > 0)
 	if len(masked) == 0 {
 		return 0, nil
 	}

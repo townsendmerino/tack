@@ -89,6 +89,9 @@ var RunSettings = map[string]bool{
 	"fit_reply_1024":         true, // §22, C16's fit_window reply allowance of 1,024, written as fit_reply_tokens = 1024 (runValues)
 	"code_mode":              true, // §23, C17's code mode (run_script)
 	"code_mode_hint":         true, // §24, C18's system-prompt line naming run_script (with code_mode)
+	"interp":                 true, // opt-in /v1/messages tool-vote & layer-coverage telemetry
+	"ban_failed_repeat":      true, // deterministic grammar ban of failed or unchanged-repeat calls
+	"salience_mask":          true, // full-attention per-token salience density ranking for observation masking
 }
 
 // runLines is the config lines that switch settings on, under the [run] table TackConfig ends with.
