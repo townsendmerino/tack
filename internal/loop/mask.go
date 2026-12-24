@@ -167,14 +167,19 @@ func (o observation) span() string {
 }
 
 // wantSalience reports whether request req should ask the server for per-block full-attention salience so a compaction
-// before request req+1 can rank age-eligible observations by density.
+// before a later request can rank age-eligible observations by density. It fires only once the prompt reaches 50% of
+// the served window and at least one unmasked age-eligible observation still lacks a salience reading, avoiding
+// redundant full-prompt salience passes on every turn.
 func (s *Session) wantSalience(req int) bool {
 	if !s.cfg.SalienceMask || (!s.cfg.MaskObservations && !s.cfg.CompactAtCliff) {
 		return false
 	}
+	if w := s.cfg.Source.Window(); w > 0 && s.lastPrompt*100 < 50*w {
+		return false
+	}
 	for i := range s.obs {
 		o := &s.obs[i]
-		if !o.masked && o.bytes > maskMinBytes && o.req <= req-maskKeepRequests {
+		if !o.masked && !o.hasSalience && o.bytes > maskMinBytes && o.req <= req-maskKeepRequests {
 			return true
 		}
 	}
