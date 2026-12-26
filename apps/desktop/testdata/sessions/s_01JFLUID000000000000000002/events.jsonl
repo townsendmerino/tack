@@ -1,0 +1,7 @@
+{"seq":1,"time":"2026-12-24T17:30:00Z","type":"session.created","payload":{"workspace":"/tmp","model":"qwen3-8b-q4_k_m","mode":"plan"}}
+{"seq":2,"time":"2026-12-24T17:30:02Z","type":"user.message","payload":{"content":[{"type":"text","text":"Check how Seatbelt attributes sandbox network denials in bash tool output."}]}}
+{"seq":3,"time":"2026-12-24T17:30:02.04Z","type":"context.assembled","cause":2,"payload":{"tokens":{"history":180,"instructions":1650,"retrieved":1420,"tools":980},"total":4230,"exact":true}}
+{"seq":4,"time":"2026-12-24T17:30:02.05Z","type":"request.sent","cause":2,"payload":{"request":1,"server":"goinfer@local","model":"qwen3-8b-q4_k_m","prompt":4230}}
+{"seq":5,"time":"2026-12-24T17:30:04.20Z","type":"assistant.message","cause":4,"payload":{"request":1,"content":[{"type":"text","text":"In `ADR-014`, when a sandboxed command fails on a permission or network error (`operation not permitted`), `internal/shell` appends a `[tack sandbox note]` line so neither the model nor the user mistakes the Seatbelt boundary for a bug in the repository."}],"stop_reason":"end_turn"}}
+{"seq":6,"time":"2026-12-24T17:30:04.21Z","type":"usage","cause":4,"payload":{"request":1,"server":"goinfer@local","prompt":4230,"reused":3810,"prefilled":420,"output":64,"prefill_ms":140,"decode_ms":690,"wall_ms":845}}
+{"seq":7,"time":"2026-12-24T17:30:04.22Z","type":"turn.end","cause":2,"payload":{"stop_reason":"end_turn"}}

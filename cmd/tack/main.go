@@ -1,4 +1,4 @@
-// Command tack is the single binary for tack's CLI, TUI, daemon and ACP adapter (DESIGN §4.1, §10).
+// Command tack is the single binary for tack's CLI, TUI, desktop launcher, daemon and ACP adapter (DESIGN §4.1, §10, ADR-015).
 package main
 
 import (
@@ -34,6 +34,8 @@ func dispatchMain(args []string, stdin *os.File, stdout, stderr io.Writer) int {
 			return runCmdWithStdin(args[1:], stdin, stdout, stderr)
 		}
 		return runCmd(args[1:], stdout, stderr)
+	case "desktop":
+		return desktopCmd(args[1:], stdout, stderr)
 	case "fix":
 		return fixCmd(args[1:], stdout, stderr)
 	case "eval":
@@ -116,6 +118,7 @@ func usage(w io.Writer) {
   tack [-mode plan|ask|edits|auto] [-workspace DIR] [-config FILE]
                                   the terminal screen, over the daemon (a terminal only; plan mode unless
                                   -mode or [session] mode in config.toml says otherwise)
+  tack desktop [flags]            the native GPU desktop app (launches tack-desktop beside tack or on PATH)
   tack run [--edit] [flags] "<prompt>"
                                   answer a question about a repository, or carry out an edit task (--edit)
   tack fix [-task TEXT] "<test command>"
