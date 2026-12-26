@@ -1,8 +1,8 @@
 # tack — agent notes
 
-tack is a coding agent for the Mac that runs entirely on local models: a Go daemon with a CLI and TUI, then a native
-macOS app (SwiftUI), later a Qt Linux app. It is built on ken (code search and context), goinfer (inference) and aikit
-(primitives under both).
+tack is a coding agent for macOS and Linux that runs entirely on local models: a Go daemon with a CLI, TUI and pure-Go
+GPU desktop client (`apps/desktop`, Wails v3.2 FluidUI on macOS Metal and Linux GTK4 OpenGL; ADR-015). It is built on
+ken (code search and context), goinfer (inference) and aikit (primitives under both).
 
 **`docs/design/DESIGN.md` is the authority.** Read its §0 and §1 before any non-trivial change; read the section a change
 touches before changing it. The owner's decisions are its §1 table; new decisions go in `docs/design/DECISIONS.md` as
@@ -31,8 +31,9 @@ doc comments say what each will hold.
 - **Thin clients.** The daemon parses markdown, computes highlights and diffs, counts tokens, and owns file access.
   Clients render. Every text position in the protocol is in UTF-16 code units.
 - **The log is the truth.** Every state change a client can make is an event; replaying a session's log rebuilds it.
-- **Protocol types in `internal/proto` are the source of truth.** Regenerate the Swift types in the same commit as any
-  protocol change; the fixtures in `proto/fixtures/` must pass on both sides.
+- **Protocol types in `internal/proto` are the source of truth.** Go clients (`internal/tui` and `apps/desktop`) import
+  `internal/proto` directly (ADR-015); the fixtures in `proto/fixtures/` must pass conformance tests, and any protocol
+  change must build and pass tests in `apps/desktop` too (`CGO_ENABLED=0 GOWORK=off go test -tags purego ./...`).
 - **No cgo.** The daemon is one Go binary built with cgo off: static on Linux; on darwin, which has no static binaries,
   it loads only the system libraries Go itself uses. `go run ./tools/relbuild` is the one pinned build and the gate
   that reads the built binaries; run it before a tag. macOS frameworks (Keychain) are reached through purego, as aikit
@@ -95,7 +96,7 @@ doc comments say what each will hold.
   - `go run ./tools/touched`, after the rebase. On a docs-only change it finds nothing to check and returns
     INCONCLUSIVE, which is never a pass; run `go run ./tools/touched -all` then;
   - `go run ./tools/lint`;
-  - for a protocol change, the regenerated Swift types and `proto/fixtures`.
+  - for a protocol or client-config change, `proto/fixtures` and `apps/desktop` (`CGO_ENABLED=0 GOWORK=off go test -tags purego ./...` plus `GOOS=darwin` and `GOOS=linux` `go vet -tags purego ./...`).
 - **A red CI on `main` is fixed first.** Fix forward or revert before other work, and report it.
 - **Push finished work, and read CI; do not watch it** (owner rule, from goinfer). Do not hold a turn open on CI or poll
   it. Read `gh run list --limit 5` at the next natural point: your next push, the start of the next task, and always
