@@ -425,8 +425,8 @@ type MethodSpec struct {
 	Params, Result reflect.Type
 }
 
-// Methods is every method this build speaks, keyed by name. Dispatch, the fixtures' conformance test and the Swift
-// generator all read it, so a method missing here is missing everywhere.
+// Methods is every method this build speaks, keyed by name. Dispatch and the fixtures' conformance test read it, so a
+// method missing here is missing everywhere.
 var Methods = map[string]MethodSpec{
 	MethodInitialize:        {reflect.TypeFor[InitializeParams](), reflect.TypeFor[InitializeResult]()},
 	MethodSessionNew:        {reflect.TypeFor[SessionNewParams](), reflect.TypeFor[SessionNewResult]()},

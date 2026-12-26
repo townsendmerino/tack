@@ -8,9 +8,5 @@ go.work.sum
 /bin/
 /tack
 /dist/
+apps/desktop/tack-desktop*
 .DS_Store
-
-# The Xcode project is generated from apps/macos/project.yml (XcodeGen)
-apps/macos/*.xcodeproj/
-DerivedData/
-xcuserdata/

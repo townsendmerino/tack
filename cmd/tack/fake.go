@@ -28,7 +28,7 @@ import (
 
 // fakeDaemonCmd is `tack daemon --fake <fixture> [-state-dir DIR]` (DESIGN §11.10): a real daemon over a temporary (or
 // named) state directory seeded with one or more recorded session event logs, backed by a deterministic fake model
-// source, for UI tests, TUI previews and SwiftUI previews without a model server.
+// source, for UI tests, TUI previews and desktop app previews without a model server.
 func fakeDaemonCmd(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("daemon --fake", flag.ContinueOnError)
 	fs.SetOutput(stderr)
