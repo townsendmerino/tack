@@ -229,4 +229,38 @@ func TestDesktopDaemonAutoSpawnAndComplete(t *testing.T) {
 	if len(comp.Items) != 1 || comp.Items[0].Path != "config_loader.go" {
 		t.Fatalf("workspace/complete('conf') = %+v, want [config_loader.go]", comp.Items)
 	}
+
+	// Regression test (ADR-011 & workspace isolation): even when another workspace has sessions AND wsDir already has
+	// an earlier session, launching NewDesktopApp without -session starts a fresh session in wsDir and lists only wsDir's
+	// sessions (never cross-workspace sessions).
+	otherWS := t.TempDir()
+	var otherSess proto.SessionNewResult
+	if err := conn.Call(proto.MethodSessionNew, proto.SessionNewParams{
+		Workspace: otherWS,
+		Model:     "main",
+		Mode:      proto.ModePlan,
+	}, &otherSess); err != nil {
+		t.Fatalf("session/new otherWS: %v", err)
+	}
+	app, err := NewDesktopApp(AppConfig{
+		Env:       env,
+		DialOpts:  dialOpts,
+		Workspace: wsDir,
+	})
+	if err != nil {
+		t.Fatalf("NewDesktopApp: %v", err)
+	}
+	defer app.closeConn()
+	if app.activeID == "" || app.activeID == created.Session || app.activeID == otherSess.Session {
+		t.Fatalf("NewDesktopApp attached to old session %q (earlier=%q, other=%q); want fresh session (ADR-011)",
+			app.activeID, created.Session, otherSess.Session)
+	}
+	for _, s := range app.sessions {
+		if s.ID == otherSess.Session || s.Workspace != app.workspace {
+			t.Fatalf("NewDesktopApp leaked cross-workspace session into sidebar: %+v (want workspace %q)", s, app.workspace)
+		}
+	}
+	if len(app.sessions) < 2 {
+		t.Fatalf("expected sidebar to list both earlier and new wsDir sessions, got %+v", app.sessions)
+	}
 }

@@ -351,6 +351,11 @@ func (f *SessionFold) Apply(ev proto.Event, live bool) {
 		f.WallMS += e.WallMS
 		f.Server = e.Server
 		f.PromptTokens = e.Prompt
+		if e.Prompt > f.WindowMax {
+			for f.WindowMax < e.Prompt && f.WindowMax < 262144 {
+				f.WindowMax *= 2
+			}
+		}
 		f.ReusedTokens = e.Reused
 		f.Interp = e.Interp
 	case proto.Compaction:
@@ -725,6 +730,8 @@ func (f *SessionFold) StatusLine(now time.Time) string {
 			}
 		}
 		parts = append(parts, busy)
+	} else if f.StopReason == proto.StopWindowFull {
+		parts = append(parts, fmt.Sprintf("window full (%d req, %d tools) — click + New session (⌘N) to continue", f.Requests, f.ToolCalls))
 	} else if f.StopReason != "" {
 		parts = append(parts, fmt.Sprintf("idle · last turn: %s · %d req, %d tools", f.StopReason, f.Requests, f.ToolCalls))
 	} else {
