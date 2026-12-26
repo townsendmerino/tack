@@ -129,4 +129,4 @@ sandboxed `git` commands can reach the shared `.git` directory: `tack trust -yes
 
 ## License
 
-MIT. See [`LICENSE`](LICENSE). To report a vulnerability, see [`SECURITY.md`](SECURITY.md).
+Apache-2.0. See [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE). To report a vulnerability, see [`SECURITY.md`](SECURITY.md).
