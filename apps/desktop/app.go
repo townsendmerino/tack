@@ -100,10 +100,16 @@ func NewDesktopApp(cfg AppConfig) (*DesktopApp, error) {
 	if mode == "" {
 		mode = cfg.Env.StartMode
 	}
+	ws := cfg.Workspace
+	if ws != "" {
+		if canon, err := ClientWorkspace(ws); err == nil {
+			ws = canon
+		}
+	}
 	a := &DesktopApp{
 		env:             cfg.Env,
 		dialOpts:        cfg.DialOpts,
-		workspace:       cfg.Workspace,
+		workspace:       ws,
 		skin:            cfg.Skin,
 		stressN:         cfg.StressBlocks,
 		mountCap:        capTail,
@@ -128,7 +134,7 @@ func NewDesktopApp(cfg AppConfig) (*DesktopApp, error) {
 		helpDialogOpen:  fluidui.NewProperty(false),
 		helpBodyProp:    fluidui.NewProperty(""),
 	}
-	a.fold.Workspace = cfg.Workspace
+	a.fold.Workspace = ws
 	a.fold.Mode = mode
 
 	if cfg.StressBlocks > 0 {
@@ -151,14 +157,14 @@ func NewDesktopApp(cfg AppConfig) (*DesktopApp, error) {
 		a.serverFootProp.Set("goinfer@nobara")
 		a.kenFootProp.Set("ken · engine")
 	} else {
-		if err := a.connectInitial(cfg.AttachID, mode, cfg.InitialMode != ""); err != nil {
+		if err := a.connectInitial(cfg.AttachID, mode); err != nil {
 			return nil, err
 		}
 	}
 	return a, nil
 }
 
-func (a *DesktopApp) connectInitial(attach proto.SessionID, mode proto.Mode, explicitMode bool) error {
+func (a *DesktopApp) connectInitial(attach proto.SessionID, mode proto.Mode) error {
 	c, err := Dial(a.env, a.dialOpts, a.handleSocketEvent)
 	if err != nil {
 		return err
@@ -167,31 +173,22 @@ func (a *DesktopApp) connectInitial(attach proto.SessionID, mode proto.Mode, exp
 	a.replaced = make(chan struct{})
 	a.applyCapabilities(c.Init)
 
-	var listed proto.SessionListResult
-	if err := c.Call(proto.MethodSessionList, proto.SessionListParams{Workspace: a.workspace}, &listed); err != nil {
-		// Fall back to unfiltered list if workspace has none yet (e.g. fake daemon fixtures).
-		_ = c.Call(proto.MethodSessionList, proto.SessionListParams{}, &listed)
-	}
-	if len(listed.Sessions) == 0 {
-		_ = c.Call(proto.MethodSessionList, proto.SessionListParams{}, &listed)
-	}
-	a.sessions = filterTopLevelSessions(listed.Sessions)
-
-	target := attach
-	if target == "" && !explicitMode && len(a.sessions) > 0 {
-		target = a.sessions[0].ID
-	}
-
-	if target != "" {
-		_ = LeaveAuto(c, a.workspace, target)
-		a.activeID = target
-		a.fold = NewSessionFold(target, a.env.ServerWindow)
+	if attach != "" {
+		_ = LeaveAuto(c, a.workspace, attach)
+		a.activeID = attach
+		a.fold = NewSessionFold(attach, a.env.ServerWindow)
 		var sub proto.SessionSubscribeResult
-		if err := c.Call(proto.MethodSessionSubscribe, proto.SessionSubscribeParams{Session: target, FromSeq: 0}, &sub); err != nil {
-			return fmt.Errorf("subscribe %s: %w", target, err)
+		if err := c.Call(proto.MethodSessionSubscribe, proto.SessionSubscribeParams{Session: attach, FromSeq: 0}, &sub); err != nil {
+			return fmt.Errorf("subscribe %s: %w", attach, err)
 		}
 		a.drainInitialReplay(sub.Head, 180*time.Millisecond)
+		if a.fold.Workspace != "" {
+			a.workspace = a.fold.Workspace
+		}
+		a.sessions = listWorkspaceTopLevelSessions(c, a.workspace)
 	} else {
+		// ADR-011: start fresh in the current workspace by default so typing never appends onto an old (or full-window)
+		// session, while listing this workspace's earlier sessions in the sidebar for one-click switching.
 		var created proto.SessionNewResult
 		if err := c.Call(proto.MethodSessionNew, proto.SessionNewParams{
 			Workspace: a.workspace,
@@ -209,11 +206,19 @@ func (a *DesktopApp) connectInitial(attach proto.SessionID, mode proto.Mode, exp
 			return fmt.Errorf("subscribe new session: %w", err)
 		}
 		a.drainInitialReplay(1, 100*time.Millisecond)
-		a.refreshSessionListAsync()
+		a.sessions = listWorkspaceTopLevelSessions(c, a.workspace)
 	}
 
 	a.refreshUsageAsync()
 	return nil
+}
+
+func listWorkspaceTopLevelSessions(c *Conn, workspace string) []proto.SessionInfo {
+	var listed proto.SessionListResult
+	if err := c.Call(proto.MethodSessionList, proto.SessionListParams{Workspace: workspace}, &listed); err != nil {
+		return nil
+	}
+	return filterTopLevelSessions(listed.Sessions)
 }
 
 func (a *DesktopApp) applyCapabilities(init proto.InitializeResult) {
@@ -1430,17 +1435,15 @@ func (a *DesktopApp) startNewSession() {
 func (a *DesktopApp) refreshSessionListAsync() {
 	a.mu.Lock()
 	c := a.conn
+	ws := a.workspace
 	a.mu.Unlock()
 	if c == nil {
 		return
 	}
 	go func() {
-		var listed proto.SessionListResult
-		if err := c.Call(proto.MethodSessionList, proto.SessionListParams{Workspace: a.workspace}, &listed); err != nil || len(listed.Sessions) == 0 {
-			_ = c.Call(proto.MethodSessionList, proto.SessionListParams{}, &listed)
-		}
+		sessions := listWorkspaceTopLevelSessions(c, ws)
 		a.mu.Lock()
-		a.sessions = filterTopLevelSessions(listed.Sessions)
+		a.sessions = sessions
 		a.mu.Unlock()
 	}()
 }
