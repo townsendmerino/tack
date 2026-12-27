@@ -1,8 +1,8 @@
 name: ci
 
 # Every pull request, every push to main and every release tag runs the Linux and the macOS job (darwin-only code: the
-# sandbox, its escape tests, the Swift fixture check); the repository is public (ADR-008), so standard runners are not
-# metered. A branch runs through its pull request, not on its own pushes, so it runs once.
+# sandbox and its escape tests; plus the cross-platform apps/desktop check); the repository is public (ADR-008), so
+# standard runners are not metered. A branch runs through its pull request, not on its own pushes, so it runs once.
 #
 # Every pull request runs, docs-only ones included: main requires both jobs' checks, and a required check that never
 # runs would block the merge. A push to main that touches only docs, statements or eval record files does not run; the
@@ -76,10 +76,18 @@ jobs:
       # log's durability decision, which is pending with the owner.
       - name: core fsync timing
         run: go test -count=1 -v -run TestTrafficConformsToTheProtocol ./internal/core
-      # The fixtures pass on both sides (DESIGN §9.3): the generated Swift types decode and re-encode every fixture
-      # event. Go's side is internal/proto's TestFixturesConform; staleness of the Swift file is swiftgen's test.
-      - name: swift fixture check
-        if: runner.os == 'macOS'
+      # The cross-platform desktop client (DESIGN §11, ADR-015) lives in its own nested module so Wails stays out of
+      # root go.mod and tack stays static on Linux. Check formatting, darwin and linux vet, tier-0 fold/guard/daemon-RPC
+      # tests, and zero-cgo production builds for darwin/arm64 and linux/amd64.
+      - name: desktop client
+        working-directory: apps/desktop
+        env:
+          CGO_ENABLED: "0"
+          GOWORK: "off"
         run: |
-          xcrun swiftc -o "$RUNNER_TEMP/fixturecheck" apps/macos/Sources/TackProto/*.swift apps/macos/Tests/FixtureCheck/main.swift
-          "$RUNNER_TEMP/fixturecheck" proto/fixtures/*.jsonl
+          test -z "$(gofmt -l .)"
+          GOOS=darwin go vet -tags purego ./...
+          GOOS=linux go vet -tags purego ./...
+          go test -tags purego -v -count=1 ./...
+          GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags="-s -w" -tags "purego production" -o "$RUNNER_TEMP/tack-desktop-darwin-arm64" .
+          GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -tags "purego production" -o "$RUNNER_TEMP/tack-desktop-linux-amd64" .

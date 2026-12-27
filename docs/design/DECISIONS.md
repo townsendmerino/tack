@@ -6,7 +6,9 @@ starts.
 
 ## ADR-001 — Swift types come from tack's own small generator, not goduct
 
-**Status:** decided 2026-10-16 (P0; DESIGN §9.3 left it open).
+**Status:** decided 2026-10-16 (P0; DESIGN §9.3 left it open); **superseded 2026-12-25 by ADR-015** (`apps/desktop` is
+written in Go on Wails v3.2 FluidUI and imports `internal/proto` directly; `internal/proto/swiftgen`, `tools/protogen`
+and `apps/macos` are retired).
 
 **Question.** Can goduct's intermediate representation take a Swift emitter, or does tack write its own generator?
 
@@ -429,3 +431,50 @@ requiring product decisions:
 token count and E1 replay byte-identity do not move; `interactive-v1`'s fixed prompt grows by `read_output` and `todo`
 and stays within `ADR-003`'s fixed-prompt budget. Answering an approval by single-letter shortcut while a draft sits in
 the composer requires clearing or sending the draft first.
+
+## ADR-015 — Cross-platform Go desktop app on Wails v3.2 FluidUI (`apps/desktop`), retiring SwiftUI and Qt
+
+**Status:** decided 2026-12-25 (owner). Supersedes ADR-001, replaces DESIGN §11's macOS-only SwiftUI stack and retires
+DESIGN §18's post-P5 Linux Qt / MyGo / MIQT plan. Built (`apps/desktop`, `cmd/tack/desktop.go`).
+
+**Context.** DESIGN §11 and §18 planned two separate GUI toolchains after the Go CLI/TUI: a macOS-only SwiftUI + AppKit
+client (`apps/macos`, requiring `internal/proto/swiftgen`, `tools/protogen`, XcodeGen and SwiftPM) and a post-P5 Linux
+Qt 6 / MyGo / MIQT client (`apps/linux`). Wails v3.2 (`github.com/wailsapp/wails/v3@v3.2.0`) compiles with
+`CGO_ENABLED=0 -tags purego` on both `darwin/arm64` and `linux/amd64` and offers both a pure-Go GPU widget toolkit
+(**FluidUI**: Metal on macOS, GTK 4.12+ OpenGL on Linux Wayland/X11, built-in agent widgets, headless `WAILS_SHOT`
+screenshots and `WAILS_FLUIDUI_MCP` UI automation) and a system WebView host.
+
+A side-by-side benchmark (`docs/measurements/wails-v3-gui-spike-2026-12-25.md`, code preserved on branch
+`spike/wails-v3-gui`) measured both arms up to 2,000 transcript blocks on M1 Pro (16 GB, macOS 26.7.3) and on `nobara`
+(KDE Wayland, RTX 2070 SUPER 8 GB alongside `goinfer-serve` holding `Qwen3.6-35B-A3B` at `-ctx 32768`, 6,804 MiB VRAM).
+FluidUI's virtualized renderer ran at 117.4 FPS (`0.50 ms` CPU draw) on M1 Pro and 59.9 FPS (`0.59 ms` CPU draw, `+15`
+to `+82 MiB` VRAM, zero CUDA OOM) on `nobara`, while its variable-height `MessageScroller` lacked built-in
+virtualization past ~120 blocks. Windowing `MessageScroller` in Go to mount the trailing 42 blocks and paging older
+history on demand in 30-block chunks via `MessageScroller.Prepend` (`apps/desktop`) measured `223 ms` launch, `106.3
+FPS`, `2.72 ms` p50 / `3.56 ms` p95 `draw_cpu_ms` (`< 16 ms` §11.9 budget) and `356.4 MB` physical footprint at 2,000
+blocks. After comparing both live UIs side by side, the owner chose pure-Go FluidUI.
+
+**Decision.**
+
+1. **One pure-Go desktop client (`apps/desktop`).** `apps/desktop` builds `tack-desktop` on Wails v3.2 FluidUI with
+   `CGO_ENABLED=0 -tags "purego production"` for both `darwin/arm64` (macOS 26 Metal) and `linux/amd64` (GTK 4.12+
+   OpenGL on Wayland/X11).
+2. **Separate binary and nested Go module.** `apps/desktop` keeps its own `go.mod` (`replace
+   github.com/townsendmerino/tack => ../..`) and imports only client-safe leaf packages (`internal/proto`,
+   `internal/config`, `internal/commands`, `internal/proc`). Keeping `tack` (`./cmd/tack`) and `tack-desktop` as two
+   binaries preserves `tack`'s static Linux ELF invariant (`tools/relbuild`, no `PT_INTERP` or GUI library dependency on
+   headless servers) and keeps Wails out of root `go.mod`. `tack desktop` in `cmd/tack` is a thin launcher that execs a
+   sibling or `PATH` `tack-desktop` binary.
+3. **Windowed transcript tail.** `apps/desktop` mounts at most `DefaultMountTail = 42` blocks initially in
+   `fluidui.MessageScroller` and prepends older turns in `PageStep = 30` chunks via `MessageScroller.Prepend` until
+   upstream FluidUI virtualizes variable-height message lists.
+4. **Retire Swift and Qt placeholders.** `apps/macos`, `apps/linux`, `internal/proto/swiftgen`, `tools/protogen` and
+   macOS CI's `swift fixture check` are removed. CI verifies `apps/desktop` (`gofmt`, `darwin` and `linux` `go vet`,
+   tier-0 fold/guard/daemon-RPC tests, and `darwin/arm64` + `linux/amd64` zero-cgo production builds) on every pull
+   request.
+
+**Consequences.** Protocol changes compile-check directly against `apps/desktop` with no code generator (`R7` and `R8`
+drop sharply), and Linux gets the same native desktop app as macOS immediately instead of waiting past P5. Accepted
+trade-offs relative to WebView: a ~31–33 MB stripped desktop binary, ~356 MB Metal physical footprint on macOS (above
+§11.9's original 300 MB target, driven by Metal `IOSurface` backbuffers), `+15–82 MiB` OpenGL VRAM on `nobara`, and
+explicit tail paging on 42+ step transcripts.

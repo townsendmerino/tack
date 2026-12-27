@@ -66,8 +66,7 @@ type EventSpec struct {
 	Fsync     bool
 }
 
-// EventTypes is every event type this build emits. The store, the fixtures' conformance test and the Swift generator
-// read it.
+// EventTypes is every event type this build emits. The store and the fixtures' conformance test read it.
 var EventTypes = map[EventType]EventSpec{
 	EvModelStatus:         {reflect.TypeFor[ModelStatus](), false, false},  // live only, for the status line
 	EvSessionCreated:      {reflect.TypeFor[SessionCreated](), true, true}, // the first event of every log

@@ -1,10 +1,11 @@
 # tack — design
 
-> **Status, 2026-12-23: P0 is built and P1 is in progress; §16.1 says what is built, what is behind a setting and what
-> is planned.** First drafted 2026-10-16 for the owner's review, before anything was built; sections without an "as
-> built" note still describe the plan. Scope: a Go daemon with a CLI and TUI, then a
-> native macOS app. A Qt Linux app follows later and is designed for here, not built. One consolidated doc by request:
-> it covers the new repo and the changes the design needs in ken, goinfer and aikit.
+> **Status, 2026-12-25: P0 is built, P1 is in progress, and the cross-platform Go desktop client (`apps/desktop`,
+> ADR-015) is built; §16.1 says what is built, what is behind a setting and what is planned.** First drafted 2026-10-16
+> for the owner's review, before anything was built; sections without an "as built" note still describe the plan. Scope:
+> a Go daemon with a CLI, TUI and pure-Go GPU desktop app (`apps/desktop`, Wails v3.2 FluidUI on macOS Metal and Linux
+> GTK4 OpenGL, replacing the draft's separate SwiftUI and Qt plans; ADR-015). One consolidated doc by request: it covers
+> the new repo and the changes the design needs in ken, goinfer and aikit.
 >
 > **tack runs on local models only.** It calls no hosted model. goinfer is its first-class model server; Ollama, LM
 > Studio and llama.cpp's server work through one OpenAI-compatible adapter. Claude's part is writing tack's code, through
@@ -68,11 +69,12 @@ works (§8).
 model inside it, and on first run downloads a model sized to the Mac's memory (§11.12). Nobody installs goinfer, ken or
 anything else separately; Ollama, LM Studio and a remote goinfer are optional.
 
-**Order.** Daemon and CLI first (P0–P3), then the macOS app (P4–P5), then research (P6). Each phase ends on a measured
-exit criterion, and each can be dropped without stranding the ones before it (§16).
+**Order.** Daemon and CLI first (P0–P3), then the desktop app and packaging (P4–P5; `apps/desktop` core client built
+early under ADR-015), then research (P6). Each phase ends on a measured exit criterion, and each can be dropped without
+stranding the ones before it (§16).
 
-**Repositories.** One new repo, `townsendmerino/tack`, holding the daemon, the CLI/TUI and the apps (`apps/macos/` now,
-`apps/linux/` later). ken, goinfer and aikit stay separate and gain tagged additions that tack pins (§4).
+**Repositories.** One new repo, `townsendmerino/tack`, holding the daemon, the CLI/TUI and the cross-platform Go desktop
+app (`apps/desktop/`, ADR-015). ken, goinfer and aikit stay separate and gain tagged additions that tack pins (§4).
 
 **Measure the models first.** E0 (§15.1) measures which local models can run tack's loop on each machine, how fast,
 and in how much memory, before the loop is built around them.
@@ -84,7 +86,7 @@ and in how much memory, before the loop is built around them.
 | # | decision | answer | where | status |
 |---|---|---|---|---|
 | D1 | build tack, or extend an existing agent | build tack | §2.4 | **decided** 2026-10-16 |
-| D2 | repo layout | one new repo for the daemon, CLI and both apps | §4 | **decided** 2026-10-16 |
+| D2 | repo layout | one new repo for the daemon, CLI and desktop app (`apps/desktop`, ADR-015) | §4 | **decided** 2026-10-16 (updated 2026-12-25, ADR-015) |
 | D3 | name | tack | — | **decided** 2026-10-16 |
 | D4 | visibility and license | public, MIT, from 2026-11-10 (ADR-008, replacing "private until P2's exit, then public, MIT" of 2026-10-16) | §4.4 | **decided** 2026-11-10 |
 | D5 | minimum macOS | macOS 26 (Tahoe); Apple silicon only | §11.1 | **decided** 2026-10-16 |
@@ -277,11 +279,11 @@ multi-user daemons; an editor (tack opens files in the owner's editor); model tr
 ```
 tack/
 ├── go.mod                   module github.com/townsendmerino/tack
-├── cmd/tack/                the one binary: CLI, TUI, daemon, ACP adapter, eval
+├── cmd/tack/                the static binary: CLI, TUI, daemon, ACP adapter, eval, `tack desktop` launcher
 ├── internal/
 │   ├── core/                the daemon as a library; hosted by the daemon and by --no-daemon
 │   ├── daemon/              socket server, peer-credential check, launchd / systemd glue, auto-spawn
-│   ├── proto/               protocol types (source of truth); schema and Swift emitters
+│   ├── proto/               protocol types (source of truth, imported directly by Go clients; ADR-015)
 │   ├── store/               event log (JSONL), content-addressed blob store, SQLite index
 │   ├── loop/                agent loop, compaction, subagents, budgets
 │   ├── server/              goinfer/ (Messages API) and openai/ (OpenAI-compatible local servers)
@@ -294,33 +296,32 @@ tack/
 │   ├── acp/
 │   └── eval/
 ├── apps/
-│   ├── macos/               XcodeGen project.yml, Sources/, Tests/, its own CLAUDE.md
-│   └── linux/               later: Qt 6, CMake, its own CLAUDE.md
+│   └── desktop/             cross-platform Go desktop app (`tack-desktop`, Wails v3.2 FluidUI, nested `go.mod`; ADR-015)
 ├── proto/fixtures/          golden protocol transcripts that every client tests against
 ├── eval/                    task manifests; oracles kept out of the agent's view
 └── docs/                    design/ (DESIGN.md, this doc; DECISIONS.md), measurements/
 ```
 
-### 4.2 Why one repo for the daemon and both apps
+### 4.2 Why one repo, and why `apps/desktop` has a nested `go.mod`
 
-- The protocol is the contract every client depends on. With the clients beside the daemon, a protocol change and its
-  fix in each client land in one commit, and every client runs the same fixtures in the same CI run. Generated Swift (and
-  later C++) types regenerate in that commit; CI fails if they are stale.
-- A separate app repo would make every protocol change a coordinated release across repos, and C++ cannot consume a Go
-  module, so the Qt side would end up with copied generated headers.
-- Per-directory `CLAUDE.md` files carry each toolchain's rules. Per-component tags (`v0.x` for the Go module,
-  `apps/macos/v0.y` for the app) give each its own cadence, as goinfer already tags `demo/agent/`.
+- The protocol is the contract every client depends on. With `apps/desktop` beside the daemon in one repository (`replace
+  github.com/townsendmerino/tack => ../..`), `apps/desktop` imports `internal/proto`, `internal/config`,
+  `internal/commands` and `internal/proc` directly in Go — no Swift or C++ code generator is needed (`ADR-015`,
+  superseding `ADR-001`), and a protocol change and its client update compile-check together in the same CI run.
+- Keeping `apps/desktop` in its own nested Go module keeps Wails out of root `go.mod` and preserves `tack` (`./cmd/tack`)
+  as a small, static Linux ELF binary (`tools/relbuild`), while `tack-desktop` (`CGO_ENABLED=0 -tags "purego
+  production"`) loads Metal on macOS and `libgtk-4.so.1` + OpenGL through `purego` on Linux.
+- Per-component tags (`v0.x` for the Go module, `apps/desktop/v0.y` for the desktop app) can give each its own cadence,
+  as goinfer already tags `demo/agent/`.
 - CI (`.github/workflows/ci.yml`): the Go job runs on Linux and macOS runners (the sandbox, launchd and Keychain code is
-  darwin-only; the Swift fixture check) for every pull request, and for every push to `main` that touches more than docs
-  and eval records. `main` requires both jobs' checks, and pull requests merge by auto-merge when they pass.
-  From 2026-10-19 until the repository went public (ADR-008) the macOS runner ran only on a dispatch or a tag. An app job,
-  only when `apps/macos/` or `internal/proto/` change, comes with the app (P4).
-- Split later only for a separate team, or if Qt licensing or CI cost starts slowing the Go side.
+  darwin-only, plus the `apps/desktop` vet, unit test and zero-cgo `darwin/arm64` + `linux/amd64` production build step)
+  for every pull request, and for every push to `main` that touches more than docs and eval records. `main` requires
+  both jobs' checks, and pull requests merge by auto-merge when they pass.
 
 ### 4.3 Why not inside ken or goinfer
 
 - **ken** is "fast hybrid code search for agents", a semble drop-in with its own users, and its `CLAUDE.md` makes ken's
-  Claude Code its sole editor. A harness would widen its scope and its dependencies (TUI, model servers, Swift). tack
+  Claude Code its sole editor. A harness would widen its scope and its dependencies (TUI, model servers, desktop UI). tack
   consumes ken.
 - **goinfer**'s rules are tuned for an inference engine: seven modules, provenance-gated benchmarks, a night queue,
   timing locks. A harness's day loop would fight them. `demo/agent` stays the small offline demo.
@@ -348,10 +349,9 @@ tack/
 ```mermaid
 flowchart LR
   subgraph Clients
-    APP["macOS app (SwiftUI)"]
+    APP["Desktop app: apps/desktop (Wails v3.2 FluidUI, macOS & Linux)"]
     TUI["tack TUI / CLI"]
     ACPC["tack acp: Zed, JetBrains, Neovim, Emacs"]
-    QT["Linux app (Qt, later)"]
   end
   subgraph D["tack daemon (one per user)"]
     PROTO["protocol server: JSON-RPC over a Unix socket"]
@@ -365,7 +365,6 @@ flowchart LR
   APP --> PROTO
   TUI --> PROTO
   ACPC --> PROTO
-  QT --> PROTO
   PROTO --> SESS
   SESS --> LOOP
   LOOP --> WIN
@@ -1807,12 +1806,11 @@ is out: goinfer has no tool-calling template for it (E0 pre-registration, amendm
 
 ### 9.3 Types, rendering payloads, conformance
 
-- **Go types in `internal/proto` are the source of truth.** A generator emits JSON Schema and Swift `Codable` types into
-  `apps/macos/`; CI fails if they are stale. The owner's goduct project (Go to TypeScript types) is prior art; whether its
-  intermediate form can take a Swift emitter is a P0 question, and if not, the generator is small.
-- **Fixtures.** `proto/fixtures/` holds golden transcripts: requests, responses and events. Go tests replay them against
-  the daemon; Swift tests decode, re-encode and compare after normalization. A change that breaks a fixture fails both
-  sides in the same CI run.
+- **Go types in `internal/proto` are the source of truth.** Both first-party clients (`internal/tui` and `apps/desktop`,
+  ADR-015) are written in Go and import `internal/proto` directly, so any wire change is checked by the Go compiler in
+  CI with no code generator.
+- **Fixtures.** `proto/fixtures/` holds golden transcripts: requests, responses and events. Go tests replay and validate
+  them against `proto.Methods` and `proto.EventTypes`.
 - **Tool output is text, never terminal control** (from the same library's safety-bypass group, 2026-11-02).
   - The daemon replaces control characters in tool output, except newline and tab, with a visible escape before any
     client or the model sees it.
@@ -1821,12 +1819,10 @@ is out: goinfer has no tool-calling template for it (E0 pre-registration, amendm
   - Otherwise a command's output could move the cursor, rewrite earlier lines, or forge an approval prompt in the
     TUI, or set the clipboard through OSC 52.
   - `internal/loop/control.go:escapeControl` does this in `runTool`, right after redaction, and on the build note.
-- **Clients never parse markdown or diffs.** The log stores the model's raw output (§6.2); what clients receive in
-  `session/event` is rendered from it by `internal/render`: blocks — paragraph (inline runs of text, code,
-  emphasis, links), heading, list, code (language, text, highlight spans), table, quote, rule, image, diagram. Highlight
-  spans are `(start, end, class)`, with classes from chroma's token types. Every text position in the protocol —
-  highlight spans, intra-line diff ranges — counts UTF-16 code units, the unit both Swift's `NSString` and Qt's
-  `QString` index by. Diffs arrive as hunks with line kinds and intra-line ranges.
+- **Clients stay thin.** The log stores the model's raw output (§6.2); `internal/render` (when wired) turns raw output
+  into structured blocks and highlight spans (`(start, end, class)`), counting UTF-16 code units for editor/ACP spans,
+  while `apps/desktop` renders transcript cards, unified diffs and Markdown views directly over `session/event` without
+  touching the workspace filesystem.
 - **Streaming.** `assistant.delta` carries raw text for the open block. When a block closes (a blank line outside a
   fence, a fence close, the end of the turn), `assistant.block` carries the parsed block. Clients show the open tail as
   plain text (monospace inside a fence) and swap in the parsed block. The daemon re-parses only the open block (goldmark
@@ -1848,6 +1844,8 @@ and small, because tack's session model was drawn close to ACP's.
 - `tack [-mode plan|ask|edits|auto]` — the TUI, in the current directory's workspace. It starts in the `-mode` given, else
   `[session] mode` in the owner's own `~/.config/tack/config.toml`, else `plan` (§6.6, "Which mode a session starts in"). A
   value that is not a mode is a usage error before anything starts.
+- `tack desktop [flags]` — launches the `tack-desktop` FluidUI client (from beside the `tack` binary or `PATH`),
+  forwarding workspace, config, session and mode flags (`ADR-015`).
 - `tack run [flags] "<prompt>"` — headless (`--edit` for sandboxed edit tasks on macOS, `--daemon` to run over the
   daemon, `--json` to stream events); non-zero exit on failure or a budget trip.
 - `tack fix [-task TEXT] "<test command>"` — make a failing test pass in the sandbox on macOS (§17.1).
@@ -1914,22 +1912,21 @@ Notes:
 
 ---
 
-## 11. The macOS app
+## 11. The desktop app (`apps/desktop`)
 
-### 11.1 Stack
+### 11.1 Stack (as built, ADR-015)
 
-- SwiftUI, with AppKit where SwiftUI is weak: TextKit 2 `NSTextView` for the composer and long code views, `NSPanel` for
-  the quick prompt. Observation (`@Observable`); Swift 6 language mode with strict concurrency.
-- **macOS 26 (Tahoe) minimum (D5, decided).** The app uses 26's SwiftUI without availability checks. The CLI and TUI are
-  plain Go binaries and run on older macOS anyway. By the time the app ships (P5, about spring 2027 at this doc's pace),
-  Tahoe is the current release. **Apple silicon only**, matching goinfer's Metal path.
-- The Xcode project is generated from `apps/macos/project.yml` (XcodeGen), so the agent edits YAML, not
-  `project.pbxproj`. `make app` builds the Go binary for arm64 and hands it to the Xcode build, which copies it in as
-  `Contents/MacOS/tackd` with code-sign-on-copy under the app's identity. A binary copied in after signing would break the
-  bundle's signature, and the name `tackd` keeps it from colliding with the app's own `Tack` executable on a
-  case-insensitive disk. `goinfer-serve` (Metal, from the pinned goinfer release, G9) is copied into `Contents/MacOS/`
-  the same way, and ken's embedding model into `Contents/Resources/` (§11.11).
-- SwiftPM dependencies: Sparkle 2 for updates. No markdown or highlighting libraries; the daemon sends blocks and spans.
+- **Pure Go on Wails v3.2 FluidUI** (`github.com/wailsapp/wails/v3` `pkg/fluidui`, built with `CGO_ENABLED=0 -tags
+  "purego production"`): GPU-rendered retained widgets in Go over Metal on macOS 26 (`darwin/arm64`, loading only Go's
+  four standard darwin system libraries) and GTK 4.12+ OpenGL on Linux Wayland/X11 (`linux/amd64`, loading `libgtk-4.so.1`
+  at runtime through `purego`).
+- **macOS 26 (Tahoe) minimum on Mac (D5, decided), Apple silicon only**, matching goinfer's Metal path; **Linux x86_64**
+  tested on Nobara 44 KDE Plasma Wayland alongside `goinfer-serve` CUDA (`docs/measurements/wails-v3-gui-spike-2026-12-25.md`).
+- **Isolated nested module (`apps/desktop/go.mod`).** Imports only `internal/proto`, `internal/config`,
+  `internal/commands` and `internal/proc` from the root module (`replace github.com/townsendmerino/tack => ../..`). For
+  macOS distribution (`apps/desktop/RELEASING.md`), `Tack.app/Contents/MacOS/` bundles `tack-desktop`, `tack`, and
+  `goinfer-serve` (Metal), plus ken's embedding model in `Contents/Resources/` (§11.11), all signed under one Developer
+  ID identity and notarized together.
 
 ### 11.2 Anatomy
 
@@ -1956,15 +1953,18 @@ Notes:
   hunk), Todo, Usage.
 - Several windows; any session can open in its own.
 
-### 11.3 Transcript rendering
+### 11.3 Transcript rendering (as built, ADR-015)
 
-- Rows are the daemon's blocks (§9.3) in a lazily laid-out list. Paragraph runs become `AttributedString`; code becomes
-  monospace text with highlight spans mapped to the theme, and long code a TextKit 2 view; tables become a grid; mermaid
-  stays text in v1 (if the owner's gomaid ships, the daemon can send SVG later).
-- The streaming tail updates at most every ~33 ms, coalesced, and is swapped for the parsed block when it closes. A delta
-  never re-lays out earlier rows.
-- Selection works within a block, and a message or a whole session copies as markdown. Selecting across blocks would
-  need the transcript in one TextKit 2 view; a P4 spike decides whether that is worth its cost.
+- Transcript items fold deterministically from `session/event` (`apps/desktop/session.go:SessionFold`): user bubbles,
+  collapsible reasoning rows, folded exploration `WorkGroup` cards (consecutive `read`/`glob`/`grep`/`search`/`symbol`
+  steps), unfolded `fluidui.DiffView` edit cards, inline `fluidui.ApprovalRequest` cards, tool cards and
+  `fluidui.MarkdownView` replies.
+- **Windowed `MessageScroller` tail.** Because `fluidui.MessageScroller` does not yet virtualize variable-height children,
+  `apps/desktop` mounts at most the trailing `DefaultMountTail = 42` items initially and prepends older history on demand
+  in `PageStep = 30` chunks via `MessageScroller.Prepend` (anchored to the first visible item so scroll position does not
+  jump), keeping a 2,000-block session at ~106 FPS (`2.72 ms` p50 / `3.56 ms` p95 CPU draw).
+- The streaming tail (`assistant.delta`) updates at most every ~33 ms, coalesced on the UI thread, and settles into the
+  persisted `assistant.message` block on `turn.end`.
 
 ### 11.4 Composer
 
@@ -1984,7 +1984,8 @@ pickers; ⌘↩ sends, ⎋ cancels, ⌥↩ steers a running turn.
 
 ### 11.6 Context inspector and usage
 
-As in §7.7, plus a per-day usage chart (Swift Charts: tokens, prefill and decode time, reuse share) and a budget editor.
+As in §7.7 (`fluidui.InspectorList` tabs for `Context`, `Changes`, `Todos` and `Usage`), plus later `fluidui.Chart`
+per-day usage views (tokens, prefill and decode time, reuse share) and a budget editor.
 
 ### 11.7 Daemon, settings, servers
 
@@ -2013,13 +2014,17 @@ As in §7.7, plus a per-day usage chart (Swift Charts: tokens, prefill and decod
 - Launch to interactive under 1 s with the daemon already running.
 - Under 300 MB of app memory with 10 sessions open; the app's memory counts against the budget a Mac-side model needs.
 
-### 11.10 Testing
+### 11.10 Testing (as built, ADR-015)
 
-- Swift Testing for view models, and for protocol decoding against `proto/fixtures/`.
-- A fake daemon (`tack daemon --fake <fixture>`) replays a fixture for UI tests and SwiftUI previews.
-- An XCUITest smoke run: open a workspace, send a prompt to the fake daemon, approve, see the diff.
-- **A visual review loop.** The owner is a backend engineer; the app needs a cheap way to be looked at. Cowork can drive
-  the built app with computer use and attach screenshots to each review.
+- Go unit tests in `apps/desktop/desktop_test.go` verify `SessionFold` grouping/diffs/streaming, `ADR-009` + `ADR-014`
+  approval key guards, tail windowing, `@path` token extraction, and detached `tack daemon run` auto-spawn +
+  `workspace/complete` on both Linux and macOS CI.
+- A fake daemon (`tack daemon --fake <fixture>`) replays recorded session fixtures for deterministic UI previews and
+  headless screenshot checks.
+- **Built-in GPU screenshot and MCP UI automation (`-tags desktopgui`).** Non-`production` FluidUI builds support
+  `WAILS_SHOT=/path.png` for sub-second off-screen Metal/OpenGL PNG capture and `WAILS_FLUIDUI_MCP=127.0.0.1:<port>` for
+  programmatic widget inspection, input injection and `frame_timing` p50/p95 draw-budget assertions (`production` tags
+  strip both).
 
 ### 11.11 Distribution
 
@@ -2381,11 +2386,11 @@ run faster; the app's review loop is the part more agent throughput does not com
 
 | phase | scope | size | exit | droppable |
 |---|---|---|---|---|
-| **P0** foundations | repo, CI, protocol types and fixtures, Swift generator stub, store; the goinfer server adapter, supervisor and remote connection; cassettes; `tack run` for read-only questions on a local model; ken K1–K2 (in ken); **E0** at night; the A0-against-A0k pilot | 2–3 wk | E0 and the pilot recorded; `tack run` answers a question about ken from cassettes in CI | no |
+| **P0** foundations | repo, CI, protocol types and fixtures, store; the goinfer server adapter, supervisor and remote connection; cassettes; `tack run` for read-only questions on a local model; ken K1–K2 (in ken); **E0** at night; the A0-against-A0k pilot | 2–3 wk | E0 and the pilot recorded; `tack run` answers a question about ken from cassettes in CI | no |
 | **P1** daily-driver CLI | the tools except `symbol` and `web_fetch` (P5; the network stays fully denied in P1); permissions and sandbox; ken in-process; instruction files with the fixed-prompt budget and sections (K9); compaction; checkpoints; subagents; TUI; daemon with auto-spawn; budgets and halt; usage table; the OpenAI-compatible adapter; goinfer G2, G3, G6; E1 pilot, then the A0-against-A1 P1 screen | 5–7 wk | the owner uses it for a week of real work; the P1 screen passes (§15.3: it rules out a gap over about 29 points, not a gap over 14) | no |
 | **P2** context engine | ken K3–K8 (in ken); the ledger; staleness; `symbol`; auto-context; prefix-aware assembly measured; TUI inspector; transcripts corpus | 4–6 wk | the P2 rule: ship, park or fail | a fail parks features, not the product |
 | **P3** fast turns, no swap | reuse tuning and residency; the small jobs with their gates; admission and the memory guard on the Mac; the nobara server hardened | 3–4 wk | the P3 rule plus E2 | yes |
-| **P4** macOS app | §11.1–§11.7, the notifications of §11.8, §11.9, §11.10; signed and notarized from the first build | 6–8 wk | the owner uses the app as primary for a week; §11.9 budgets met | — |
+| **P4** desktop app | `apps/desktop` (Wails v3.2 FluidUI, macOS & Linux; core client built early under ADR-015), settings/servers UI (§11.7), notifications (§11.8), §11.9 budgets, macOS Developer ID signing and notarization | 4–6 wk | the owner uses the app as primary for a week; §11.9 budgets met | — |
 | **P5** polish and distribution | `web_fetch` and the per-domain network proxy (§6.6); one-spawn sandbox grants for approvals (§6.6); the menu bar extra and quick prompt (§11.8); Sparkle, DMG and the cask (§11.11); worktree-parallel sessions; MCP client and hooks, behind the repo trust step; ACP adapter | 3–4 wk | a clean-machine install run with nothing else installed, through first-run model download to a first turn (a cold-user protocol like goinfer's); the update path exercised | parts |
 | **P6** research | exact-prefix measurements on goinfer's KV tiers; approximate span reuse behind fidelity gates | open | its own pre-registration | yes |
 
@@ -2397,15 +2402,16 @@ active worktrees, not `10`). Cross-worktree `ken` index sharing waits for P5 beh
 memory already at `N = 2` (avoiding retention overhead that loses at low checkout counts) and keep single-file `Refresh`
 under `2,000 ms`.
 
-### 16.1 Where the build stands (2026-12-23)
+### 16.1 Where the build stands (2026-12-25)
 
-Read from the tree on 2026-12-23, row by row (earlier readings were on 2026-11-09, 2026-11-21 and 2026-11-30). "Behind
+Read from the tree on 2026-12-25, row by row (earlier readings were on 2026-11-09, 2026-11-21, 2026-11-30 and
+2026-12-23). "Behind
 a setting" means built, off by default in `config.toml`'s `[run]`, and not adopted by a screen unless the row says so.
 `docs/design/p1-notes.md` has each step's detail.
 
 | area | built | behind a setting | not built |
 |---|---|---|---|
-| protocol, store (§6.2, §9) | event log, blobs, JSON-RPC types, Swift generator, fixtures; `session/new`, `session/subscribe`, `session/prompt`, `session/steer`, `session/followup`, `session/cancel`, `session/fork`, `session/setMode`, `session/release`, `session/rewind`, `session/list`, `permission/respond`, `workspace/complete`, `workspace/trust`, `daemon/status`, `daemon/shutdown`, `usage/summary`, `session/trace` | — | the rest of §9.2's methods |
+| protocol, store (§6.2, §9) | event log, blobs, JSON-RPC types (imported directly by Go clients; Swift generator retired under ADR-015), fixtures; `session/new`, `session/subscribe`, `session/prompt`, `session/steer`, `session/followup`, `session/cancel`, `session/fork`, `session/setMode`, `session/release`, `session/rewind`, `session/list`, `permission/respond`, `workspace/complete`, `workspace/trust`, `daemon/status`, `daemon/shutdown`, `usage/summary`, `session/trace` | — | the rest of §9.2's methods |
 | daemon (§6.1) | lock, socket, peer check, client token, auto-spawn, crash recovery, drain, config-change detection (`config_stale`), workspace index idle close (`[daemon] index_idle`), LaunchAgent `tack daemon install|uninstall`, `tack daemon logs`, `tack doctor` | — | systemd user-unit install on Linux |
 | model servers (§6.4, §8) | goinfer client and supervised child, admission by `fit` (G2) and a memory-pressure check before a load, the run-time memory guard (the model unloads at *critical* pressure) with remote fallback, the OpenAI-compatible adapter, optional `ctx` fallback window on `goinfer-remote` and `openai-remote` (ADR-014), main-model thinking-off summarization fallback when no `-fast` alias is listed (ADR-014), `tack serve` on-demand front holding goinfer's timing lock shared and yielding to timed runs | — | the model registry; roles beyond `main` and the summarizer's alias |
 | loop (§6.3) | turns, the four modes, mid-turn steering (`session/steer`) and queued follow-ups (`session/followup`), named profiles (`bundle-v1` for in-process tasks, `interactive-v1` for daemon sessions, `none`; ADR-013), `[[verify]]` (`commands` and `build`) and non-Go verification (`pytest`, `npm`/`pnpm test`, `cargo build`/`test`, `make test`), budgets, halt, the `done` report on tests, the pre-send window check | `bundle-v1` (adopted, §12.25): `fit_window`, `stop_repeats`, `result_notes`, `instructions_head`, `refuse_duplicate_edits`, `verify_done`, `edit_tolerances`; `interactive-v1` adds `lean_results`, `mask_observations`, `summarize`, `history`, `summary_in_context` (plus `max_tokens = 4096`, `fit_reply_tokens = 2048`); opt-in: `preflight`, `code_mode`, `code_mode_hint`, `subagents`, `best_of`, `build_after_edit`, `restate_task`, `edit_messages`, `no_instructions`, `keep_error_lines`, `stop_cycles`, `budget_warning` | `[run] handoff` (stopped 2026-11-30 after gate 0 and tier 1; `docs/measurements/e1-handoff-tier1-2026-11-30.md`) |
@@ -2414,8 +2420,8 @@ a setting" means built, off by default in `config.toml`'s `[run]`, and not adopt
 | checkpoints (§6.8) | shadow-repository snapshots before `bash`, edit and write pre-images, `tack rewind` restoring files and forking the conversation | `snapshots` (on by default) | — |
 | instructions (§6.7) | head and sections of instruction files (`AGENTS.md`, `CLAUDE.md`, `CONTEXT.md`) | `knowledge` (ADR-007), `section_search` | memory pins on code hashes; dreaming; skills, hooks, slash commands |
 | context (§7) | — | turn-1 injection (`inject_context`), the repo map (`repo_map`), masking (`mask_observations`, `compact_at_cliff`, `widen_repeats`), summarizing and re-retrieval (`summarize`, `summary_statements`, `summary_in_context`, `summary_retrieve`) | the ledger and inspector; staleness (ken K3 is open); auto-context's modes; pinning what faults; the dead-weight trigger |
-| CLI and TUI (§10) | `tack run`, `fix`, `daemon` (`run\|start\|stop\|status\|logs\|install\|uninstall`, `--fake`), `serve`, `halt`, `resume`, `rewind`, `trust`, `sessions` (`list\|show\|attach\|fork\|export`), `servers` (`list\|add\|remove\|set-main`), `models` (`list`), `trace`, `usage`, `doctor`, `eval`; the TUI (`internal/tui`, `tack` on a terminal) with inline approvals (`a`, `s`, `d`, `e`, guarded by the 1 s wait and by a non-empty composer; ADR-009, ADR-014), `Esc` to cancel, `Ctrl+C` clearing a draft or cancelling a running turn before exiting (ADR-014), `Enter` during a run to queue a follow-up and `Ctrl-S` to steer (`/steer`, `/send`, `/drop`), `@` path completion, `Shift+Tab` to change mode (`auto` asks first), multi-line composer, start picker (ADR-011), `/` command popup, and todos, changes and inspector panes | — | `/sessions` (opening the picker while a session is on screen); `tack ctx`, `tack models load\|unload`, `tack acp` |
-| clients (§9.4, §11) | generated Swift protocol types | — | `internal/render`, `internal/acp`, the macOS app |
+| CLI and TUI (§10) | `tack desktop`, `tack run`, `fix`, `daemon` (`run\|start\|stop\|status\|logs\|install\|uninstall`, `--fake`), `serve`, `halt`, `resume`, `rewind`, `trust`, `sessions` (`list\|show\|attach\|fork\|export`), `servers` (`list\|add\|remove\|set-main`), `models` (`list`), `trace`, `usage`, `doctor`, `eval`; the TUI (`internal/tui`, `tack` on a terminal) with inline approvals (`a`, `s`, `d`, `e`, guarded by the 1 s wait and by a non-empty composer; ADR-009, ADR-014), `Esc` to cancel, `Ctrl+C` clearing a draft or cancelling a running turn before exiting (ADR-014), `Enter` during a run to queue a follow-up and `Ctrl-S` to steer (`/steer`, `/send`, `/drop`), `@` path completion, `Shift+Tab` to change mode (`auto` asks first), multi-line composer, start picker (ADR-011), `/` command popup, and todos, changes and inspector panes | — | `/sessions` (opening the picker while a session is on screen); `tack ctx`, `tack models load\|unload`, `tack acp` |
+| clients (§9.4, §11) | `apps/desktop` (`tack-desktop`, Wails v3.2 FluidUI pure-Go GPU desktop client for macOS Metal & Linux GTK4 OpenGL: 3-pane layout, detached daemon auto-spawn, streaming thinking/Markdown, workgroup folding, unfolded diffs, inline approvals + rule editor, `@path` completion, `/` commands, `⌘K` palette, and 2,000-block windowed tail paging; ADR-015) | — | settings/first-run screens (§11.7, §11.12), OS notifications/menu bar (§11.8), `Tack.app` release workflow, `internal/render`, `internal/acp` |
 | evaluation (§15) | E0, the E1 pilot and calibration runners (the pilot's `-screen` runs the P1 screen's two arms on one server), the task miner, `calreport`, the replay tools, `tools/p1screen`, `tools/macsoak` | — | the P1 screen's record (ran 2026-11-29 night; record and read not yet written) |
 
 **What the measurements have changed since the draft** (the records are in `docs/measurements/`; §0, §2.3 and §8.4 are
@@ -2439,8 +2445,8 @@ screen reads or after the handoff stops:
 | R4 | prefill on the Mac (goinfer's Metal prefill gap) makes turns slow | high | medium | prefix reuse; the model on nobara; goinfer's Metal prefill work |
 | R5 | memory on a 16 GB Mac: Xcode, a browser, tack, ken indexes and a model | high | medium | the model on nobara by default; admission by goinfer's own plan; unload on idle; the memory-pressure guard |
 | R6 | `sandbox-exec` breaks or disappears in a macOS update, or the profile has a hole | low–medium | high | a deny-by-default profile; escape tests from the day-loop checker on a Mac and on macOS CI runners (launching through `open` and `launchctl`, mounting, reaching tack's socket, writing hooks and caches); a fallback where every shell command asks |
-| R7 | Swift and UI review load on a backend owner | medium | medium | thin clients; a fake daemon and previews; screenshot review through computer use |
-| R8 | scope creep: TUI, app, Qt, ACP, research | high | medium | phase gates; droppable phases; no Qt before P5 |
+| R7 | GUI maintenance and review load on a backend owner | low | medium | mitigated by ADR-015: one pure-Go desktop client (`apps/desktop`) importing `internal/proto` directly, with `tack daemon --fake`, headless `WAILS_SHOT` PNG renders and `WAILS_FLUIDUI_MCP` tests |
+| R8 | scope creep: TUI, desktop app, ACP, research | medium | medium | phase gates; droppable phases; separate SwiftUI + Qt codebases retired in favor of one Go FluidUI client (ADR-015) |
 | R9 | prompt injection through retrieved content leads to a harmful command | medium | high | content never changes permissions; tack's controls and the config paths that run later are out of the sandbox's reach; network off by default; a repo's own config needs the owner's trust; halt |
 | R10 | chat-template and tool-format differences across model families and servers | high | low–medium | goinfer first-class; per-server capability flags; cassette tests per server and model family |
 | R11 | a 16k window is too small for real work in the owner's repos, even with ken | medium | high | the fixed-prompt budget; instruction files by section; routine compaction; E1 measures it; larger windows where memory allows (nobara's card refuses a 7B beyond about 20k) |
@@ -2534,13 +2540,18 @@ wall time.
 
 ---
 
-## 18. Linux and Qt, later
+## 18. Linux: desktop app, daemon and sandbox
 
-Designed in now: thin clients; a transport-agnostic protocol; `internal/daemon` with a systemd user-unit path beside
-launchd; a sandbox interface with a Seatbelt implementation now and bubblewrap or Landlock later (looprig's sandbox is
-the reference design, below); a generator that can gain a C++ emitter when `apps/linux/` starts (or the Qt app reads
-JSON through generated accessors). Qt 6 is the native toolkit on nobara's KDE Plasma desktop. The Linux daemon is useful
-before any Linux GUI exists: the CLI and TUI run on nobara from P1, next to its GPU.
+**Desktop app (`apps/desktop`, ADR-015).** The draft's post-P5 Qt 6 / MyGo / MIQT options are retired. `apps/desktop`
+compiles for `linux/amd64` with `CGO_ENABLED=0 -tags "purego production"` (loading `libgtk-4.so.1` + OpenGL through
+`purego`) and was measured on `nobara`'s KDE Plasma Wayland desktop alongside `goinfer-serve` holding
+`Qwen3.6-35B-A3B` (`-ctx 32768`, 6,804 MiB VRAM on the 8 GB RTX 2070 SUPER) with zero CUDA OOM
+(`docs/measurements/wails-v3-gui-spike-2026-12-25.md`). Meanwhile `tack` (`./cmd/tack`) stays a separate static Linux
+binary so `tack`, `tack daemon` and `tack serve` run on headless boxes without GTK 4 installed.
+
+**Daemon and Linux sandbox.** `internal/daemon` is designed for a systemd user-unit path beside launchd, and a sandbox
+interface with a Seatbelt implementation on macOS now and bubblewrap or Landlock on Linux later (looprig's sandbox is the
+reference design, below; until a Linux sandbox is wired, shell-running modes stay unavailable on Linux per §6.6).
 
 **The Linux sandbox: start from looprig's** (noted 2026-11-02; `github.com/looprig/sandbox`, Apache-2.0, pure Go).
 - It enforces on Linux with namespaces, Landlock, seccomp and nftables, a ladder of strengths, and fails closed when a
@@ -2551,39 +2562,6 @@ before any Linux GUI exists: the CLI and TUI run on nobara from P1, next to its 
   yet enforce host-scoped network access.
 - **Decided when the Linux daemon needs a sandbox:** depend on it if it is maintained by then; otherwise follow its
   design in `internal/sandbox`.
-
-**An alternative to try first: MyGo** (noted 2026-10-23; `github.com/egoist/mygo`, MIT). It is a Go framework for desktop
-apps on macOS, Windows and Linux. A window shows either a web page in the system's web view (WebKitGTK on Linux) or
-native widgets written in Go and drawn on the GPU.
-
-- **For it:**
-  - The Linux client would be written in Go and import `internal/proto` directly, so it would need neither a C++
-    emitter nor copied headers (§4).
-  - Its web-page mode suits the transcript (rich text, code, diffs, folding, scrolling), and the mocks in
-    `docs/design/mocks/` are already HTML.
-  - The same page would run on Windows if Windows ever comes into scope (§19).
-- **Against it, as of 2026-10-23:**
-  - It is four weeks old: first commit 2026-09-26, v0.6.3, with releases almost daily. Nearly all of it is one
-    maintainer's work, so expect the API to keep changing.
-  - Its native widgets don't look like KDE's, and KDE is why Qt was chosen.
-  - "No cgo" still means loading the system's libraries at run time (WebKitGTK and OpenGL, through purego).
-  - Its screen-reader support, and how it runs under Wayland on nobara, are unverified.
-- **Decided when `apps/linux/` starts, not before** (no Qt before P5, R8 in §17). The trial takes about a day on nobara:
-  - build the finished-run mock in MyGo's web-page mode, fed by a recorded session;
-  - check scrolling, typing through an input method, a screen reader, Wayland and memory use;
-  - scrolling is pass or fail by itself: a long transcript with diffs must scroll smoothly on nobara's WebKitGTK;
-  - if it passes, the Linux app uses MyGo; if not, try MIQT (below), and failing that, Qt 6 in C++.
-
-**The fallback: Qt through MIQT** (noted 2026-12-10; `github.com/mappu/miqt`). It is a Go binding to Qt.
-
-- **For it:** real Qt widgets, so it looks native on KDE, and a Go client that imports `internal/proto` directly, with no
-  C++ emitter or copied headers.
-- **Against it:** it needs cgo and Qt 6 at run time. The no-cgo rule is the daemon's, and the client is a separate
-  program, but its build leaves the pinned no-cgo path.
-- **One outside comparison** (justinfx.com/2026/11/10/go-gui-five-ways, one person's runs on macOS): MIQT had the most
-  native widgets, a slower toolchain and clean builds of about 2 minutes; its large table stuttered until the data
-  feeding was reworked. The same write-up found WebKit scrolling much worse than Chrome in a web-page app, though it
-  did not time WebKitGTK.
 
 ## 19. Not in scope for v1
 
@@ -2596,7 +2574,7 @@ App Store.
 ## Appendix A — protocol examples
 
 ```json
-→ {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"client":{"name":"tack-macos","version":"0.1.0"},"protocol":1,"token":"…"}}
+→ {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"client":{"name":"tack-desktop","version":"0.1.0"},"protocol":1,"token":"…","attended":true}}
 ← {"jsonrpc":"2.0","id":1,"result":{"daemon":{"version":"0.1.0"},"protocol":1,"capabilities":{"ken":"engine","servers":["goinfer@nobara"]}}}
 
 → {"jsonrpc":"2.0","id":2,"method":"session/new","params":{"workspace":"~/tmcode/ken","model":"main","mode":"ask"}}

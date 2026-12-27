@@ -113,9 +113,6 @@ var tackLayers = map[string]allow{
 	"internal/proto": {
 		Tests: []string{"proto/fixtures"},
 	},
-	"internal/proto/swiftgen": {
-		Imports: []string{"internal/proto"},
-	},
 	"internal/render":  {},
 	"internal/sandbox": {Tests: []string{"internal/testgit"}},
 	"internal/serve": {
@@ -191,9 +188,6 @@ var tackLayers = map[string]allow{
 	},
 	"tools/p1screen": {
 		Imports: []string{"internal/eval/pilot", "tools/gate"},
-	},
-	"tools/protogen": {
-		Imports: []string{"internal/proto/swiftgen"},
 	},
 	"tools/recordrun": {
 		Imports: []string{"internal/kenrun", "internal/models"},

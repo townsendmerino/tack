@@ -1,11 +1,8 @@
-# Releasing the macOS app: signing, notarization, checksums, attestation
+# Releasing `tack-desktop`: macOS signing & notarization, Linux binaries, checksums, attestation
 
-Written 2026-11-03, before the app exists, so the steps are ready when it does. Francis is already in the Apple
-Developer Program. Nothing here is set up yet; the first release that ships the app does it.
+Adapted from the 2026-11-03 release notes when `apps/desktop` (Wails v3.2 FluidUI, pure Go, `CGO_ENABLED=0 -tags "purego production"`) replaced `apps/macos` and `apps/linux` (`ADR-015`). Francis is already in the Apple Developer Program. Nothing here is wired in CI yet; the first release tag that ships the desktop app adds the workflow.
 
-A downloaded Mac app that is not signed with a Developer ID and notarized by Apple is blocked by Gatekeeper ("Apple
-cannot check it for malicious software"). Signing and notarization remove that. Checksums and a GitHub build
-attestation then let anyone confirm the file they downloaded is the one this repo's release workflow built.
+A downloaded Mac app that is not signed with a Developer ID and notarized by Apple is blocked by Gatekeeper ("Apple cannot check it for malicious software"). Signing and notarization remove that. Checksums and a GitHub build attestation then let anyone confirm the macOS `.dmg`/`.zip` and Linux `tack-desktop` binary they downloaded are the ones this repo's release workflow built.
 
 ## 1. One-time setup (Francis, by hand)
 
@@ -34,25 +31,25 @@ The same secrets also serve goinfer's Mac binaries (set them there too, in `~/tm
 
 ## 2. The release workflow (a session builds this when the app is ready)
 
-A `.github/workflows/release.yml` triggered by a version tag. The order matters, because signing changes the bytes and
-everything after it must cover the signed bytes:
+A `.github/workflows/release.yml` triggered by a version tag (`CLAUDE.md`: signing secrets are used **only** by a workflow triggered on tags, never `pull_request` or `pull_request_target`). The order matters, because signing changes the bytes and everything after it must cover the signed bytes:
 
-1. **Build** on a `macos-*` runner: `xcodebuild archive` for the app (XcodeGen first, per this directory's
-   `project.yml`), and the Go binaries the app bundles, built for `darwin/arm64` and `darwin/amd64`.
+1. **Build** with `CGO_ENABLED=0`:
+   - `tack` (`./cmd/tack`) for `darwin/arm64` and `linux/amd64` via `go run ./tools/relbuild`.
+   - `tack-desktop` (`./apps/desktop`) for `darwin/arm64` and `linux/amd64`:
+     `CGO_ENABLED=0 GOOS=<os> GOARCH=<arch> GOWORK=off go build -trimpath -ldflags="-s -w" -tags "purego production"`.
+   - Assemble `Tack.app/Contents/MacOS/{tack-desktop,tack}` (plus `goinfer-serve` built for Metal and ken's embedding model in `Contents/Resources/` for the one-install bundle, `DESIGN.md` §11.11) with `Contents/Info.plist` (`CFBundleExecutable = tack-desktop`).
 2. **Import the certificate** into a temporary keychain from `MACOS_CERT_P12` / `MACOS_CERT_PASSWORD`, deleted at the
    end of the job.
-3. **Sign** with the hardened runtime and a secure timestamp, innermost code first (bundled Go binaries and
-   frameworks, then the app):
+3. **Sign** on `macos-*` with the hardened runtime and a secure timestamp, innermost executables first (`tack`, `goinfer-serve`, `tack-desktop`, then `Tack.app`):
    `codesign --force --options runtime --timestamp --sign "Developer ID Application: …" <path>`,
-   with an entitlements file holding only what the app needs. `xcodebuild -exportArchive` with
-   `method = developer-id` can do the app's part.
+   with an entitlements file holding only what the app needs.
 4. **Notarize**: zip the app (`ditto -c -k --keepParent Tack.app Tack.zip`), then
    `xcrun notarytool submit Tack.zip --key <p8> --key-id $APPLE_API_KEY_ID --issuer $APPLE_API_ISSUER_ID --wait`.
    On failure, `xcrun notarytool log <id>` says why; the job fails and nothing is published.
 5. **Staple** the ticket to the app so it opens offline: `xcrun stapler staple Tack.app`. Then package (a `.dmg` or the
    final `.zip`); a `.dmg` is signed, notarized and stapled the same way. Bare command-line binaries can't be stapled;
    Gatekeeper checks them online.
-6. **Checksums**: `shasum -a 256` over every asset into `checksums.txt`.
+6. **Checksums**: `shasum -a 256` over every asset (macOS bundle and Linux `tack` + `tack-desktop` archive) into `checksums.txt`.
 7. **Attest**: `actions/attest-build-provenance` (pinned by SHA) with `subject-checksums: checksums.txt`, job
    permissions `id-token: write`, `attestations: write`, `contents: write`. goinfer's
    `.github/workflows/release-assets.yml` does this since 2026-11-03 and is the pattern to copy.
