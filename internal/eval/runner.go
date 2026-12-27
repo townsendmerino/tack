@@ -32,10 +32,16 @@ type Options struct {
 	Out      string // results directory: results.jsonl, check-<arm>.txt
 	Arm      string // run only this arm
 	FitOnly  bool   // the day fit check: load each arm and record goinfer's plan, nothing timed
-	TackRev  string
-	LockPath string
-	Log      io.Writer     // phases, heartbeats and results as they happen
-	Beat     time.Duration // heartbeat interval (default 30s)
+	// Resume skips arms in Out/results.jsonl that already have a completed non-void verdict at the same cell_key, and
+	// considers Out/results.jsonl for deterministic serve_key reuse.
+	Resume bool
+	// ReuseFrom names a results.jsonl from which deterministic non-timed fit and goinfer-serve check phases with a
+	// matching serve_key may be reused.
+	ReuseFrom string
+	TackRev   string
+	LockPath  string
+	Log       io.Writer     // phases, heartbeats and results as they happen
+	Beat      time.Duration // heartbeat interval (default 30s)
 	// SettleWait is how long an arm waits for memory pressure to return to normal before it is skipped (default 2m).
 	SettleWait time.Duration
 	// Pressure reads memory pressure; nil means models.MemoryPressure.
@@ -84,29 +90,49 @@ func Run(ctx context.Context, o Options) ([]ArmResult, error) {
 	if err := os.MkdirAll(o.Out, 0o755); err != nil {
 		return nil, err
 	}
+	reuse := newReuseStore()
+	if o.ReuseFrom != "" {
+		if err := reuse.loadFile(o.ReuseFrom, false, true); err != nil {
+			return nil, fmt.Errorf("reuse-from %s: %w", o.ReuseFrom, err)
+		}
+	}
+	if o.Resume {
+		if err := reuse.loadFile(filepath.Join(o.Out, "results.jsonl"), true, false); err != nil {
+			return nil, fmt.Errorf("resume %s: %w", o.Out, err)
+		}
+	}
 	rf, err := os.OpenFile(filepath.Join(o.Out, "results.jsonl"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
 		return nil, err
 	}
 	defer rf.Close()
-	r := &runner{o: o, results: rf}
+	r := &runner{o: o, results: rf, reuse: reuse, digests: make(map[string]string)}
 	start := time.Now()
-	r.logf("e0 %s: start %s, %d arms, fit-only=%v, tack %s, goinfer %s", o.Manifest.Box, start.Format("15:04:05 MST"),
-		len(o.Manifest.Arms), o.FitOnly, o.TackRev, o.Manifest.GoinferRev)
+	r.logf("e0 %s: start %s, %d arms, fit-only=%v, resume=%v, tack %s, goinfer %s", o.Manifest.Box, start.Format("15:04:05 MST"),
+		len(o.Manifest.Arms), o.FitOnly, o.Resume, o.TackRev, o.Manifest.GoinferRev)
 	var results []ArmResult
 	for i, arm := range o.Manifest.Arms {
 		if o.Arm != "" && arm.Name != o.Arm {
 			continue
 		}
+		cellKey, serveKey := armKeys(o.Manifest, arm, o.TackRev, r.digests)
+		if o.Resume {
+			if prev, ok := reuse.verdictsByArmCell[arm.Name+"\x00"+cellKey]; ok && prev.reusableForRun(o.FitOnly) {
+				r.logf("e0 %s: arm %d/%d %s: reused verdict %s (cell %s)", o.Manifest.Box, i+1, len(o.Manifest.Arms),
+					arm.Name, prev.Verdict, cellKey)
+				results = append(results, ArmResult{Name: arm.Name, Verdict: prev.Verdict})
+				continue
+			}
+		}
 		if ctx.Err() != nil {
 			why := fmt.Sprintf("not reached: %v", ctx.Err())
-			r.record(arm, "verdict", map[string]any{"verdict": "void", "void": []string{why}})
+			r.recordWithKeys(arm, cellKey, serveKey, "verdict", map[string]any{"verdict": "void", "void": []string{why}})
 			results = append(results, ArmResult{Name: arm.Name, Verdict: "void", Reasons: []string{why}})
 			continue
 		}
 		r.logf("e0 %s: arm %d/%d %s (started %s, elapsed %s)", o.Manifest.Box, i+1, len(o.Manifest.Arms), arm.Name,
 			start.Format("15:04"), time.Since(start).Round(time.Second))
-		results = append(results, r.arm(ctx, arm))
+		results = append(results, r.arm(ctx, arm, cellKey, serveKey))
 	}
 	r.logf("e0 %s: done in %s", o.Manifest.Box, time.Since(start).Round(time.Second))
 	return results, nil
@@ -146,6 +172,8 @@ type runner struct {
 	o       Options
 	mu      sync.Mutex
 	results io.Writer
+	reuse   *reuseStore
+	digests map[string]string
 	logMu   sync.Mutex // serializes logf: the arm and its heartbeat goroutine both log
 }
 
@@ -157,9 +185,18 @@ func (r *runner) logf(format string, args ...any) {
 	}
 }
 
-// record writes one result line.
+// record writes one result line carrying the arm's content-identity keys.
 func (r *runner) record(arm Arm, phase string, fields map[string]any) {
+	r.mu.Lock()
+	cellKey, serveKey := armKeys(r.o.Manifest, arm, r.o.TackRev, r.digests)
+	r.mu.Unlock()
+	r.recordWithKeys(arm, cellKey, serveKey, phase, fields)
+}
+
+// recordWithKeys writes one result line carrying precomputed content-identity keys.
+func (r *runner) recordWithKeys(arm Arm, cellKey, serveKey, phase string, fields map[string]any) {
 	rec := map[string]any{"box": r.o.Manifest.Box, "arm": arm.Name, "model_path": arm.ModelPath, "phase": phase,
+		"cell_key": cellKey, "serve_key": serveKey,
 		"at": time.Now().UTC().Format(time.RFC3339), "tack": r.o.TackRev, "goinfer": r.o.Manifest.GoinferRev}
 	maps.Copy(rec, fields)
 	b, _ := json.Marshal(rec)
@@ -193,13 +230,17 @@ func (p *progress) step() {
 // measured is missing: goinfer decoding on another path than the arm names, memory pressure, a load or request that
 // got no answer, a check that did not finish, a timing rep that errored, or the run being stopped. A server that
 // answers with an error (a load refused, a 400 for a missing tool template) is a result, graded by the rule.
-func (r *runner) arm(ctx context.Context, arm Arm) (res ArmResult) {
+func (r *runner) arm(ctx context.Context, arm Arm, cellKey, serveKey string) (res ArmResult) {
 	res.Name = arm.Name
 	if arm.DecodePath == "" { // a manifest built in code skips validate
 		arm.DecodePath = DecodePathFor(arm.Args)
 	}
+	record := func(phase string, fields map[string]any) {
+		r.recordWithKeys(arm, cellKey, serveKey, phase, fields)
+	}
 	grade, why := "", "" // the registered grade, set once fit, check and smoke have run
 	window, admitted := 0, 0
+	reusedNonTimed := false
 	flag := func(format string, args ...any) { res.Reasons = append(res.Reasons, fmt.Sprintf(format, args...)) }
 	defer func() { // the first deferred, so it runs last: after the child stops and the footprint is recorded
 		if ctx.Err() != nil {
@@ -207,6 +248,9 @@ func (r *runner) arm(ctx context.Context, arm Arm) (res ArmResult) {
 		}
 		res.Verdict = grade
 		f := map[string]any{"verdict": grade, "why": why, "window": window, "admitted_ctx": admitted}
+		if reusedNonTimed {
+			f["reused"] = true
+		}
 		if len(res.Reasons) > 0 && grade != "unexpected" { // a gap voids whatever grade was reached before it
 			res.Verdict = "void"
 			f["verdict"], f["grade"] = "void", grade
@@ -214,13 +258,48 @@ func (r *runner) arm(ctx context.Context, arm Arm) (res ArmResult) {
 		if len(res.Reasons) > 0 {
 			f["reasons"] = res.Reasons
 		}
-		r.record(arm, "verdict", f)
+		record("verdict", f)
 		if len(res.Reasons) > 0 {
 			r.logf("  %s: verdict %s: %s", arm.Name, res.Verdict, strings.Join(res.Reasons, "; "))
 		} else {
 			r.logf("  %s: verdict %s (%s)", arm.Name, grade, why)
 		}
 	}()
+
+	// Non-timed fit probes and -fit-only runs depend only on serveKey (goinfer-serve, model and load flags), so a
+	// matching stored admission record can be reused without spawning the model server. Timed runs never skip loading.
+	if r.reuse != nil && (r.o.FitOnly || arm.ExpectFallback != "") {
+		if arm.ExpectFallback != "" {
+			if pv, ok := r.reuse.verdictsByServe[serveKey]; ok && pv.Verdict == "fallback" {
+				if pf, hasFit := r.reuse.fitsByServeKey[serveKey]; hasFit {
+					record("fit", map[string]any{"ctx": pf.Ctx, "admitted": true, "fit_line": pf.FitLine,
+						"decode_path": pf.DecodePath, "want_decode_path": arm.DecodePath, "context_window": pf.ContextWindow,
+						"reused": true})
+				}
+				grade, why, window, admitted, reusedNonTimed = pv.Verdict, pv.Why, pv.Window, pv.AdmittedCtx, true
+				r.logf("  %s: reused deterministic fit probe (%s, serve_key %s)", arm.Name, grade, serveKey)
+				return res
+			}
+		} else if r.o.FitOnly {
+			if pf, ok := r.reuse.fitsByServeKey[serveKey]; ok && VoidPath(arm.DecodePath, pf.DecodePath) == "" {
+				admitted, window = pf.Ctx, pf.Ctx
+				if pf.ContextWindow > 0 && pf.ContextWindow < pf.Ctx {
+					window = pf.ContextWindow
+				}
+				record("fit", map[string]any{"ctx": pf.Ctx, "admitted": true, "fit_line": pf.FitLine,
+					"decode_path": pf.DecodePath, "want_decode_path": arm.DecodePath, "context_window": pf.ContextWindow,
+					"reused": true})
+				grade, why, reusedNonTimed = "admitted", fmt.Sprintf("fit only: -ctx %d, window %d", admitted, window), true
+				r.logf("  %s: reused deterministic fit (%s, serve_key %s)", arm.Name, why, serveKey)
+				return res
+			}
+			if pv, ok := r.reuse.verdictsByServe[serveKey]; ok && pv.Verdict == "fail" && pv.Why == "no context was admitted" {
+				grade, why, reusedNonTimed = pv.Verdict, pv.Why, true
+				r.logf("  %s: reused deterministic fit refusal (%s, serve_key %s)", arm.Name, why, serveKey)
+				return res
+			}
+		}
+	}
 	armStart := time.Now()
 	p := &progress{}
 	stopBeat := make(chan struct{})
@@ -262,14 +341,14 @@ func (r *runner) arm(ctx context.Context, arm Arm) (res ArmResult) {
 	var srv server.Server
 	phase("fit", len(arm.Ctx), func() {
 		if pr := r.settle(ctx, arm); pr >= models.PressureWarning {
-			r.record(arm, "fit", map[string]any{"skipped": "pressure", "pressure": pr.String()})
+			record("fit", map[string]any{"skipped": "pressure", "pressure": pr.String()})
 			flag("memory pressure did not return to normal (%s)", pr)
 			return
 		}
 		for _, n := range arm.Ctx {
 			dir, err := os.MkdirTemp("/tmp", "tke0")
 			if err != nil {
-				r.record(arm, "fit", map[string]any{"ctx": n, "error": err.Error()})
+				record("fit", map[string]any{"ctx": n, "error": err.Error()})
 				flag("-ctx %d: %v", n, err)
 				return
 			}
@@ -278,7 +357,7 @@ func (r *runner) arm(ctx context.Context, arm Arm) (res ArmResult) {
 				Model: arm.Name, Ctx: n, Args: arm.Args, Dir: dir, IdleUnload: 24 * time.Hour, IdleExit: 24 * time.Hour,
 				Pressure: r.o.Pressure})
 			if err != nil {
-				r.record(arm, "fit", map[string]any{"ctx": n, "error": err.Error()})
+				record("fit", map[string]any{"ctx": n, "error": err.Error()})
 				flag("-ctx %d: %v", n, err)
 				return
 			}
@@ -287,7 +366,7 @@ func (r *runner) arm(ctx context.Context, arm Arm) (res ArmResult) {
 			p.step()
 			if err != nil {
 				_ = s.Stop()
-				r.record(arm, "fit", map[string]any{"ctx": n, "admitted": false, "error": err.Error(), "log_tail": tail(filepath.Join(dir, "goinfer-serve.log"), 20)})
+				record("fit", map[string]any{"ctx": n, "admitted": false, "error": err.Error(), "log_tail": tail(filepath.Join(dir, "goinfer-serve.log"), 20)})
 				r.logf("  %s: -ctx %d refused: %v", arm.Name, n, err)
 				if refused := (*models.RefusedError)(nil); !errors.As(err, &refused) {
 					flag("-ctx %d: the load got no answer from goinfer: %v", n, err)
@@ -301,7 +380,7 @@ func (r *runner) arm(ctx context.Context, arm Arm) (res ArmResult) {
 			if plan.ContextWindow > 0 && plan.ContextWindow < n {
 				window = plan.ContextWindow
 			}
-			r.record(arm, "fit", map[string]any{"ctx": n, "admitted": true, "fit_line": plan.FitLine,
+			record("fit", map[string]any{"ctx": n, "admitted": true, "fit_line": plan.FitLine,
 				"decode_path": plan.DecodePath, "want_decode_path": arm.DecodePath, "context_window": plan.ContextWindow,
 				"load_ms": time.Since(t0).Milliseconds()})
 			r.logf("  %s: -ctx %d admitted, window %d, decode path %q; %s", arm.Name, n, window, plan.DecodePath, plan.FitLine)
@@ -346,7 +425,7 @@ func (r *runner) arm(ctx context.Context, arm Arm) (res ArmResult) {
 		_ = sup.Stop()
 		rss := sup.PeakRSS()
 		pmax, vram := samp.stop()
-		r.record(arm, "footprint", map[string]any{"rss_peak_bytes": rss, "rss_note": "RSS: reads low under pressure on Darwin",
+		record("footprint", map[string]any{"rss_peak_bytes": rss, "rss_note": "RSS: reads low under pressure on Darwin",
 			"pressure_max": pmax.String(), "vram_peak_mib": vram})
 	}()
 	if r.o.FitOnly {
@@ -357,13 +436,26 @@ func (r *runner) arm(ctx context.Context, arm Arm) (res ArmResult) {
 	url, key := sup.Endpoint()
 	checkOK, checkFails := true, 0
 	phase("check", 1, func() {
+		path := filepath.Join(r.o.Out, "check-"+arm.Name+".txt")
+		if r.reuse != nil {
+			if prev, ok := r.reuse.checksByServeKey[serveKey]; ok {
+				p.step()
+				if prev.HasOutput {
+					_ = os.WriteFile(path, prev.Output, 0o644)
+				}
+				checkFails = prev.FailedRows
+				checkOK = prev.Exit == 0
+				record("check", map[string]any{"exit": prev.Exit, "failed_rows": checkFails, "output": path, "reused": true})
+				r.logf("  %s: reused deterministic check (exit %d, failed_rows %d, serve_key %s)", arm.Name, prev.Exit, checkFails, serveKey)
+				return
+			}
+		}
 		out, code := r.serveCheck(ctx, url, key, arm.Name)
 		p.step()
-		path := filepath.Join(r.o.Out, "check-"+arm.Name+".txt")
 		_ = os.WriteFile(path, []byte(out), 0o644)
 		checkFails = failedRows(out, code)
 		checkOK = code == 0
-		r.record(arm, "check", map[string]any{"exit": code, "failed_rows": checkFails, "output": path})
+		record("check", map[string]any{"exit": code, "failed_rows": checkFails, "output": path})
 		if code < 0 {
 			flag("goinfer-serve check did not finish (see %s)", path)
 		}
@@ -388,7 +480,7 @@ func (r *runner) arm(ctx context.Context, arm Arm) (res ArmResult) {
 						}
 					}
 				}
-				r.record(arm, "smoke", f)
+				record("smoke", f)
 				if res.Pass {
 					smoke[run]++
 				}
@@ -403,7 +495,7 @@ func (r *runner) arm(ctx context.Context, arm Arm) (res ArmResult) {
 			}
 			r.logf("  %s: smoke run %d: %d/%d", arm.Name, run+1, smoke[run], len(SmokeTasks))
 		}
-		r.record(arm, "smoke_summary", map[string]any{"pass": smoke, "malformed": malformed, "unstable_tasks": unstable})
+		record("smoke_summary", map[string]any{"pass": smoke, "malformed": malformed, "unstable_tasks": unstable})
 	})
 	if unanswered > 0 {
 		flag("%d of %d smoke requests got no answer from goinfer: %v", unanswered, 2*len(SmokeTasks), firstUnanswered)
@@ -444,11 +536,11 @@ func (r *runner) arm(ctx context.Context, arm Arm) (res ArmResult) {
 			} else {
 				rates = append(rates, s.Rate)
 			}
-			r.record(arm, "decode", f)
+			record("decode", f)
 		}
 		if len(rates) > 0 {
 			med, lo, hi := spread(rates)
-			r.record(arm, "decode_summary", map[string]any{"median": med, "min": lo, "max": hi})
+			record("decode_summary", map[string]any{"median": med, "min": lo, "max": hi})
 			r.logf("  %s: decode median %.1f tok/s", arm.Name, med)
 		}
 	})

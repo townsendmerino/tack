@@ -137,6 +137,7 @@ type remote struct {
 	screen                                 bool            // the P1 screen: A0, opencode, beside one tack arm, once each per task
 	opencode                               string          // the screen's A0: opencode's binary, run here against the forwarded server
 	noTitle                                bool            // the screen's A0: opencode's title agent off (-title=false)
+	resume                                 bool            // skip completed runs in -out/results.jsonl at the same cell_key
 }
 
 // serveCmdArgs is the remote command that starts pilot-serve for r.
@@ -281,7 +282,9 @@ func a1Cmd(ctx context.Context, ts []pilot.Task, mirrors, out string, capD time.
 		}
 		o := pilot.Options{Capture: capture, Tasks: ts, Mirrors: mirrors, A1: self,
 			Server: srv, ServeLog: serveLog, Out: out, Cap: capD, Log: stderr, CountTokens: counter(srv), TackRev: tackRev,
-			ServerOptions: r.options}
+			ServerOptions:  r.options,
+			ServerIdentity: r.host + "|" + filepath.Clean(r.tack) + "|" + filepath.Clean(r.serve) + "|" + filepath.Clean(r.modelPath),
+			Resume:         r.resume}
 		o.A1Arms, o.A1Reps = arms, reps
 		if r.screen {
 			o.Screen, o.Opencode, o.A0 = true, r.opencode, pilot.Arm{Name: "A0", NoTitle: r.noTitle}

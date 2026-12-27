@@ -124,7 +124,7 @@ func usage(w io.Writer) {
   tack fix [-task TEXT] "<test command>"
                                   make a failing test pass: an edit task (macOS) whose done check is that test; exit 0
                                   when it passes after, unchanged; else the session's own exit code, or 10
-  tack eval models -manifest FILE -out DIR [-arm NAME] [-fit-only]
+  tack eval models -manifest FILE -out DIR [-arm NAME] [-fit-only] [-resume] [-reuse-from FILE]
                                   E0, the model survey (docs/measurements/e0-preregistration-2026-10-16.md)
   tack daemon run|start|stop|restart|status|logs|install|uninstall [-config FILE] | --fake <fixture> [-state-dir DIR]
                                   the daemon: foreground, detached, stop, restart, status, logs, LaunchAgent, or fake fixture replay

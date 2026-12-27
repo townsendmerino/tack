@@ -13,7 +13,7 @@ import (
 func TestMeasurementsRefuseAnUnknownRevision(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "out")
 	cases := map[string][]string{
-		"eval models": {"models", "-manifest", "/nonexistent/m.toml", "-out", out, "-tack-rev", "b10d501"},
+		"eval models": {"models", "-manifest", "/nonexistent/m.toml", "-out", out, "-resume", "-reuse-from", "/nonexistent/r.jsonl", "-tack-rev", "b10d501"},
 		"eval pilot": {"pilot", "-smoke", "-mirrors", "/x", "-opencode", "/x", "-ken-mcp", "/x", "-ken-model", "/x",
 			"-goinfer-serve", "/x", "-model-path", "/x", "-out", out, "-tack-rev", "b10d501"},
 	}
