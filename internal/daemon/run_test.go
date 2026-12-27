@@ -51,16 +51,28 @@ func runOptions(t *testing.T, dir string, source ...func(string) (models.Source,
 	}}
 }
 
-// start runs a daemon and returns what Run returned, once it has.
+// start runs a daemon and returns what Run returned, once it has. Its cleanup waits for Run to exit so no hook read or
+// state-dir write outlives the test that started it.
 func start(t *testing.T, o RunOptions) <-chan error {
 	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- Run(context.Background(), o) }()
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		done <- Run(ctx, o)
+	}()
 	t.Cleanup(func() {
-		if c, err := Dial(o.StateDir, testClient, nil, 0); err == nil {
+		if c, err := Dial(o.StateDir, testClient, nil, 0); err == nil && c.Init.Privileged {
 			c.Call(proto.MethodDaemonShutdown, proto.DaemonShutdownParams{}, nil)
 			c.Close()
+		} else {
+			if c != nil {
+				c.Close()
+			}
+			cancel()
 		}
+		<-stopped
 	})
 	return done
 }

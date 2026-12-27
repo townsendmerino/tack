@@ -63,6 +63,10 @@ type ApprovalState struct {
 	Seq      int64
 	Tool     string
 	Command  string
+	Path     string
+	OldText  string
+	NewText  string
+	HasDiff  bool
 	Reasons  []string
 	Rules    []string
 	AskedAt  time.Time
@@ -529,9 +533,12 @@ func (f *SessionFold) Items() []TranscriptItem {
 				continue
 			}
 			flushExplore()
+			fcPath, fcSum, fcOld, fcNew, fcOK := extractFileChangePreview(c.name, c.input)
 			if c.ask != nil {
 				cmd := c.ask.Command
-				if cmd == "" {
+				if cmd == "" && fcOK {
+					cmd = fcSum
+				} else if cmd == "" {
 					cmd = indentJSON(c.input)
 				}
 				items = append(items, TranscriptItem{
@@ -542,6 +549,10 @@ func (f *SessionFold) Items() []TranscriptItem {
 						Seq:      c.askSeq,
 						Tool:     c.name,
 						Command:  cmd,
+						Path:     fcPath,
+						OldText:  fcOld,
+						NewText:  fcNew,
+						HasDiff:  fcOK,
 						Reasons:  c.ask.Reasons,
 						Rules:    c.ask.Rules,
 						AskedAt:  f.askedTimes[c.askSeq],
@@ -550,28 +561,24 @@ func (f *SessionFold) Items() []TranscriptItem {
 						By:       c.by,
 					},
 				})
-			}
-			if c.name == "edit" {
-				var args struct {
-					Path string `json:"path"`
-					Old  string `json:"old_string"`
-					New  string `json:"new_string"`
-				}
-				if json.Unmarshal(c.input, &args) == nil && (args.Old != "" || args.New != "") {
-					hdr := "edit " + args.Path
-					if c.runMS != nil {
-						hdr = fmt.Sprintf("edit %s · %d ms", args.Path, *c.runMS)
-					}
-					items = append(items, TranscriptItem{
-						Key:     fmt.Sprintf("diff-%s", c.id),
-						Kind:    BlockDiff,
-						Title:   hdr,
-						Path:    args.Path,
-						OldText: args.Old,
-						NewText: args.New,
-					})
+				if c.outcome == "" {
 					continue
 				}
+			}
+			if fcOK && (c.outcome == "" || c.outcome == proto.OutcomeOK) {
+				hdr := fcSum
+				if c.runMS != nil {
+					hdr = fmt.Sprintf("%s · %d ms", fcSum, *c.runMS)
+				}
+				items = append(items, TranscriptItem{
+					Key:     fmt.Sprintf("diff-%s", c.id),
+					Kind:    BlockDiff,
+					Title:   hdr,
+					Path:    fcPath,
+					OldText: fcOld,
+					NewText: fcNew,
+				})
+				continue
 			}
 			items = append(items, TranscriptItem{
 				Key:  fmt.Sprintf("tool-%s", c.id),
@@ -623,6 +630,33 @@ func (f *SessionFold) Items() []TranscriptItem {
 		})
 	}
 	return items
+}
+
+func extractFileChangePreview(name string, input json.RawMessage) (path, summary, oldText, newText string, ok bool) {
+	switch name {
+	case "edit":
+		var args struct {
+			Path string `json:"path"`
+			Old  string `json:"old_string"`
+			New  string `json:"new_string"`
+		}
+		if json.Unmarshal(input, &args) == nil && args.Path != "" && (args.Old != "" || args.New != "") {
+			return args.Path, "edit " + args.Path, args.Old, args.New, true
+		}
+	case "write":
+		var args struct {
+			Path    string `json:"path"`
+			Content string `json:"content"`
+		}
+		if json.Unmarshal(input, &args) == nil && args.Path != "" {
+			lines := strings.Count(args.Content, "\n")
+			if args.Content != "" && !strings.HasSuffix(args.Content, "\n") {
+				lines++
+			}
+			return args.Path, fmt.Sprintf("write %s (%d lines)", args.Path, lines), "", args.Content, true
+		}
+	}
+	return "", "", "", "", false
 }
 
 // PendingApproval returns the active unanswered permission question, if one is open.

@@ -133,12 +133,17 @@ func buildApprovalWidget(ap *ApprovalState, cb RenderCallbacks) fluidui.Element 
 		lang = syntax.Shell
 	case "edit", "write":
 		kind = fluidui.ApprovalFileChange
+		lang = syntax.Plain
 	case "read":
 		kind = fluidui.ApprovalFileRead
 	}
 	reason := strings.Join(ap.Reasons, "; ")
-	if len(ap.Rules) > 0 && ap.Decision == "" {
-		reason += "  [a: allow once · s: session · d: deny · e: edit rule]"
+	if ap.Decision == "" {
+		if len(ap.Rules) > 0 {
+			reason += "  [a: allow once · s: session · d: deny · e: edit rule]"
+		} else {
+			reason += "  [a: allow once · s: session · d: deny]"
+		}
 	}
 
 	var ctrl *fluidui.ApprovalRequest
@@ -172,6 +177,21 @@ func buildApprovalWidget(ap *ApprovalState, cb RenderCallbacks) fluidui.Element 
 		}
 		ctrl.SetDecision(label, "")
 		return card
+	}
+
+	if ap.HasDiff && ap.Decision == "" {
+		if diff, err := fluidui.CompareText(context.Background(), ap.OldText, ap.NewText); err == nil {
+			return fluidui.FlexColumn(
+				card,
+				fluidui.Card(
+					fluidui.NewDiffView(fluidui.DiffViewOptions{
+						Diff:     diff,
+						Language: syntax.ForFilename(ap.Path),
+						Flex:     &fluidui.FlexStyle{Height: fluidui.Px(190)},
+					}),
+				).Padding(8),
+			).Gap(6)
+		}
 	}
 
 	if len(ap.Rules) > 0 && ap.Decision == "" {

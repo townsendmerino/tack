@@ -109,6 +109,58 @@ func TestSessionFold_GroupsDiffsChangesTodosAndStreaming(t *testing.T) {
 	}
 }
 
+func TestSessionFold_WriteAndEditApprovalDiffPreview(t *testing.T) {
+	t.Parallel()
+	fold := NewSessionFold("s_01JAPPR", 32768)
+	fold.Apply(mustEvent(t, 1, proto.EvSessionCreated, proto.SessionCreated{Workspace: "/repo", Model: "qwen3.6-35b", Mode: proto.ModeAsk}), false)
+	fold.Apply(mustEvent(t, 2, proto.EvToolCall, proto.ToolCall{
+		ID:    "w1",
+		Name:  "write",
+		Input: json.RawMessage(`{"path":"internal/lz4/encode.go","content":"package lz4\n\nfunc Encode() {}\n"}`),
+	}), true)
+	fold.Apply(mustEvent(t, 3, proto.EvPermissionRequested, proto.PermissionRequested{
+		ID:      "w1",
+		Tool:    "write",
+		Mode:    proto.ModeAsk,
+		Reasons: []string{"file changes ask in ask mode"},
+	}), true)
+
+	// While pending approval, there is one BlockApproval carrying the concise path header + diff preview (not raw JSON),
+	// and no duplicate un-run BlockDiff yet.
+	pending := fold.Items()
+	if len(pending) != 1 || pending[0].Kind != BlockApproval || pending[0].Approval == nil {
+		t.Fatalf("pending items = %+v, want single BlockApproval", pending)
+	}
+	ap := pending[0].Approval
+	if ap.Path != "internal/lz4/encode.go" || !ap.HasDiff || ap.Command != "write internal/lz4/encode.go (3 lines)" {
+		t.Fatalf("unexpected pending approval preview: %+v", ap)
+	}
+	if ap.NewText != "package lz4\n\nfunc Encode() {}\n" {
+		t.Fatalf("unexpected NewText: %q", ap.NewText)
+	}
+
+	// Once approved and finished, BlockApproval settles and BlockDiff renders the applied write.
+	fold.Apply(mustEvent(t, 4, proto.EvPermissionResolved, proto.PermissionResolved{
+		ID:       "w1",
+		Decision: proto.DecisionAllow,
+		Scope:    "once",
+		By:       "user",
+	}), true)
+	fold.Apply(mustEvent(t, 5, proto.EvToolFinished, proto.ToolFinished{
+		ID:      "w1",
+		Outcome: proto.OutcomeOK,
+		Result:  "created internal/lz4/encode.go (3 lines)",
+	}), true)
+
+	settled := fold.Items()
+	if len(settled) != 2 || settled[0].Kind != BlockApproval || settled[1].Kind != BlockDiff {
+		t.Fatalf("settled items = %+v, want [BlockApproval, BlockDiff]", settled)
+	}
+	if settled[1].Path != "internal/lz4/encode.go" || settled[1].Title != "write internal/lz4/encode.go (3 lines)" {
+		t.Fatalf("settled BlockDiff = %+v", settled[1])
+	}
+}
+
 // TestApprovalKeyGuard enforces ADR-009 (1s initial ignore) and ADR-014 (non-empty composer draft blocks a/s/d/e).
 func TestApprovalKeyGuard(t *testing.T) {
 	t.Parallel()
