@@ -212,19 +212,20 @@ type Config struct {
 
 // Session is one session's loop. Turns run one at a time; it is not safe for concurrent use, except Drain.
 type Session struct {
-	guard    guard       // the tripwire's count and hold (guard.go)
-	pruned   bool        // Config.Snapshots has pruned its old checkpoints for this session
-	draining atomic.Bool // Drain was called: the running turn stops between steps
-	cfg      Config
-	declared verifiers   // Config.VerifyCommands, resolved once by New
-	steers   *SteerQueue // the current turn's steering, a fresh queue each Start (steer.go)
-	conv     *server.Conversation
-	requests int // requests sent in the session so far
-	tokens   int // tokens the server computed in the session so far (Budget)
-	calls    int // tool calls run in the session so far
-	turns    int
-	pending  string // text of the turn Start opened
-	userSeq  int64
+	guard        guard       // the tripwire's count and hold (guard.go)
+	pruned       bool        // Config.Snapshots has pruned its old checkpoints for this session
+	draining     atomic.Bool // Drain was called: the running turn stops between steps
+	cfg          Config
+	declared     verifiers   // Config.VerifyCommands, resolved once by New
+	steers       *SteerQueue // the current turn's steering, a fresh queue each Start (steer.go)
+	conv         *server.Conversation
+	requests     int // requests sent in the session so far
+	tokens       int // tokens the server computed in the session so far (Budget)
+	calls        int // tool calls run in the session so far
+	turns        int
+	pending      string // text of the turn Start opened
+	userSeq      int64
+	approvalWait time.Duration // wall time spent waiting on Config.Approve in the current turn
 	// obs is every tool result the conversation holds, and lastPrompt the last response's prompt tokens: what
 	// observation masking reads (Config.MaskObservations, mask.go).
 	obs        []observation
@@ -419,10 +420,11 @@ func (s *Session) Run(ctx context.Context) (string, error) {
 		return stopped()
 	}
 	env, err := s.preflight(ctx, first, cause)
-	// budgetFrom is the wall budget's clock. It starts after preflight's check, which is never the model's time, and it
-	// is the turn's only clock: the early ends above and below (an error, a cancel, environment) compute no duration,
-	// and turn.end records none.
+	// budgetFrom is the wall budget's clock. It starts after preflight's check, which is never the model's time, and
+	// excludes interactive approval waits inside Config.Approve (s.approvalWait). Early ends above and below (an error,
+	// a cancel, environment) compute no duration, and turn.end records none.
 	budgetFrom := s.cfg.Now()
+	s.approvalWait = 0
 	switch {
 	case err != nil:
 		return fail("internal", err)
@@ -473,7 +475,7 @@ func (s *Session) Run(ctx context.Context) (string, error) {
 		if s.draining.Load() {
 			return end(proto.StopShutdown)
 		}
-		switch el := s.cfg.Now().Sub(budgetFrom); {
+		switch el := max(0, s.cfg.Now().Sub(budgetFrom)-s.approvalWait); {
 		case requests >= bud.MaxRequests:
 			return trip("requests", float64(bud.MaxRequests), float64(requests))
 		case el >= bud.MaxWall:
@@ -517,7 +519,7 @@ func (s *Session) Run(ctx context.Context) (string, error) {
 		// The budget warning follows the steering, and is sent and taken back as it is.
 		var warning *proto.BudgetWarning
 		if s.cfg.BudgetWarning && !warned && s.conv.EndsWithAnswer() {
-			if w, ok := nearBudget(bud, requests-1, calls, tokens, s.cfg.Now().Sub(budgetFrom), s.cfg.EditTask); ok {
+			if w, ok := nearBudget(bud, requests-1, calls, tokens, max(0, s.cfg.Now().Sub(budgetFrom)-s.approvalWait), s.cfg.EditTask); ok {
 				if err := s.conv.AddToAnswer(w.Text); err != nil {
 					return fail("internal", err)
 				}
@@ -1041,7 +1043,9 @@ func (s *Session) permit(ctx context.Context, b proto.ModelBlock, callSeq int64)
 	if s.cfg.Approve == nil {
 		return resolve(proto.PermissionResolved{Decision: proto.DecisionDeny, By: proto.DecidedByNoUser, Reasons: v.Reasons})
 	}
+	askStart := s.cfg.Now()
 	a, err := s.cfg.Approve.Approve(ctx, req)
+	s.approvalWait += max(0, s.cfg.Now().Sub(askStart))
 	if err != nil {
 		by, why := proto.DecidedByNoUser, "the question was not answered: "+err.Error()
 		if cause := context.Cause(ctx); errors.Is(cause, ErrUserCancel) {
