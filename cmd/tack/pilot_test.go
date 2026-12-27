@@ -244,3 +244,18 @@ func TestServeOptionsReachTheOpencodeServer(t *testing.T) {
 		t.Fatalf("the smoke's server got options %q; want %q\nstderr: %s", got, want, stderr.String())
 	}
 }
+
+func TestPilotResumeRefusesNonTaskModes(t *testing.T) {
+	dir := t.TempDir()
+	for name, flag := range map[string]string{
+		"smoke":        "-smoke",
+		"cell-check":   "-cell-check",
+		"oracle-check": "-oracle-check",
+	} {
+		var stdout, stderr bytes.Buffer
+		code := dispatch([]string{"eval", "pilot", "-resume", flag, "-out", dir}, &stdout, &stderr)
+		if code != exitUsage || !strings.Contains(stderr.String(), "-resume") {
+			t.Errorf("%s with -resume: exit %d, stderr %q", name, code, stderr.String())
+		}
+	}
+}

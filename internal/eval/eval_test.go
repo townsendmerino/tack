@@ -60,7 +60,17 @@ func TestMain(m *testing.M) {
 }
 
 func fakeServe(args []string) {
+	countOp := func(op string) {
+		if p := os.Getenv("TACK_FAKE_COUNT_FILE"); p != "" {
+			f, err := os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+			if err == nil {
+				fmt.Fprintln(f, op)
+				f.Close()
+			}
+		}
+	}
 	if len(args) > 0 && args[0] == "check" {
+		countOp("check")
 		if os.Getenv("TACK_FAKE_CHECK_FAIL") == "1" {
 			fmt.Println("goinfer check → fake\n\ntools, OpenAI .............. FAIL  400 Bad Request\n\n2 of 9 checks FAILED")
 			os.Exit(1)
@@ -129,6 +139,7 @@ func fakeServe(args []string) {
 	admin.HandleFunc("POST /admin/models/load", func(w http.ResponseWriter, r *http.Request) {
 		var req struct{ Name, Path string }
 		json.NewDecoder(r.Body).Decode(&req)
+		countOp("load:" + req.Name)
 		if os.Getenv("TACK_FAKE_CRASH_LOAD") == "1" {
 			os.Exit(3)
 		}

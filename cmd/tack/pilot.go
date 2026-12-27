@@ -73,7 +73,12 @@ func pilotCmd(args []string, stdout, stderr io.Writer) int {
 	allowBattery := fs.Bool("allow-battery", false, "a1: the owner's override: a cell that starts with this Mac on battery is not void; each run still records its power (calibration §14.3)")
 	screen := fs.Bool("screen", false, "a1: the P1 screen (e1-full-run-p1-rule-registration-2026-11-16.md): each task once on A0, opencode (-opencode), and once on A1, tack with the -setting list, against the one server on -remote-host, A0 first on the odd tasks and A1 first on the even ones, each run after a cell check")
 	only := fs.String("only", "", "a1: run only these tasks of -from..-to, by number: 2,3,4")
+	resume := fs.Bool("resume", false, "skip completed runs in -out/results.jsonl at the same cell_key; interrupted paired tasks re-run whole")
 	if err := fs.Parse(args); err != nil {
+		return exitUsage
+	}
+	if *resume && (*smoke || *cellCheck || *oracleCheck) {
+		fmt.Fprintln(stderr, "tack eval pilot: -resume is only for task runs, not -smoke, -cell-check or -oracle-check")
 		return exitUsage
 	}
 	defer startKeepAwake(stderr)()
@@ -127,7 +132,7 @@ func pilotCmd(args []string, stdout, stderr io.Writer) int {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
 		return a1Cmd(ctx, ts, *mirrors, *out, *capFlag, tackRev, remote{host: *remoteHost, tack: *remoteTack, serve: *serve,
-			modelPath: *modelPath, out: *remoteOut, rev: *rev, ctxN: *ctxN, options: serveOpts, settings: settings, compare: compare, then: then, reps: *reps, cellCheck: *cellCheck, allowBattery: *allowBattery, screen: *screen, opencode: *opencode, noTitle: !*title}, stdout, stderr)
+			modelPath: *modelPath, out: *remoteOut, rev: *rev, ctxN: *ctxN, options: serveOpts, settings: settings, compare: compare, then: then, reps: *reps, cellCheck: *cellCheck, allowBattery: *allowBattery, screen: *screen, opencode: *opencode, noTitle: !*title, resume: *resume}, stdout, stderr)
 	}
 	if (!*smoke && *tasks == "") || *mirrors == "" || *opencode == "" || *kenMCP == "" || *kenModel == "" || *serve == "" ||
 		*modelPath == "" || *out == "" {
@@ -154,7 +159,8 @@ func pilotCmd(args []string, stdout, stderr io.Writer) int {
 			err = withServer(ctx, *serve, *modelPath, *ctxN, *out, serveOpts, stderr, func(srv pilot.Server, serveLog string, capture *pilot.Capture) error {
 				return pilot.RunPilot(ctx, pilot.Options{Capture: capture, Tasks: ts, Mirrors: *mirrors, Opencode: *opencode, A0: a0, A0k: a0k,
 					Server: srv, ServeLog: serveLog, Out: *out, Cap: *capFlag, KenWarmup: 15 * time.Minute, Log: stderr,
-					CountTokens: counter(srv), TackRev: tackRev})
+					CountTokens: counter(srv), TackRev: tackRev, ServerOptions: serveOpts,
+					ServeBin: *serve, ModelPath: *modelPath, Resume: *resume})
 			})
 		}
 	}

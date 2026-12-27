@@ -425,9 +425,18 @@ type Options struct {
 	ForcedCallMode string
 	// ServerOptions are the goinfer-serve options the server was started with beyond the registered ones, by name.
 	ServerOptions []string
-	Server        Server // filled by the caller once the server is up
-	ServeLog      string // the server's log, for each run's request window
-	Out           string
+	// ServeBin and ModelPath name the local server binary and checkpoint when run on this host; their content digests
+	// are bound into each run's CellKey. Remote A1 runs additionally bind ServerIdentity.
+	ServeBin, ModelPath string
+	// ServerIdentity records remote host/path identity when the server runs over ssh, bound into each run's CellKey.
+	ServerIdentity string
+	// Resume skips runs in Out/results.jsonl that already have a counted record at the same CellKey. Paired tasks
+	// (A0/A0k, Screen, multi-arm A1Arms) skip only when every scheduled run of the task matches; an interrupted or
+	// mismatched paired task marks its orphaned prior records void and re-runs the whole task in the current session.
+	Resume   bool
+	Server   Server // filled by the caller once the server is up
+	ServeLog string // the server's log, for each run's request window
+	Out      string
 	// MinFree is the free space a run needs on Out's volume before it starts; 0 means MinFreeDisk.
 	MinFree   uint64
 	Cap       time.Duration
@@ -443,6 +452,7 @@ type Options struct {
 
 // Record is one run's line in results.jsonl.
 type Record struct {
+	CellKey    string            `json:"cell_key,omitempty"`
 	Tack       string            `json:"tack"`
 	Task       int               `json:"task"`
 	Repo       string            `json:"repo"`
@@ -485,13 +495,9 @@ type Record struct {
 // RunPilot runs every task's arms in order and appends a Record per run to Out/results.jsonl. A failure to set up a
 // run (the repository, the warm-up) is recorded as that run's error and the job goes on.
 func RunPilot(ctx context.Context, o Options) error {
-	rf, err := os.OpenFile(filepath.Join(o.Out, "results.jsonl"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
-	if err != nil {
+	if err := os.MkdirAll(o.Out, 0o755); err != nil {
 		return err
 	}
-	defer rf.Close()
-	enc := json.NewEncoder(rf)
-	start := time.Now()
 	if o.ForcedCallMode == "" && o.Server.Direct != "" {
 		o.ForcedCallMode = ForcedToolCall(ctx, o.Server.Direct, o.Server.APIKey, o.Server.Model)
 	}
@@ -511,6 +517,18 @@ func RunPilot(ctx context.Context, o Options) error {
 			}
 		}
 	}
+	digests := make(map[string]string)
+	resumePlan, err := preparePilotResume(o, digests)
+	if err != nil {
+		return fmt.Errorf("pilot resume: %w", err)
+	}
+	rf, err := os.OpenFile(filepath.Join(o.Out, "results.jsonl"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return err
+	}
+	defer rf.Close()
+	enc := json.NewEncoder(rf)
+	start := time.Now()
 	cellWait, cellTries := o.CellWait, o.CellTries
 	if cellWait == 0 {
 		cellWait = time.Minute
@@ -536,37 +554,34 @@ func RunPilot(ctx context.Context, o Options) error {
 	}
 	logf("start %s, %d tasks x %d run(s), cap %s per run", start.Format("15:04 MST"), len(o.Tasks), armsPerTask, o.Cap)
 	for place, t := range o.Tasks {
-		arms, reps := ArmOrder(t.N, o.A0, o.A0k), []int{0, 0}
-		switch {
-		case o.Screen:
-			a1 := Arm{Name: "A1"}
-			if len(o.A1Arms) == 1 {
-				a1 = o.A1Arms[0]
-			}
-			a0 := o.A0
-			a0.Opencode = true
-			arms = ScreenOrder(place+1, a0, a1)
-		case len(o.A1Arms) >= 2:
-			arms, reps = interleave(o.A1Arms, o.A1Reps)
-		case len(o.A1Arms) == 1:
-			arms, reps = loneOrder(o.A1Arms[0], o.A1Reps)
-		case o.A1 != "":
-			arms, reps = []Arm{{Name: "A1"}}, []int{0}
+		arms, reps := taskSchedule(o, place, t)
+		if resumePlan.skipTask[t.N] {
+			done += len(arms)
+			logf("%d/%d task %d %s: reused completed paired task (%d runs)", done, total, t.N, t.Repo, len(arms))
+			continue
 		}
 		for i, arm := range arms {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
 			done++
+			cellKey := pilotCellKey(o, t, arm, reps[i], digests)
+			if resumePlan.skipSlot[pilotSlot{Task: t.N, Arm: arm.Name, Rep: reps[i]}] {
+				logf("%d/%d task %d %s %s: reused completed run (cell %s)", done, total, t.N, t.Repo, arm.Name, cellKey)
+				continue
+			}
 			cell := ""
 			for try := 1; o.A1 != "" && o.Cell != nil; try++ {
 				state, void := o.Cell(ctx)
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
 				if void == "" {
 					cell = state
 					break
 				}
 				// A void cell is listed, never averaged, and re-run in its place (§12.2).
-				vr := Record{Tack: o.TackRev, Task: t.N, Repo: t.Repo, Commit: t.Commit, Base: t.Base, Settings: arm.Settings,
+				vr := Record{CellKey: cellKey, Tack: o.TackRev, Task: t.N, Repo: t.Repo, Commit: t.Commit, Base: t.Base, Settings: arm.Settings,
 					Rep: reps[i], Cell: state, ServerOptions: append([]string{}, o.ServerOptions...), Power: PowerSource(),
 					Run: Result{Arm: arm.Name, Exit: -1, Void: "cell: " + void}, At: time.Now().UTC().Format(time.RFC3339)}
 				if err := enc.Encode(vr); err != nil {
@@ -584,6 +599,7 @@ func RunPilot(ctx context.Context, o Options) error {
 				}
 			}
 			rec := runOne(ctx, o, t, arm, reps[i])
+			rec.CellKey = cellKey
 			rec.Cell = cell
 			if err := enc.Encode(rec); err != nil {
 				return err
@@ -647,7 +663,8 @@ func runOne(ctx context.Context, o Options, t Task, arm Arm, rep int) (rec Recor
 		return rec
 	}
 	// The repository copy goes once the run is graded, or voided before the model ran: diff.patch keeps what changed,
-	// and the mirror at Base rebuilds the rest.
+	// and the mirror at Base rebuilds the rest. Clear any leftover checkout from an interrupted attempt first.
+	_ = os.RemoveAll(repo)
 	defer os.RemoveAll(repo)
 	// tack's checkpoint repositories, copies of that repository, go with it; its session logs stay.
 	defer os.RemoveAll(filepath.Join(TackDir(dir), "state", "shadows"))
