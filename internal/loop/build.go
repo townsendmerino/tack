@@ -12,6 +12,7 @@ import (
 	"mvdan.cc/sh/v3/syntax"
 
 	"github.com/townsendmerino/tack/internal/perms"
+	"github.com/townsendmerino/tack/internal/proto"
 	"github.com/townsendmerino/tack/internal/shell"
 )
 
@@ -19,10 +20,10 @@ import (
 // docs/measurements/e1-calibration-c6-status-2026-10-21.md): after a successful edit or write of a .go file, the loop
 // builds that file's package in the session's shell, and when it does not build, appends the compiler's first
 // BuildErrorLines lines to the tool's result as a note (buildOpen). It adds nothing when the package builds, when the
-// file is in no module inside the workspace, when the build fails to finish within BuildTimeout or is stopped, or when
-// the permission engine would not run the command without asking: the command is tack's, not the model's, so it runs
-// only where the same bash call would run unasked (in auto mode, inside the sandbox). It is not a verification for
-// VerifyDone, which counts only the model's own builds and tests.
+// file is in no module inside the workspace, when the build fails to finish within BuildTimeout or is stopped, in plan
+// mode, or without a sandbox: the owner turned the setting on and the command is tack's (go build/test -c to /dev/null),
+// so once the edit or write itself was allowed it runs in ask, edits and auto modes alike, approved by mode inside the
+// sandbox. It is not a verification for VerifyDone, which counts only the model's own builds and tests.
 const (
 	BuildErrorLines = 10
 	BuildTimeout    = time.Minute
@@ -35,7 +36,7 @@ const buildOpen = "\n\n[tack: this change does not build ("
 // buildNote is the note for a successful edit or write with input: the build's errors when the file's package does not
 // build, and "" otherwise.
 func (s *Session) buildNote(ctx context.Context, input json.RawMessage) string {
-	if s.cfg.Shell == nil || s.cfg.Perms == nil || s.cfg.WS == nil {
+	if s.cfg.Shell == nil || s.cfg.Perms == nil || s.cfg.WS == nil || !s.cfg.Perms.Sandboxed || s.cfg.Mode == proto.ModePlan || !s.cfg.Mode.Valid() {
 		return ""
 	}
 	var in struct {
@@ -75,7 +76,7 @@ func (s *Session) buildNote(ctx context.Context, input json.RawMessage) string {
 	cmdInput, _ := json.Marshal(struct {
 		Command string `json:"command"`
 	}{command})
-	v := s.cfg.Perms.Decide(s.cfg.Mode, "bash", false, cmdInput)
+	v := s.cfg.Perms.Decide(proto.ModeAuto, "bash", false, cmdInput)
 	if v.Action != perms.Allow {
 		return ""
 	}

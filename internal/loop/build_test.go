@@ -17,14 +17,16 @@ import (
 	"github.com/townsendmerino/tack/internal/tools"
 )
 
-// buildShell records every command and answers each with result.
+// buildShell records every command, who approved it, and answers each with result.
 type buildShell struct {
-	ran    []string
-	result shell.Result
+	ran        []string
+	approvedBy []string
+	result     shell.Result
 }
 
-func (b *buildShell) Run(_ context.Context, command string, _ time.Duration) (shell.Result, error) {
+func (b *buildShell) Run(ctx context.Context, command string, _ time.Duration) (shell.Result, error) {
 	b.ran = append(b.ran, command)
+	b.approvedBy = append(b.approvedBy, shell.ApprovedBy(ctx))
 	return b.result, nil
 }
 
@@ -87,7 +89,7 @@ func TestBuildAfterEditIsSilentWhenItBuilds(t *testing.T) {
 }
 
 // TestBuildAfterEditOnlyWhereItApplies: no build for a file that is not Go, a failed edit, a session without the setting,
-// a mode where the engine would ask for the command, or a file in no module.
+// an unsandboxed session, plan mode, or a file in no module.
 func TestBuildAfterEditOnlyWhereItApplies(t *testing.T) {
 	run := func(h *harness, sh *buildShell, what string) {
 		t.Helper()
@@ -114,18 +116,95 @@ func TestBuildAfterEditOnlyWhereItApplies(t *testing.T) {
 	h.sess = New(cfg)
 	run(h, sh, "the setting off")
 
-	// In edits mode the edit runs, but the engine would ask for the build (no rule covers it), so tack does not run it.
+	// Without a sandbox, the edit itself still runs in edits mode, but tack never runs an automatic shell build unsandboxed.
 	sh = &buildShell{result: brokenBuild}
 	h = buildHarness(t, proto.ModeEdits, sh, editCalls("mcp/token_budget.go", "func applyTokenBudget() {}", "func applyTokenBudget() { x }")...)
-	run(h, sh, "edits mode")
+	h.sess.cfg.Perms.Sandboxed = false
+	run(h, sh, "unsandboxed edits mode")
 	if h.finished("e1").Outcome != proto.OutcomeOK {
-		t.Fatalf("the edit itself did not run in edits mode: %+v", h.finished("e1"))
+		t.Fatalf("the edit itself did not run in unsandboxed edits mode: %+v", h.finished("e1"))
+	}
+
+	// Plan mode never runs buildNote, even if called directly.
+	sh = &buildShell{result: brokenBuild}
+	h = buildHarness(t, proto.ModePlan, sh, editCalls("mcp/token_budget.go", "func applyTokenBudget() {}", "func applyTokenBudget() { x }")...)
+	if got := h.sess.buildNote(context.Background(), []byte(`{"path":"mcp/token_budget.go"}`)); got != "" || len(sh.ran) != 0 {
+		t.Fatalf("plan mode buildNote = %q, ran = %q", got, sh.ran)
 	}
 
 	sh = &buildShell{result: brokenBuild}
 	h = buildHarness(t, proto.ModeAuto, sh, editCalls("mcp/token_budget.go", "func applyTokenBudget() {}", "func applyTokenBudget() { x }")...)
 	os.Remove(filepath.Join(h.ws.Root(), "go.mod"))
 	run(h, sh, "no module")
+}
+
+// TestBuildAfterEditRunsInAskAndEditsModes verifies that sandboxed ask and edits sessions run the automatic package
+// compile check (approved by mode, without asking a second permission prompt for bash) once the edit or write itself is
+// allowed, and skip it when the user denies the file change.
+func TestBuildAfterEditRunsInAskAndEditsModes(t *testing.T) {
+	t.Run("edits_mode_sandboxed", func(t *testing.T) {
+		sh := &buildShell{result: brokenBuild}
+		h := buildHarness(t, proto.ModeEdits, sh, editCalls("mcp/token_budget.go", "func applyTokenBudget() {}", "func applyTokenBudget() { x }")...)
+		h.sess.Turn(context.Background(), "change it")
+		want := "go -C " + h.ws.Root() + " build -o /dev/null ./mcp"
+		if len(sh.ran) != 1 || sh.ran[0] != want {
+			t.Fatalf("ran = %q, want [%q]", sh.ran, want)
+		}
+		if len(sh.approvedBy) != 1 || sh.approvedBy[0] != perms.ByMode {
+			t.Fatalf("approvedBy = %q, want [%q]", sh.approvedBy, perms.ByMode)
+		}
+		if got := h.finished("e1").Result; !strings.Contains(got, "[tack: this change does not build (go build ./mcp):\nmcp/token_budget.go:3:30: undefined: x]") {
+			t.Fatalf("edits mode result missing build note: %q", got)
+		}
+	})
+
+	t.Run("ask_mode_approved_write_and_edit", func(t *testing.T) {
+		sh := &buildShell{result: brokenBuild}
+		ap := &approver{answer: Approval{Allow: true}}
+		h := buildHarness(t, proto.ModeAsk, sh,
+			goinfertest.Calls("", "w1", "write", `{"path":"mcp/encode.go","content":"package mcp\n\nfunc encode() { x }\n"}`),
+			goinfertest.Calls("", "r1", "read", `{"path":"mcp/token_budget.go"}`),
+			goinfertest.Calls("", "e1", "edit", `{"path":"mcp/token_budget.go","old_string":"func applyTokenBudget() {}","new_string":"func applyTokenBudget() { x }"}`),
+			goinfertest.Says("done"),
+		)
+		cfg := h.sess.cfg
+		cfg.Approve = ap
+		h.sess = New(cfg)
+
+		h.sess.Turn(context.Background(), "write and edit")
+		if len(ap.asked) != 2 || ap.asked[0].Tool != "write" || ap.asked[1].Tool != "edit" {
+			t.Fatalf("asked = %+v, want questions only for write and edit (no bash prompt)", ap.asked)
+		}
+		want := "go -C " + h.ws.Root() + " build -o /dev/null ./mcp"
+		if len(sh.ran) != 2 || sh.ran[0] != want || sh.ran[1] != want {
+			t.Fatalf("ran = %q, want 2x %q", sh.ran, want)
+		}
+		if len(sh.approvedBy) != 2 || sh.approvedBy[0] != perms.ByMode || sh.approvedBy[1] != perms.ByMode {
+			t.Fatalf("approvedBy = %q, want 2x %q", sh.approvedBy, perms.ByMode)
+		}
+		for _, id := range []string{"w1", "e1"} {
+			if got := h.finished(id).Result; !strings.Contains(got, "[tack: this change does not build (go build ./mcp):\nmcp/token_budget.go:3:30: undefined: x]") {
+				t.Fatalf("%s result missing build note: %q", id, got)
+			}
+		}
+	})
+
+	t.Run("ask_mode_denied_write_runs_no_build", func(t *testing.T) {
+		sh := &buildShell{result: brokenBuild}
+		ap := &approver{answer: Approval{Allow: false}}
+		h := buildHarness(t, proto.ModeAsk, sh,
+			goinfertest.Calls("", "w1", "write", `{"path":"mcp/encode.go","content":"package mcp\n\nfunc encode() { x }\n"}`),
+			goinfertest.Says("ok"),
+		)
+		cfg := h.sess.cfg
+		cfg.Approve = ap
+		h.sess = New(cfg)
+
+		h.sess.Turn(context.Background(), "write it")
+		if len(sh.ran) != 0 {
+			t.Fatalf("denied write still ran build: %q", sh.ran)
+		}
+	})
 }
 
 // TestBuildAfterEditTestFileAndNestedModule: a _test.go file is compiled with its tests (go test -c), and a file in a
