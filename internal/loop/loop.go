@@ -110,6 +110,9 @@ type Config struct {
 	// SalienceMask ranks non-superseded observation-masking candidates by full-attention salience density (salience / tokens)
 	// reported by the server, stubbing the lowest-density half of candidate bytes first (mask.go).
 	SalienceMask bool
+	// BanRepeatTool excludes a repeated read-only or consecutively failing tool's name at token 1 for the next request,
+	// ignoring [window nearly full] cliff notes (banrepeat.go).
+	BanRepeatTool bool
 	// DeathNotes adds to a bash result why the command died (deathnotes.go): that it stalled, or that it keeps failing
 	// with no file changed.
 	DeathNotes bool
@@ -451,6 +454,7 @@ func (s *Session) Run(ctx context.Context) (string, error) {
 	var room *int                                           // bytes this response's results may still take (Config.FitWindow); nil: no window cap
 	var repeats RepeatGuard                                 // the turn's unchanged repeats (Config.StopRepeats)
 	var banRepeats banRepeatState                           // per-turn grammar exclusions (Config.BanFailedRepeat)
+	var banTools banRepeatToolState                         // per-turn tool-name grammar nudges (Config.BanRepeatTool)
 	deaths := deathNotes{ws: s.cfg.WS}                      // the turn's failed commands (Config.DeathNotes)
 	var cycles cycleGuard                                   // the turn's recent calls (Config.StopCycles)
 	cycled, warned := false, false                          // a cycle completed; the budget warning went out (BudgetWarning)
@@ -571,6 +575,9 @@ func (s *Session) Run(ctx context.Context) (string, error) {
 		if s.cfg.BanFailedRepeat {
 			sendReq.ExcludeCalls = banRepeats.active()
 		}
+		if s.cfg.BanRepeatTool {
+			sendReq.ExcludeTools = banTools.active()
+		}
 		reqEv, err := s.record(proto.EvRequestSent, cause, proto.RequestSent{Request: n, Server: srv.Name(), Model: s.conv.Model,
 			Prompt: s.promptEstimate(sentBytes), Bytes: wireBytes(srv, sendReq)})
 		if err != nil {
@@ -647,6 +654,9 @@ func (s *Session) Run(ctx context.Context) (string, error) {
 		var over *proto.BudgetExceeded // the tool-call budget a call in this response tripped
 		if s.cfg.BanFailedRepeat {
 			banRepeats.beginResponse()
+		}
+		if s.cfg.BanRepeatTool {
+			banTools.beginResponse()
 		}
 		for _, b := range resp.Content {
 			if b.Type != "tool_use" {
@@ -847,6 +857,9 @@ func (s *Session) Run(ctx context.Context) (string, error) {
 			// look changed; a replay recovers that result with StripNotes.
 			if s.cfg.BanFailedRepeat {
 				banRepeats.observe(b.Name, b.Input, fin, ran, s.readOnly(b.Name), b.Name == "done" && s.cfg.EditTask && !finished)
+			}
+			if s.cfg.BanRepeatTool {
+				banTools.observe(b.Name, b.Input, fin, ran, s.readOnly(b.Name))
 			}
 			if s.cfg.StopRepeats || s.cfg.ResultNotes {
 				n, stop := repeats.Observe(key, RepeatResult(fin.Result, ran.State))

@@ -77,6 +77,7 @@ type wireInterpReq struct {
 	ToolVote         bool                  `json:"tool_vote,omitempty"`
 	BlockSalience    bool                  `json:"block_salience,omitempty"`
 	ExcludeToolCalls []server.ExcludedCall `json:"exclude_tool_calls,omitempty"`
+	ExcludeTools     []string              `json:"exclude_tools,omitempty"`
 }
 
 type wireRequest struct {
@@ -100,11 +101,12 @@ func toWire(req server.Request, stream bool) wireRequest {
 	if req.ToolChoice != "" {
 		w.ToolChoice = &wireChoice{Type: req.ToolChoice}
 	}
-	if req.Interp || req.InterpSalience || len(req.ExcludeCalls) > 0 {
+	if req.Interp || req.InterpSalience || len(req.ExcludeCalls) > 0 || len(req.ExcludeTools) > 0 {
 		w.GoinferInterp = &wireInterpReq{
 			ToolVote:         req.Interp,
 			BlockSalience:    req.InterpSalience,
 			ExcludeToolCalls: req.ExcludeCalls,
+			ExcludeTools:     req.ExcludeTools,
 		}
 	}
 	if req.Thinking {

@@ -109,6 +109,10 @@ func TestSalienceMask_protectsHighDensityOlderObservationThroughTurn(t *testing.
 	if !strings.Contains(string(trt.script.Requests[4]), `"block_salience":true`) {
 		t.Fatalf("request 5 did not request block_salience: %s", trt.script.Requests[4])
 	}
+	// Request 6 already measured salience for c1 and c2 on request 5, so it must not re-request block_salience redundantly.
+	if strings.Contains(string(trt.script.Requests[5]), `"block_salience":true`) {
+		t.Fatalf("request 6 redundantly re-requested block_salience: %s", trt.script.Requests[5])
+	}
 	trtFinal := string(trt.script.Requests[5])
 	if !strings.Contains(trtFinal, "stackframe critical.go:17") {
 		t.Fatalf("SalienceMask evicted high-density c1 from request 6: %s", trtFinal)

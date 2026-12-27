@@ -53,6 +53,8 @@ type Request struct {
 	InterpSalience bool
 	// ExcludeCalls lists tool calls (by name and JSON input) that constrained decoding must forbid on this request.
 	ExcludeCalls []ExcludedCall
+	// ExcludeTools lists tool names that constrained decoding must forbid at the tool-name token while keeping the prompt unchanged.
+	ExcludeTools []string
 }
 
 // ExcludedCall names one tool invocation to forbid in the server's constrained grammar on a retry.

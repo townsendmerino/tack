@@ -59,6 +59,7 @@ func coreOptionsWithBM25(cfg *config.Config, name, stateDir string, st *store.St
 		Interp:               cfg.Run.Interp,
 		BanFailedRepeat:      cfg.Run.BanFailedRepeat,
 		SalienceMask:         cfg.Run.SalienceMask,
+		BanRepeatTool:        cfg.Run.BanRepeatTool,
 		InjectContext:        cfg.Run.InjectContext,
 		RepoMap:              cfg.Run.RepoMap,
 		Snapshots:            *cfg.Run.Snapshots,
