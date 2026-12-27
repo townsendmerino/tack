@@ -53,8 +53,8 @@ args = ["-backend", "cuda", "-direct-load", "-quant", "q4k", "-thinking", "off"]
 
 [[arm]]
 name = "qwen3-8b-int4-cuda"
-model_path = "~/models/qwen3-8b-gguf/Qwen3-8B-Q4_K_M.gguf"
-args = ["-backend", "cuda", "-quant", "int4", "-thinking", "off"]
+model_path = "~/models/qwen3-8b-gguf/Qwen3-8B-Q4_K_M.int4.cuda.v19.giw"
+args = ["-backend", "cuda", "-thinking", "off"]
 
 # Pair 5: Gemma-4-E2B — GGUF Q4_0->int4 vs unquantized->int4.ple4 .giw
 [[arm]]
