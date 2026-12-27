@@ -249,6 +249,12 @@ func (s *Shadow) survey(ctx context.Context) (manifest, error) {
 			if err != nil {
 				return err
 			}
+			if info.IsDir() && isExcludedWorktreeDir(name) {
+				if rel != "" && !slices.Contains(m.kept, rel) {
+					m.kept = append(m.kept, rel)
+				}
+				continue
+			}
 			switch {
 			case info.Mode().IsRegular():
 				if total += info.Size(); total > s.MaxBytes {
@@ -275,6 +281,10 @@ func (s *Shadow) survey(ctx context.Context) (manifest, error) {
 
 // isDotGit reports whether a name is .git in any case, which a case-insensitive filesystem takes for the real one.
 func isDotGit(name string) bool { return strings.EqualFold(name, ".git") }
+
+// isExcludedWorktreeDir reports whether rel is the .claude/worktrees tree where linked agent worktrees live. Snapshots
+// leave it untouched so its nested .git files do not disable bash checkpoints and rewinds never clobber sibling worktrees.
+func isExcludedWorktreeDir(rel string) bool { return filepath.ToSlash(rel) == ".claude/worktrees" }
 
 // isTop reports whether the workspace is the top of a git repository. Inside one, a git command reaches files a
 // snapshot of the workspace doesn't hold.
@@ -434,7 +444,7 @@ func (s *Shadow) take(ctx context.Context) (id, why string) {
 		return "", err.Error()
 	}
 	s.dropStaleLock()
-	if _, err := s.git(ctx, nil, nil, "add", "-A", "-f", "--", "."); err != nil {
+	if _, err := s.git(ctx, nil, nil, "add", "-A", "-f", "--", ".", ":(exclude).claude/worktrees"); err != nil {
 		return "", err.Error()
 	}
 	out, err := s.git(ctx, nil, nil, "write-tree")
@@ -569,6 +579,11 @@ func (s *Shadow) NoUndo(ctx context.Context) string {
 			return ctx.Err()
 		case p != s.Root && d.IsDir() && isDotGit(d.Name()):
 			return fs.SkipDir
+		case d.IsDir():
+			if rel, rerr := filepath.Rel(s.Root, p); rerr == nil && isExcludedWorktreeDir(rel) {
+				return fs.SkipDir
+			}
+			return nil
 		case !d.Type().IsRegular():
 			return nil
 		}
@@ -721,10 +736,16 @@ func (s *Shadow) differences(ctx context.Context, id string) (difference, error)
 			if err != nil {
 				return err
 			}
+			if info.IsDir() && isExcludedWorktreeDir(name) {
+				if _, isFile := files[name]; isFile || holds[name] {
+					inTheWay = append(inTheWay, name)
+				}
+				continue
+			}
 			switch {
 			case info.IsDir():
 				if !holds[name] {
-					if holdsSpecial(filepath.Join(dir, de.Name())) { // what's new in it goes, and it stays
+					if holdsSpecial(s.Root, filepath.Join(dir, de.Name())) { // what's new in it goes, and it stays
 						if _, isFile := files[name]; isFile {
 							inTheWay = append(inTheWay, name)
 							seen[name] = true
@@ -803,11 +824,21 @@ func (s *Shadow) differences(ctx context.Context, id string) (difference, error)
 	return d, nil
 }
 
-// holdsSpecial reports whether a socket, FIFO or the like is anywhere under dir, as far as can be read.
-func holdsSpecial(dir string) bool {
+// holdsSpecial reports whether a socket, FIFO, excluded worktree tree or the like is anywhere under dir, as far as can be read.
+func holdsSpecial(root, dir string) bool {
 	found := false
-	_ = filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
-		if err == nil && !d.IsDir() && !d.Type().IsRegular() && d.Type()&fs.ModeSymlink == 0 {
+	_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if rel, rerr := filepath.Rel(root, p); rerr == nil && isExcludedWorktreeDir(rel) {
+				found = true
+				return fs.SkipAll
+			}
+			return nil
+		}
+		if !d.Type().IsRegular() && d.Type()&fs.ModeSymlink == 0 {
 			found = true
 			return fs.SkipAll
 		}

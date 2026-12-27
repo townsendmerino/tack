@@ -1775,3 +1775,72 @@ func TestRecordAfterAndAfterBetween(t *testing.T) {
 		t.Errorf("crashed later call with no RecordAfter: got %q, want empty", got)
 	}
 }
+
+// TestClaudeWorktreesExcludedAndLeftAloneOnRestore: linked worktrees under .claude/worktrees/ do not disable workspace
+// snapshots with errNested, do not count toward MaxBytes, and are left untouched by Restore (even when .claude did not
+// exist when the target checkpoint was taken).
+func TestClaudeWorktreesExcludedAndLeftAloneOnRestore(t *testing.T) {
+	ctx := context.Background()
+	root := repo(t)
+	s := shadow(t, root)
+	s.MaxBytes = 2048
+
+	// Checkpoint 0: before .claude exists at all.
+	id0 := take(t, s)
+
+	// Add .claude/settings.json plus a linked worktree exceeding MaxBytes with its own .git file.
+	write(t, root, ".claude/settings.json", "{\"theme\":\"dark\"}\n", 0o644)
+	write(t, root, ".claude/worktrees/w1/.git", "gitdir: /elsewhere/.git/worktrees/w1\n", 0o644)
+	write(t, root, ".claude/worktrees/w1/big.txt", strings.Repeat("w", 4096), 0o644)
+
+	// Checkpoint 1 must succeed despite .claude/worktrees/w1/.git and >2048B inside the worktree.
+	id1, why := s.Take(ctx)
+	if id1 == "" || why != "" {
+		t.Fatalf("Take with .claude/worktrees failed: id=%q why=%q", id1, why)
+	}
+	if nu := s.NoUndo(ctx); nu != "" {
+		t.Fatalf("NoUndo with .claude/worktrees = %q, want empty", nu)
+	}
+
+	// Mutate workspace, .claude/settings.json, .claude/junk.txt, and sibling worktrees.
+	write(t, root, "added.go", "package p\n", 0o644)
+	write(t, root, ".claude/settings.json", "{\"theme\":\"light\"}\n", 0o644)
+	write(t, root, ".claude/junk.txt", "drop-me\n", 0o644)
+	write(t, root, ".claude/worktrees/w1/big.txt", "modified-in-worktree\n", 0o644)
+	write(t, root, ".claude/worktrees/w2/.git", "gitdir: /elsewhere/.git/worktrees/w2\n", 0o644)
+
+	// Restore to id1: workspace & .claude/settings.json revert, .claude/junk.txt goes, and w1 + w2 stay untouched.
+	if _, noUndo, err := s.Restore(ctx, id1, false); err != nil || noUndo != "" {
+		t.Fatalf("Restore(id1): noUndo=%q err=%v", noUndo, err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "added.go")); !os.IsNotExist(err) {
+		t.Errorf("added.go still exists: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, ".claude/junk.txt")); !os.IsNotExist(err) {
+		t.Errorf(".claude/junk.txt still exists: %v", err)
+	}
+	if got, _ := os.ReadFile(filepath.Join(root, ".claude/settings.json")); string(got) != "{\"theme\":\"dark\"}\n" {
+		t.Errorf(".claude/settings.json = %q", got)
+	}
+	if got, _ := os.ReadFile(filepath.Join(root, ".claude/worktrees/w1/big.txt")); string(got) != "modified-in-worktree\n" {
+		t.Errorf("Restore overwrote sibling worktree file: %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(root, ".claude/worktrees/w2/.git")); err != nil {
+		t.Errorf("Restore deleted sibling worktree w2: %v", err)
+	}
+
+	// Restore all the way back to id0 (before .claude existed): .claude/settings.json goes, while .claude/worktrees/*
+	// STILL stays untouched!
+	if _, noUndo, err := s.Restore(ctx, id0, false); err != nil || noUndo != "" {
+		t.Fatalf("Restore(id0): noUndo=%q err=%v", noUndo, err)
+	}
+	if _, err := os.Stat(filepath.Join(root, ".claude/settings.json")); !os.IsNotExist(err) {
+		t.Errorf(".claude/settings.json survived Restore(id0): %v", err)
+	}
+	if got, _ := os.ReadFile(filepath.Join(root, ".claude/worktrees/w1/big.txt")); string(got) != "modified-in-worktree\n" {
+		t.Errorf("Restore(id0) clobbered sibling worktree w1: %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(root, ".claude/worktrees/w2/.git")); err != nil {
+		t.Errorf("Restore(id0) deleted sibling worktree w2: %v", err)
+	}
+}

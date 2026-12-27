@@ -162,16 +162,24 @@ func walkUnignored(ws *Workspace, visit func(path, rel string, d fs.DirEntry) er
 // case the caller explicitly asked to inspect that ignored subtree and only .gitignore files at and below start apply.
 func walkUnignoredFrom(ws *Workspace, start string, visit func(path, rel string, d fs.DirEntry) error) error {
 	root := ws.Root()
+	startRel := filepath.ToSlash(ws.Rel(start))
+	inClaudeWorktrees := startRel == ".claude/worktrees" || strings.HasPrefix(startRel, ".claude/worktrees/")
 	var patterns []gitignore.Pattern
 	var m gitignore.Matcher
 	enter := func(dir, rel string) {
-		if ps := ignorePatterns(filepath.Join(dir, ".gitignore"), dirSegments(rel)); len(ps) > 0 {
+		dom := dirSegments(rel)
+		if dir == root {
+			if ps := ignorePatterns(filepath.Join(root, ".git", "info", "exclude"), nil); len(ps) > 0 {
+				patterns = append(patterns, ps...)
+				m = gitignore.NewMatcher(patterns)
+			}
+		}
+		if ps := ignorePatterns(filepath.Join(dir, ".gitignore"), dom); len(ps) > 0 {
 			patterns = append(patterns, ps...)
 			m = gitignore.NewMatcher(patterns)
 		}
 	}
 	if start != root {
-		startRel := filepath.ToSlash(ws.Rel(start))
 		segs := dirSegments(startRel)
 		cur := root
 		var curSegs []string
@@ -200,7 +208,7 @@ func walkUnignoredFrom(ws *Workspace, start string, visit func(path, rel string,
 			enter(p, rel)
 			return nil
 		}
-		if d.IsDir() && skipDir(d.Name()) {
+		if d.IsDir() && (skipDir(d.Name()) || (!inClaudeWorktrees && rel == ".claude/worktrees")) {
 			return filepath.SkipDir
 		}
 		if m != nil && m.Match(strings.Split(rel, "/"), d.IsDir()) {
