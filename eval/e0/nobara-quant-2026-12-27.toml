@@ -1,0 +1,68 @@
+# Multi-quant E0 comparison on nobara (Ryzen 7 3700X, RTX 2070 SUPER 8 GB):
+# same-checkpoint precision pairs/triples on local NVMe, registered in
+# docs/measurements/e0-quant-comparison-2026-12-27.md.
+
+box = "nobara"
+goinfer_serve = "~/tack-runs/bin/goinfer-serve-cuda-9fd565140"
+goinfer_rev = "9fd565140"
+workspace = "~/tack-runs/e0/workspace/tack"
+
+# Pair 1 (3-way): Qwen3-1.7B — bf16->int8int8 vs bf16->int4 vs ModelOpt NVFP4->int8int8
+[[arm]]
+name = "qwen3-1.7b-int8int8-cuda"
+model_path = "~/models/qwen3-1.7b-bf16"
+args = ["-backend", "cuda", "-direct-load", "-quant", "int8int8", "-thinking", "off"]
+
+[[arm]]
+name = "qwen3-1.7b-int4-cuda"
+model_path = "~/models/qwen3-1.7b-bf16"
+args = ["-backend", "cuda", "-direct-load", "-quant", "int4", "-thinking", "off"]
+
+[[arm]]
+name = "qwen3-1.7b-nvfp4-cuda"
+model_path = "~/models/lb2d-real-verify/qwen3-1.7b-nvfp4"
+args = ["-backend", "cuda", "-direct-load", "-quant", "int8int8", "-thinking", "off"]
+
+# Pair 2: Qwen3-4B — bf16->int8int8 vs bf16->int4
+[[arm]]
+name = "qwen3-4b-int8int8-cuda"
+model_path = "~/models/qwen3-4b"
+args = ["-backend", "cuda", "-direct-load", "-quant", "int8int8", "-thinking", "off"]
+
+[[arm]]
+name = "qwen3-4b-int4-cuda"
+model_path = "~/models/qwen3-4b"
+args = ["-backend", "cuda", "-direct-load", "-quant", "int4", "-thinking", "off"]
+
+# Pair 3: Qwen3-4B-Instruct-2507 IQ4_XS — native IQ4_XS blocks (-native-dense) vs re-quantized int4
+[[arm]]
+name = "qwen3-4b-2507-iq4xs-native-cuda"
+model_path = "~/models/lb2d-real-verify/qwen3-4b-iq4xs-gguf/Qwen3-4B-Instruct-2507-IQ4_XS.gguf"
+args = ["-backend", "cuda", "-direct-load", "-native-dense"]
+
+[[arm]]
+name = "qwen3-4b-2507-iq4xs-int4-cuda"
+model_path = "~/models/lb2d-real-verify/qwen3-4b-iq4xs-gguf/Qwen3-4B-Instruct-2507-IQ4_XS.gguf"
+args = ["-backend", "cuda", "-direct-load", "-quant", "int4"]
+
+# Pair 4: Qwen3-8B Q4_K_M — direct q4k vs .giw int4 at the 8 GB VRAM ceiling
+[[arm]]
+name = "qwen3-8b-q4k-cuda"
+model_path = "~/models/qwen3-8b-gguf/Qwen3-8B-Q4_K_M.gguf"
+args = ["-backend", "cuda", "-direct-load", "-quant", "q4k", "-thinking", "off"]
+
+[[arm]]
+name = "qwen3-8b-int4-cuda"
+model_path = "~/models/qwen3-8b-gguf/Qwen3-8B-Q4_K_M.gguf"
+args = ["-backend", "cuda", "-quant", "int4", "-thinking", "off"]
+
+# Pair 5: Gemma-4-E2B — GGUF Q4_0->int4 vs unquantized->int4.ple4 .giw
+[[arm]]
+name = "gemma4-e2b-q40-cuda"
+model_path = "~/models/gemma-4-e2b-gguf/gemma-4-E2B_q4_0-it.gguf"
+args = ["-backend", "cuda", "-direct-load", "-thinking", "off"]
+
+[[arm]]
+name = "gemma4-e2b-int4-cuda"
+model_path = "~/models/gemma-4-E2B-unq.int4.ple4.cuda.v19.giw"
+args = ["-backend", "cuda", "-thinking", "off"]
