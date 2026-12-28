@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/townsendmerino/tack/internal/proto"
 	"github.com/townsendmerino/tack/internal/server/goinfer"
@@ -53,8 +54,39 @@ func TestFirstTokenSeesAReplyThatOpensWithThinking(t *testing.T) {
 		t.Errorf("by default the probe must send thinking disabled, as the smoke and tack's turns do: %v", (*last)["thinking"])
 	}
 	srv, _ = probeServer(t, goinfertest.SSEWithReuse("max_tokens", 100, 0, 16))
-	if _, _, err := firstToken(context.Background(), srv, "m", "sys", "hello", false); err == nil || !strings.Contains(err.Error(), "no text or thinking") {
+	if _, _, err := firstToken(context.Background(), srv, "m", "sys", "hello", false); err == nil || !strings.Contains(err.Error(), "no text, thinking or tool call") {
 		t.Errorf("a reply that streamed nothing: err %v", err)
+	}
+}
+
+// TestFirstTokenSeesAReplyThatOpensWithToolUse: when a model answers the TTFT probe with a tool call short enough to
+// complete inside ttftMaxTokens, goinfer buffers the call and emits a tool_use block with no text or thinking delta.
+// firstToken records first_kind "tool_use" and uses the server's reported ttft_ms when present (falling back to wall
+// duration otherwise), without altering replies that stream text or thinking first.
+func TestFirstTokenSeesAReplyThatOpensWithToolUse(t *testing.T) {
+	call := proto.ModelBlock{Type: "tool_use", ID: "c1", Name: "glob", Input: json.RawMessage(`{"pattern":"*.go"}`)}
+	withTimings := strings.Replace(goinfertest.SSE("tool_use", call),
+		`"type":"message_delta"`, `"type":"message_delta","timings":{"ttft_ms":412.4}`, 1)
+	srv, _ := probeServer(t, withTimings)
+	d, kind, err := firstToken(context.Background(), srv, "m", "sys", "hello", false)
+	if err != nil || kind != "tool_use" || d != 412*time.Millisecond {
+		t.Fatalf("tool_use with server ttft_ms: first %s, kind %q, err %v", d, kind, err)
+	}
+
+	// Without server timings (e.g. scripted stand-ins), wall duration still gives a positive reading.
+	srv, _ = probeServer(t, goinfertest.Calls("", "c1", "glob", `{"pattern":"*.go"}`).Body)
+	d, kind, err = firstToken(context.Background(), srv, "m", "sys", "hello", false)
+	if err != nil || kind != "tool_use" || d <= 0 {
+		t.Fatalf("tool_use without server timings: first %s, kind %q, err %v", d, kind, err)
+	}
+
+	// When prose streams before the tool call, onDelta's live arrival time and kind still win.
+	leadWithCall := strings.Replace(goinfertest.SSE("tool_use", proto.ModelBlock{Type: "text", Text: "Checking"}, call),
+		`"type":"message_delta"`, `"type":"message_delta","timings":{"ttft_ms":950}`, 1)
+	srv, _ = probeServer(t, leadWithCall)
+	d, kind, err = firstToken(context.Background(), srv, "m", "sys", "hello", false)
+	if err != nil || kind != "text" || d >= 500*time.Millisecond {
+		t.Fatalf("text before tool_use must keep streamed delta timing: first %s, kind %q, err %v", d, kind, err)
 	}
 }
 
