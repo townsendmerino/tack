@@ -52,6 +52,7 @@ type DesktopApp struct {
 	usgInspector  *fluidui.InspectorList
 	liveThinking  *fluidui.Reasoning
 	liveMarkdown  *fluidui.MarkdownView
+	liveStream    *liveMarkdownStream
 	lastDeltaSync time.Time
 
 	// Reactive bindings
@@ -87,6 +88,7 @@ type AppConfig struct {
 	Skin         string
 	StressBlocks int
 	MountTail    int
+	NoConnect    bool
 	ShowInactive bool
 	WinX, WinY   int
 }
@@ -156,7 +158,7 @@ func NewDesktopApp(cfg AppConfig) (*DesktopApp, error) {
 		}
 		a.serverFootProp.Set("goinfer@nobara")
 		a.kenFootProp.Set("ken · engine")
-	} else {
+	} else if !cfg.NoConnect {
 		if err := a.connectInitial(cfg.AttachID, mode); err != nil {
 			return nil, err
 		}
@@ -683,18 +685,25 @@ func (a *DesktopApp) syncPropsLocked(totalItems, mountStart int) {
 	}
 }
 
+func (a *DesktopApp) clearLiveStreamOnUI() {
+	a.liveThinking = nil
+	a.liveMarkdown = nil
+	a.liveStream = nil
+}
+
 func (a *DesktopApp) syncStreamingDeltaOnUI(thinkingText, replyText string) {
 	if a.ui == nil || a.scroller == nil {
 		return
 	}
 	changed := false
-	pad := fluidui.Edges{Top: 4, Right: 8, Bottom: 4, Left: 8}
 	if thinkingText != "" {
+		cleanThink := trimIncompleteUTF8Tail(thinkingText)
 		if a.liveThinking == nil {
-			el := fluidui.NewReasoning(fluidui.ReasoningProps{Text: thinkingText, Active: true, Open: true}).Into(&a.liveThinking)
+			thinkID := fmt.Sprintf("stream-think-%d", liveStreamWidgetSeq.Add(1))
+			el := fluidui.NewReasoning(fluidui.ReasoningProps{Text: cleanThink, Active: true, Open: true}).ID(thinkID).Into(&a.liveThinking)
 			_ = a.scroller.Append(el)
-		} else {
-			a.liveThinking.SetText(thinkingText)
+		} else if a.liveThinking.Text() != cleanThink {
+			a.liveThinking.SetText(cleanThink)
 		}
 		changed = true
 	}
@@ -702,15 +711,13 @@ func (a *DesktopApp) syncStreamingDeltaOnUI(thinkingText, replyText string) {
 		if a.liveThinking != nil && a.liveThinking.Active() {
 			a.liveThinking.SetActive(false)
 		}
-		if a.liveMarkdown == nil {
-			el := fluidui.NewMarkdownView(fluidui.MarkdownViewOptions{
-				Text:       replyText,
-				AutoHeight: true,
-				Padding:    &pad,
-			}).Into(&a.liveMarkdown)
-			_ = a.scroller.Append(el)
+		if a.liveMarkdown != nil {
+			// Fallback only if buildRoot captured an already-streaming snapshot before UI event loop began.
+			_ = a.liveMarkdown.SetText(StabilizeStreamingMarkdown(replyText))
+		} else if a.liveStream == nil {
+			a.liveStream = mountLiveMarkdownStream(a.ui, a.scroller, replyText)
 		} else {
-			_ = a.liveMarkdown.SetText(replyText)
+			a.liveStream.Update(replyText, false)
 		}
 		changed = true
 	}
@@ -719,12 +726,68 @@ func (a *DesktopApp) syncStreamingDeltaOnUI(thinkingText, replyText string) {
 	}
 }
 
+func (a *DesktopApp) trySettleLiveStreamOnUI(added []TranscriptItem, cb RenderCallbacks) bool {
+	if a.scroller == nil || a.liveMarkdown != nil {
+		return false
+	}
+	var wantThink, wantAsst *TranscriptItem
+	for i := range added {
+		it := &added[i]
+		switch it.Kind {
+		case BlockReasoning:
+			if wantThink != nil || wantAsst != nil {
+				return false
+			}
+			wantThink = it
+		case BlockAssistant:
+			if wantAsst != nil {
+				return false
+			}
+			wantAsst = it
+		default:
+			return false
+		}
+	}
+	if a.liveThinking != nil && wantThink == nil {
+		return false
+	}
+	if a.liveStream != nil && wantAsst == nil {
+		return false
+	}
+	if wantThink != nil && a.liveThinking == nil && a.liveStream != nil {
+		return false
+	}
+
+	if wantThink != nil {
+		if a.liveThinking != nil {
+			if a.liveThinking.Text() != wantThink.Text {
+				a.liveThinking.SetText(wantThink.Text)
+			}
+			a.liveThinking.SetActive(false)
+			a.liveThinking.SetOpen(false)
+		} else {
+			_ = a.scroller.Append(RenderTranscriptItem(*wantThink, cb, nil, nil))
+		}
+	}
+	if wantAsst != nil {
+		if a.liveStream != nil {
+			a.liveStream.Update(wantAsst.Text, true)
+		} else {
+			_ = a.scroller.Append(RenderTranscriptItem(*wantAsst, cb, nil, nil))
+		}
+	}
+	a.clearLiveStreamOnUI()
+	_ = a.ui.Layout(a.ui.Viewport)
+	return true
+}
+
 func (a *DesktopApp) syncActiveViewOnUI(evType proto.EventType) {
 	a.mu.Lock()
 	items := a.currentItemsLocked()
+	prevMountStart := a.mountStart
 	start, end := WindowBounds(len(items), a.mountedLimit)
 	prevCount := a.renderedCount
-	hadLiveStream := a.liveThinking != nil || a.liveMarkdown != nil
+	hadLiveStream := a.liveThinking != nil || a.liveMarkdown != nil || a.liveStream != nil
 	a.mountStart = start
 	a.renderedCount = len(items)
 	slice := items[start:end]
@@ -748,20 +811,38 @@ func (a *DesktopApp) syncActiveViewOnUI(evType proto.EventType) {
 		return
 	}
 
-	// Fast path: pure append with no open streaming widgets to swap and within mounted window.
 	cb := RenderCallbacks{OnApprove: a.sendApproval, OnEditRule: a.openRuleEditor}
+
+	// Fast path 1: settle in-flight sealed-block Markdown / Reasoning widgets in place without tearing down the scroller,
+	// preserving any active text selection on completed blocks.
+	if evType == proto.EvAssistantMessage && hadLiveStream && start == prevMountStart && len(items) >= prevCount {
+		if a.trySettleLiveStreamOnUI(items[prevCount:], cb) {
+			return
+		}
+	}
+
+	// Fast path 2: metadata-only events (Usage, ContextAssembled, ModelStatus, RequestSent, TurnEnd) do not alter
+	// TranscriptItems when no live stream needs clearing, so skip redundant scroller teardown.
+	if !hadLiveStream && start == prevMountStart && len(items) == prevCount && a.scroller != nil {
+		switch evType {
+		case proto.EvUsage, proto.EvContextAssembled, proto.EvModelStatus, proto.EvRequestSent, proto.EvTurnEnd:
+			return
+		}
+	}
+
+	// Fast path 3: pure append with no open streaming widgets to swap and within mounted window.
 	if !hadLiveStream && start == 0 && len(items) > prevCount && a.scroller != nil &&
 		(evType == proto.EvUserMessage || evType == proto.EvAssistantMessage) {
 		for _, it := range items[prevCount:] {
-			_ = a.scroller.Append(RenderTranscriptItem(it, cb, nil, nil))
+			el := RenderTranscriptItem(it, cb, nil, nil).ID(fmt.Sprintf("item-%s-%d", it.Key, liveStreamWidgetSeq.Add(1)))
+			_ = a.scroller.Append(el)
 		}
 		_ = a.ui.Layout(a.ui.Viewport)
 		return
 	}
 
 	// Rebuild the bounded mounted window (at most ~60 items, ~1 ms).
-	a.liveThinking = nil
-	a.liveMarkdown = nil
+	a.clearLiveStreamOnUI()
 	a.remountScrollerOnUI(slice)
 }
 
@@ -1375,8 +1456,7 @@ func (a *DesktopApp) switchSession(id proto.SessionID) {
 		}
 
 		a.postUI(func() {
-			a.liveThinking = nil
-			a.liveMarkdown = nil
+			a.clearLiveStreamOnUI()
 			a.syncActiveViewOnUI(proto.EvSessionCreated)
 		})
 	}()
@@ -1425,8 +1505,7 @@ func (a *DesktopApp) startNewSession() {
 		_ = nextConn.Call(proto.MethodSessionSubscribe, proto.SessionSubscribeParams{Session: created.Session, FromSeq: 0}, nil)
 		a.refreshSessionListAsync()
 		a.postUI(func() {
-			a.liveThinking = nil
-			a.liveMarkdown = nil
+			a.clearLiveStreamOnUI()
 			a.syncActiveViewOnUI(proto.EvSessionCreated)
 		})
 	}()
