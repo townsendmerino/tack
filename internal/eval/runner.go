@@ -704,13 +704,17 @@ func ttftRequest(model, system, user string, thinking bool) server.Request {
 		Thinking: thinking, Messages: []server.Message{{Role: server.User, Content: []server.Block{server.TextBlock(user)}}}}
 }
 
-// firstToken is the time to the first streamed delta of text or thinking, and that delta's kind.
+// firstToken is the time to the first streamed delta of text or thinking (or, when a reply opens with a tool call
+// short enough to complete inside ttftMaxTokens, the server's reported first-token time), and its kind.
 func firstToken(ctx context.Context, srv server.Server, model, system, user string, thinking bool) (time.Duration, string, error) {
 	d, kind, _, err := firstTokenOf(ctx, srv, ttftRequest(model, system, user, thinking))
 	return d, kind, err
 }
 
 // firstTokenOf is firstToken for a whole request, and the reply's content, which an appended request carries forward.
+// A tool call that finishes inside ttftMaxTokens is buffered by the server into a tool_use block with no text or
+// thinking delta (docs/measurements/e0-preregistration-2026-10-16.md, Amendment 12); firstTokenOf records kind
+// "tool_use" from resp.Usage.TTFTMS when reported, or request wall duration otherwise.
 func firstTokenOf(ctx context.Context, srv server.Server, req server.Request) (time.Duration, string, []proto.ModelBlock, error) {
 	t0 := time.Now()
 	var first time.Duration
@@ -720,8 +724,16 @@ func firstTokenOf(ctx context.Context, srv server.Server, req server.Request) (t
 			first, kind = time.Since(t0), d.Kind
 		}
 	})
+	if err == nil && first == 0 && resp != nil && slices.ContainsFunc(resp.Content, func(b proto.ModelBlock) bool { return b.Type == "tool_use" }) {
+		kind = "tool_use"
+		if resp.Usage.TTFTMS != nil && *resp.Usage.TTFTMS > 0 {
+			first = time.Duration(*resp.Usage.TTFTMS) * time.Millisecond
+		} else {
+			first = max(resp.Usage.Wall, time.Since(t0), time.Nanosecond)
+		}
+	}
 	if err == nil && first == 0 {
-		err = fmt.Errorf("no text or thinking was streamed within %d tokens", ttftMaxTokens)
+		err = fmt.Errorf("no text, thinking or tool call was streamed within %d tokens", ttftMaxTokens)
 	}
 	var content []proto.ModelBlock
 	if resp != nil {

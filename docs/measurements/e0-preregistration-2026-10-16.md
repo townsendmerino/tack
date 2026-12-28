@@ -304,6 +304,32 @@ and nothing is re-run for it.
   - the rewrite cell is unchanged and recorded under its own name;
   - the gate reads neither.
 
+**Amendment 12, 2026-12-27: the first-token probe accepts a reply that opens with a completed tool call** (owner).
+Registered before re-running Gemma-4-E2B.
+
+- **What changes.** When `firstTokenOf` (`internal/eval/runner.go:firstTokenOf`) sees no `text` or `thinking` delta
+  (`first == 0`), it checks whether the finished response contains a `tool_use` block. When it does, `firstTokenOf`
+  records `first_kind: "tool_use"` and takes the server's reported first-token duration (`resp.Usage.TTFTMS`, goinfer's
+  `timings.ttft_ms`), falling back to request wall duration only when a server reports no `timings`. Every reply that
+  streams `text` or `thinking` is unchanged.
+- **Why.** `ttftRequest` (`internal/eval/runner.go:ttftRequest`) sends `p0Tools` with raw repository text as the user
+  message. On Gemma 4 (`gemma-4-E2B`), with thinking disabled, token 0 can be `<|tool_call>`. When a tool call is cut
+  off at `ttftMaxTokens` (16), goinfer reconciles the unfinished prefix as raw prose and streams a `text_delta`; when a
+  short call (such as `glob` or `grep`) finishes inside 16 tokens, goinfer buffers the call and emits a `tool_use` SSE
+  block with zero `text_delta` or `thinking_delta` events. In `e0-quant-comparison-2026-12-27.md`, that marked both
+  `gemma4-e2b-q40-cuda` (at 4,096) and `gemma4-e2b-int4-cuda` (at 15,360) `void` (`"no text or thinking was streamed
+  within 16 tokens"`) on requests the server completed and timed cleanly.
+- **Comparability.** Replies that stream `text` or `thinking` are unchanged. Replies recorded with
+  `first_kind: "tool_use"` carry the server's first-token clock (`timings.ttft_ms`, admitted to token 0) rather than
+  client arrival of the first streamed delta; `first_kind` distinguishes them in `results.jsonl`. E0's eligibility gate
+  (the smoke) is unchanged.
+- **Tests (tier 0, broken red first):**
+  - a `tool_use`-only stream with `timings.ttft_ms` records `first_kind: "tool_use"` at that duration, and without
+    `timings` falls back to positive wall duration;
+  - a stream with prose before `tool_use` keeps `onDelta`'s live timing and `first_kind: "text"`;
+  - `ttft` succeeds with zero errors when `cold`, `rewrite` and the `append` warm-up are pure `tool_use` replies and
+    `append`'s repeats answer in prose after `appended` supplies `tool_result`.
+
 DESIGN §15.1 defines E0. This page fixes the arms, the instruments, the
 repeat counts and the decision rule. A rule changes only with a mechanism, recorded here as a dated amendment above
 the results. Results go in `e0-<box>-<date>.md` beside this page, graded against this rule.
